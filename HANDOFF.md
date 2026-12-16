@@ -24,6 +24,12 @@ cinematic and explorable, in the style of a 2000s GPU tech demo. The long-term g
 - **Look reference:** real buildings, documented on Wikipedia's Khrushchevka and Brezhnevka pages: 9–17 storeys, 2.7 m ceilings, flat bitumen roofs, a grid of separating panel seams, drab grey. Copyrighted photo books (Eastern Blocks II, RBTH, Hyperallergic) were used for mood only.
 - **Assets:** CC0 Poly Haven textures and sky, not stored in git. Run `python -I tools/fetch_assets.py` (downloads about 157 MB and verifies MD5 against `assets/manifest.json`). Credits are in `assets/third_party/polyhaven/CREDITS.md`.
 
+## Completed study checkpoint
+
+Codex completed the static-study checkpoint and prepared the cross-account handoff. All 30 selected executables across 29 demo packages have verified Ghidra exports. The companion study folder's `REPORT.md` and trace notes are ready to use.
+
+For a study question, open `HANDOFF.md` in the companion study folder and start at **Current checkpoint**. Reuse the verified exports and saved traces. For new Xbox project work, use this repository's handoff and [architecture notes](docs/ARCHITECTURE.md) to see how Stalwart applies the study's design ideas. Keep the study files in the companion folder.
+
 ## Toolchain (verified on the owner's PC)
 
 VS Build Tools 2026 (MSVC 14.51), CMake + Ninja (bundled), Windows SDK 10.0.26100 (d3d12 and dxc).
