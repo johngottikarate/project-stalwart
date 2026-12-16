@@ -1,0 +1,346 @@
+// main.cpp - Stalwart entry point: windowed Director loop, or --shot screenshot mode.
+//
+//   stalwart.exe                                   windowed, Director running
+//   stalwart.exe --shot N --time T --out file.png [--width W --height H] [--warmup K]
+//                                                  hidden window, render shot N at local time T,
+//                                                  K frames (default 4), write PNG, exit 0
+#include "common.h"
+#include "frame_setup.h"
+#include "image_io.h"
+#include "input_pad.h"
+#include "renderer.h"
+#include "window.h"
+#include <shellapi.h>
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <filesystem>
+#include <thread>
+
+using namespace DirectX;
+namespace fs = std::filesystem;
+
+namespace sw {
+namespace {
+
+struct Args
+{
+    bool shotMode = false;
+    int shot = 0;
+    double time = 0.0;
+    std::wstring out;
+    uint32_t width = 0, height = 0;  // 0 = [render] size
+    int warmup = 4;
+    bool noVsync = false;
+};
+
+bool g_interactive = false;  // windowed mode: also show errors in a message box
+
+void ErrorOut(const std::string& msg)
+{
+    Log("ERROR: %s", msg.c_str());
+    if (g_interactive) MessageBoxW(nullptr, Widen(msg).c_str(), L"Stalwart", MB_OK | MB_ICONERROR);
+    HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
+    if (!h || h == INVALID_HANDLE_VALUE)
+    {
+        if (AttachConsole(ATTACH_PARENT_PROCESS)) h = GetStdHandle(STD_ERROR_HANDLE);
+    }
+    if (h && h != INVALID_HANDLE_VALUE)
+    {
+        std::string line = "stalwart: " + msg + "\n";
+        DWORD written = 0;
+        WriteFile(h, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+    }
+}
+
+Args ParseArgs()
+{
+    Args a;
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    auto need = [&](int i, const wchar_t* name) -> std::wstring {
+        if (i + 1 >= argc) Fail("missing value after " + Narrow(name));
+        return argv[i + 1];
+    };
+    auto toInt = [](const std::wstring& v, const char* name) {
+        wchar_t* end = nullptr;
+        long r = wcstol(v.c_str(), &end, 10);
+        if (!end || *end) Fail(std::string("bad integer for ") + name + ": " + Narrow(v));
+        return static_cast<int>(r);
+    };
+    for (int i = 1; i < argc; ++i)
+    {
+        std::wstring k = argv[i];
+        if (k == L"--shot") { a.shot = toInt(need(i, L"--shot"), "--shot"); a.shotMode = true; ++i; }
+        else if (k == L"--time")
+        {
+            std::wstring v = need(i, L"--time");
+            wchar_t* end = nullptr;
+            a.time = wcstod(v.c_str(), &end);
+            if (!end || *end) Fail("bad number for --time: " + Narrow(v));
+            ++i;
+        }
+        else if (k == L"--out") { a.out = need(i, L"--out"); ++i; }
+        else if (k == L"--width") { a.width = static_cast<uint32_t>(std::max(16, toInt(need(i, L"--width"), "--width"))); ++i; }
+        else if (k == L"--height") { a.height = static_cast<uint32_t>(std::max(16, toInt(need(i, L"--height"), "--height"))); ++i; }
+        else if (k == L"--warmup") { a.warmup = std::max(1, toInt(need(i, L"--warmup"), "--warmup")); ++i; }
+        else if (k == L"--novsync") { a.noVsync = true; }
+        else Fail("unknown argument " + Narrow(k));
+    }
+    LocalFree(argv);
+    if (a.shotMode && a.out.empty()) Fail("--shot needs --out file.png");
+    if (!a.shotMode && !a.out.empty()) a.shotMode = true;  // --out alone: shot 0 at t = 0
+    return a;
+}
+
+fs::path ExeDir()
+{
+    std::wstring buf(MAX_PATH, L'\0');
+    for (;;)
+    {
+        DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+        if (n == 0) Fail("GetModuleFileName failed");
+        if (n < buf.size()) { buf.resize(n); break; }
+        buf.resize(buf.size() * 2);
+    }
+    return fs::path(buf).parent_path();
+}
+
+fs::path FindProjectRoot(const fs::path& start)
+{
+    for (fs::path p = start; !p.empty(); p = p.parent_path())
+    {
+        std::error_code ec;
+        if (fs::exists(p / "data" / "scene.cfg", ec)) return p;
+        if (p == p.root_path()) break;
+    }
+    Fail("could not find data/scene.cfg in " + Narrow(start.wstring()) + " or any parent folder");
+}
+
+// Loads the TEXSET_COUNT * 3 PNGs and the sky HDR on worker threads.
+class AssetLoader
+{
+public:
+    void Start(const fs::path& root, const EngineSettings& s)
+    {
+        for (const auto& prefix : s.texSetPrefixes)
+        {
+            jobs_.push_back({root / Widen(prefix + "_diff_2k.png"), TexEncoding::Srgb, false});
+            jobs_.push_back({root / Widen(prefix + "_nor_gl_2k.png"), TexEncoding::Linear, false});
+            jobs_.push_back({root / Widen(prefix + "_arm_2k.png"), TexEncoding::Linear, false});
+        }
+        jobs_.push_back({root / Widen(s.skyFile), TexEncoding::Linear, true});
+        results_.resize(jobs_.size());
+        errors_.resize(jobs_.size());
+        unsigned n = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
+        n = std::min<unsigned>(n, static_cast<unsigned>(jobs_.size()));
+        t0_ = NowSeconds();
+        for (unsigned i = 0; i < n; ++i) threads_.emplace_back([this] { Work(); });
+    }
+
+    // Waits for every job; throws the first error. Returns texture sets and the sky.
+    void Finish(std::vector<TextureData>& texSets, TextureData& sky)
+    {
+        for (auto& t : threads_) t.join();
+        threads_.clear();
+        for (size_t i = 0; i < jobs_.size(); ++i)
+            if (!errors_[i].empty()) Fail(errors_[i]);
+        sky = std::move(results_.back());
+        results_.pop_back();
+        texSets = std::move(results_);
+        Log("loaded %zu images on worker threads in %.0f ms", jobs_.size(), (NowSeconds() - t0_) * 1000.0);
+    }
+
+    ~AssetLoader()
+    {
+        for (auto& t : threads_) if (t.joinable()) t.join();
+    }
+
+private:
+    struct Job { fs::path path; TexEncoding enc; bool hdr; };
+    void Work()
+    {
+        for (;;)
+        {
+            size_t i = next_.fetch_add(1);
+            if (i >= jobs_.size()) return;
+            try
+            {
+                const double t = NowSeconds();
+                results_[i] = jobs_[i].hdr ? LoadRadianceHdr(jobs_[i].path.wstring())
+                                           : LoadPngTexture(jobs_[i].path.wstring(), jobs_[i].enc);
+                Log("  %s: %ux%u, %zu mips, %.0f ms", Narrow(jobs_[i].path.filename().wstring()).c_str(),
+                    results_[i].width, results_[i].height, results_[i].mips.size(), (NowSeconds() - t) * 1000.0);
+            }
+            catch (const std::exception& e)
+            {
+                errors_[i] = e.what();
+            }
+        }
+    }
+
+    std::vector<Job> jobs_;
+    std::vector<TextureData> results_;
+    std::vector<std::string> errors_;
+    std::vector<std::thread> threads_;
+    std::atomic<size_t> next_{0};
+    double t0_ = 0;
+};
+
+int Run(const fs::path& exeDir)
+{
+    const Args args = ParseArgs();
+    g_interactive = !args.shotMode;
+    const double tStart = NowSeconds();
+
+    const fs::path root = FindProjectRoot(exeDir);
+    Config cfg;
+    std::string cfgError;
+    const fs::path cfgPath = root / "data" / "scene.cfg";
+    if (!cfg.Load(Narrow(cfgPath.wstring()), &cfgError)) Fail("config: " + cfgError);
+    Log("project root: %s", Narrow(root.wstring()).c_str());
+
+    const EngineSettings settings = ReadEngineSettings(cfg);
+    const std::vector<MaterialGPU> materials = ParseMaterials(cfg);
+
+    AssetLoader loader;
+    loader.Start(root, settings);
+
+    const uint32_t width = args.width ? args.width : settings.width;
+    const uint32_t height = args.height ? args.height : settings.height;
+    Window window;
+    window.Create(L"Stalwart", width, height, !args.shotMode);
+
+    RendererDesc rd;
+    rd.shaderDir = (exeDir / "shaders").wstring();
+    rd.width = args.shotMode ? width : window.ClientWidth();
+    rd.height = args.shotMode ? height : window.ClientHeight();
+    rd.shadowMapSize = settings.shadowMapSize;
+    rd.shadowDepthBias = settings.shadowDepthBias;
+    rd.shadowSlopeBias = settings.shadowSlopeBias;
+    rd.vsync = !args.shotMode && !args.noVsync;
+    Renderer renderer;
+    renderer.Init(window.Handle(), rd);
+
+    double t = NowSeconds();
+    SceneGeometry scene = BuildScene(cfg);
+    Log("BuildScene: %zu vertices, %zu triangles, %zu lights, %zu markers in %.0f ms", scene.mesh.vertices.size(),
+        scene.mesh.indices.size() / 3, scene.lights.size(), scene.markers.size(), (NowSeconds() - t) * 1000.0);
+    for (uint32_t idx : scene.mesh.indices)
+        if (idx >= scene.mesh.vertices.size()) Fail("BuildScene returned an index out of range");
+
+    Director director;
+    director.Load(cfg, scene);
+    Log("Director: %d shots", director.ShotCount());
+
+    std::vector<TextureData> texSets;
+    TextureData sky;
+    loader.Finish(texSets, sky);
+    renderer.UploadScene(scene, materials, texSets, sky);
+    texSets.clear();
+    sky = {};
+
+    XMFLOAT4X4 sunViewProj;
+    XMStoreFloat4x4(&sunViewProj, FitSunViewProj(XMLoadFloat3(&settings.sunDir), scene.boundsMin, scene.boundsMax, settings.shadowMapSize));
+    const uint32_t lightCount = static_cast<uint32_t>(scene.lights.size());
+    Log("startup complete in %.0f ms", (NowSeconds() - tStart) * 1000.0);
+
+    uint64_t frameIndex = 0;
+    if (args.shotMode)
+    {
+        if (args.shot < 0 || args.shot >= director.ShotCount())
+            Fail("--shot " + std::to_string(args.shot) + " is out of range (0.." + std::to_string(director.ShotCount() - 1) + ")");
+        director.Seek(args.shot, args.time);
+        double cpuSum = 0;
+        for (int i = 0; i < args.warmup; ++i)
+        {
+            const double f0 = NowSeconds();
+            director.Update(0.0, InputState{});
+            FrameConstants fc = BuildFrameConstants(settings, director, sunViewProj, lightCount, renderer.Width(), renderer.Height(), frameIndex++);
+            renderer.RenderFrame(fc, i == args.warmup - 1);
+            if (i == 0) renderer.ResetTimingAverage();  // first frame pays for pipeline warm-up
+            else cpuSum += NowSeconds() - f0;
+        }
+        std::vector<uint8_t> pixels;
+        uint32_t w = 0, h = 0;
+        size_t pitch = 0;
+        renderer.ReadCapture(pixels, w, h, pitch);
+        SavePngRgb(args.out, w, h, pixels.data(), pitch);
+        const GpuTimings g = renderer.AverageTimings();
+        Log("shot %d t=%.2f %ux%u -> %s (%s)", args.shot, args.time, w, h, Narrow(args.out).c_str(), director.Status().c_str());
+        Log("GPU ms (avg of %d frames): shadow %.3f, scene %.3f, sky %.3f, post %.3f, total %.3f; CPU submit %.3f ms/frame",
+            args.warmup, g.shadowMs, g.sceneMs, g.skyMs, g.postMs, g.totalMs, args.warmup > 1 ? cpuSum * 1000.0 / (args.warmup - 1) : 0.0);
+        return 0;
+    }
+
+    Gamepad pad;
+    double prev = NowSeconds(), titleTimer = 0;
+    int titleFrames = 0;
+    while (window.PumpMessages())
+    {
+        if (window.TakeResized()) renderer.Resize(window.ClientWidth(), window.ClientHeight());
+        if (window.Minimized()) { Sleep(16); prev = NowSeconds(); continue; }
+        const double now = NowSeconds();
+        const double dt = std::min(now - prev, 0.25);
+        prev = now;
+
+        InputState input = window.TakeInput();
+        pad.Poll(now);
+        pad.Apply(input);
+        director.Update(dt, input);
+        FrameConstants fc = BuildFrameConstants(settings, director, sunViewProj, lightCount, renderer.Width(), renderer.Height(), frameIndex++);
+        renderer.RenderFrame(fc, false);
+
+        titleTimer += dt;
+        ++titleFrames;
+        if (titleTimer >= 0.5)
+        {
+            const GpuTimings g = renderer.LastTimings();
+            wchar_t extra[112];
+            swprintf_s(extra, L"  |  %.1f fps  |  GPU %.2f ms%s", titleFrames / titleTimer, g.totalMs, pad.Connected() ? L"  |  pad" : L"");
+            window.SetTitle(Widen(director.Status()) + extra);
+            titleTimer = 0;
+            titleFrames = 0;
+        }
+    }
+    const GpuTimings g = renderer.AverageTimings();
+    Log("exit after %llu frames; GPU ms avg: shadow %.3f, scene %.3f, sky %.3f, post %.3f, total %.3f",
+        static_cast<unsigned long long>(frameIndex), g.shadowMs, g.sceneMs, g.skyMs, g.postMs, g.totalMs);
+    renderer.WaitIdle();
+    return 0;
+}
+
+} // namespace
+} // namespace sw
+
+int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int)
+{
+    fs::path exeDir;
+    try
+    {
+        exeDir = sw::ExeDir();
+    }
+    catch (...)
+    {
+        return 3;
+    }
+    sw::LogOpen((exeDir / "stalwart.log").wstring());
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    int code = 1;
+    try
+    {
+        code = sw::Run(exeDir);
+    }
+    catch (const std::exception& e)
+    {
+        sw::ErrorOut(e.what());
+        code = 1;
+    }
+    catch (...)
+    {
+        sw::ErrorOut("unknown exception");
+        code = 1;
+    }
+    sw::LogClose();
+    return code;
+}

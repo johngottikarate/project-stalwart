@@ -1,0 +1,131 @@
+// renderer.h - D3D12 device, swapchain, fixed-slot descriptor heap and the four passes
+// (sun shadow, main scene, sky, post).
+#pragma once
+#include "common.h"
+#include "image_io.h"
+#include "interfaces.h"
+#include <vector>
+
+namespace sw {
+
+struct RendererDesc
+{
+    std::wstring shaderDir;        // <exe dir>/shaders
+    uint32_t width = 1600, height = 900;
+    uint32_t shadowMapSize = 4096;
+    int   shadowDepthBias = 1500;  // D3D12 DepthBias (D32: scaled by 2^(exponent(z) - 23))
+    float shadowSlopeBias = 1.25f;
+    float shadowBiasClamp = 0.0f;
+    bool  vsync = true;
+};
+
+struct GpuTimings
+{
+    double shadowMs = 0, sceneMs = 0, skyMs = 0, postMs = 0, totalMs = 0;
+};
+
+class Renderer
+{
+public:
+    Renderer() = default;
+    ~Renderer();
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
+
+    void Init(HWND hwnd, const RendererDesc& desc);
+
+    // Uploads everything static. texSets holds TEXSET_COUNT * 3 images (albedo, normal, arm per set).
+    void UploadScene(const SceneGeometry& scene, const std::vector<MaterialGPU>& materials,
+                     const std::vector<TextureData>& texSets, const TextureData& sky);
+
+    void Resize(uint32_t width, uint32_t height);
+
+    // Records, submits and presents one frame. With capture = true the backbuffer is also
+    // copied to a readback buffer; fetch it with ReadCapture() (which waits for the GPU).
+    void RenderFrame(const FrameConstants& frame, bool capture);
+    void ReadCapture(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height, size_t& rowPitch);
+
+    void WaitIdle();
+
+    uint32_t Width() const { return width_; }
+    uint32_t Height() const { return height_; }
+    const std::string& AdapterName() const { return adapterName_; }
+
+    // GPU pass timings of the most recently completed frame, and a running average.
+    GpuTimings LastTimings() const { return lastTimings_; }
+    GpuTimings AverageTimings() const;
+    void ResetTimingAverage() { timingSum_ = {}; timingCount_ = 0; }
+
+private:
+    static constexpr uint32_t kFrames = 3;
+    static constexpr uint32_t kTimestampsPerFrame = 5;
+
+    void CreateDevice();
+    void CreateRootSignature();
+    void CreatePipelines();
+    void CreateSizeDependent();
+    void CreateShadowMap();
+    void Transition(ID3D12Resource* res, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after);
+    void FlushBarriers();
+    void Signal(uint32_t slot);
+    void WaitForFence(uint64_t value);
+    void ReadTimestamps(uint32_t slot);
+    std::vector<uint8_t> LoadShader(const std::wstring& name) const;
+    D3D12_CPU_DESCRIPTOR_HANDLE SrvCpu(uint32_t slot) const;
+    void CheckDeviceRemoved(HRESULT hr, const char* what);
+
+    RendererDesc desc_;
+    HWND hwnd_ = nullptr;
+    uint32_t width_ = 0, height_ = 0;
+    std::string adapterName_;
+
+    ComPtr<IDXGIFactory6> factory_;
+    ComPtr<IDXGIAdapter1> adapter_;
+    ComPtr<ID3D12Device> device_;
+    ComPtr<ID3D12CommandQueue> queue_;
+    ComPtr<IDXGISwapChain3> swapchain_;
+    ComPtr<ID3D12CommandAllocator> allocators_[kFrames];
+    ComPtr<ID3D12GraphicsCommandList> list_;
+    ComPtr<ID3D12Fence> fence_;
+    HANDLE fenceEvent_ = nullptr;
+    uint64_t fenceCounter_ = 0;
+    uint64_t frameFence_[kFrames] = {};
+
+    ComPtr<ID3D12DescriptorHeap> srvHeap_, rtvHeap_, dsvHeap_;
+    uint32_t srvStride_ = 0, rtvStride_ = 0, dsvStride_ = 0;
+
+    ComPtr<ID3D12RootSignature> rootSig_;
+    ComPtr<ID3D12PipelineState> psoShadow_, psoScene_, psoSky_, psoPost_;
+
+    ComPtr<ID3D12Resource> backbuffers_[kFrames];
+    ComPtr<ID3D12Resource> hdr_, depth_, shadowMap_;
+    ComPtr<ID3D12Resource> vertexBuffer_, indexBuffer_, materialBuffer_, lightBuffer_;
+    std::vector<ComPtr<ID3D12Resource>> textures_;
+    ComPtr<ID3D12Resource> sky_;
+    D3D12_INDEX_BUFFER_VIEW ibv_ = {};
+    uint32_t indexCount_ = 0;
+
+    ComPtr<ID3D12Resource> constants_;  // kFrames x 512 bytes, persistently mapped
+    uint8_t* constantsPtr_ = nullptr;
+    static constexpr uint32_t kConstantStride = 512;
+
+    ComPtr<ID3D12Resource> captureBuffer_;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT captureFootprint_ = {};
+    bool capturePending_ = false;
+
+    ComPtr<ID3D12QueryHeap> queryHeap_;
+    ComPtr<ID3D12Resource> queryReadback_;
+    bool queryValid_[kFrames] = {};
+    double timestampPeriodMs_ = 0;
+    GpuTimings lastTimings_, timingSum_;
+    uint32_t timingCount_ = 0;
+
+    std::vector<D3D12_RESOURCE_BARRIER> barriers_;
+};
+
+// Orthographic sun view-projection fitted tightly around an AABB, with the window snapped
+// to whole shadow-map texels so the projection never shimmers.
+DirectX::XMMATRIX FitSunViewProj(DirectX::FXMVECTOR sunDir, const float3& boundsMin, const float3& boundsMax,
+                                 uint32_t shadowMapSize);
+
+} // namespace sw

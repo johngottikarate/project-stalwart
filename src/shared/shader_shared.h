@@ -1,0 +1,134 @@
+// shader_shared.h - the one contract shared by C++ and HLSL.
+// Included by C++ (via DirectXMath types) and by HLSL (native types).
+// Every struct here is 16-byte aligned and laid out identically on both sides.
+// Change it only through the coordinator: all four tracks depend on it.
+#ifndef STALWART_SHADER_SHARED_H
+#define STALWART_SHADER_SHARED_H
+
+#ifdef __cplusplus
+#include <DirectXMath.h>
+#include <cstdint>
+namespace sw {
+using float2 = DirectX::XMFLOAT2;
+using float3 = DirectX::XMFLOAT3;
+using float4 = DirectX::XMFLOAT4;
+using float4x4 = DirectX::XMFLOAT4X4; // stored row-major; HLSL side uses row_major
+using uint = uint32_t;
+#define SW_ROW_MAJOR
+#else
+#define SW_ROW_MAJOR row_major
+#endif
+
+// ---------------------------------------------------------------------------
+// Descriptor heap slots (shader model 6.6 ResourceDescriptorHeap indexing).
+// The engine creates one shader-visible CBV/SRV/UAV heap with these fixed slots.
+// ---------------------------------------------------------------------------
+#define SLOT_VERTICES      0   // StructuredBuffer<Vertex>
+#define SLOT_MATERIALS     1   // StructuredBuffer<MaterialGPU>
+#define SLOT_LIGHTS        2   // StructuredBuffer<PointLight>
+#define SLOT_SHADOWMAP     3   // Texture2D<float>   (sun depth, D32 read as R32_FLOAT)
+#define SLOT_SCENE_HDR     4   // Texture2D<float4>  (main pass output, read by post)
+#define SLOT_SKY           5   // Texture2D<float4>  (equirect HDR sky, full mip chain)
+#define SLOT_SCENE_DEPTH   6   // Texture2D<float>   (main depth, read by post)
+#define SLOT_TEXSET_BASE   8   // texture set s uses slots BASE + 3*s + {0 albedo(sRGB), 1 normal(GL), 2 arm}
+#define TEXSET_COUNT       4
+#define TEXSET_PRECAST     0   // precast_concrete_wall   1.59 m tile
+#define TEXSET_CONCRETE    1   // concrete_wall_008       2.71 m tile
+#define TEXSET_RUST        2   // rusty_metal_02          1.00 m tile
+#define TEXSET_ASPHALT     3   // asphalt_02              3.00 m tile
+#define SLOT_COUNT         32
+
+// Static samplers (declared in the root signature):
+//   s0 linear wrap, anisotropic x16      s1 linear clamp
+//   s2 comparison (LESS_EQUAL), clamp    (used for the sun shadow map)
+// Root parameters:
+//   0: root CBV  b0  FrameConstants
+//   1: root constants b1  DrawConstants (4 x 32-bit)
+
+// ---------------------------------------------------------------------------
+// Material ids (Vertex.material). The material table is loaded from
+// data/scene.cfg [material.*] sections in this order.
+// ---------------------------------------------------------------------------
+#define MAT_PANEL        0   // precast facade panel
+#define MAT_CONCRETE     1   // cast concrete: plinth, parapet, stair tower, curbs, slabs
+#define MAT_SEALANT      2   // panel-joint sealant strip (dark, slightly glossy when wet)
+#define MAT_GLASS        3   // window pane: reflection + interior mapping
+#define MAT_FRAME        4   // painted wooden window frame
+#define MAT_RUST_METAL   5   // railings, pipes, playground, lamp poles
+#define MAT_ROOF         6   // bitumen roof
+#define MAT_ASPHALT      7   // courtyard ground
+#define MAT_BARK         8   // bare trees
+#define MAT_LAMP         9   // emissive lamp head / bulb
+#define MAT_DIRT        10   // packed earth / dead grass verge
+#define MAT_COUNT       11
+
+// Vertex.flags bits
+#define VF_FACADE        1u  // panel-local weathering applies (panelPos/panelSize/windowRect valid)
+#define VF_GLASS_LIT     2u  // this window's flat is lit (interior lamp on)
+#define VF_CURTAIN       4u  // pane has a curtain layer
+#define VF_STAIRWELL     8u  // stairwell glazing (cold fluorescent, may flicker)
+#define VF_LOGGIA       16u  // surface sits inside a recessed loggia
+#define VF_HERO         32u  // the Director's "one lit window" (lit when FrameConstants.heroWindowOn > 0)
+#define VF_NO_SNOW      64u  // never receives snow (undersides, glass, interiors)
+
+// ---------------------------------------------------------------------------
+// Vertex (112 bytes). Pulled in the vertex shader from SLOT_VERTICES via SV_VertexID.
+// ---------------------------------------------------------------------------
+struct Vertex
+{
+    float3 pos;        float ao;        // world position (m); baked ambient visibility 0..1
+    float3 normal;     uint  material;  // MAT_*
+    float3 tangent;    float seed;      // tangent = texture/panel +x direction; seed = per-element random 0..1 (window, panel, tree)
+    float3 bitangent;  uint  flags;     // bitangent = texture/panel +y direction (world-up on walls); VF_*
+    float2 uv;         float2 panelPos; // uv in metres along the surface (shader divides by material tile size); position inside the panel (m) from its bottom-left
+    float2 panelSize;  float2 extra;    // panel width/height (m); extra.x = height above ground (m), extra.y = recess depth (m, 0 on the facade plane)
+    float4 windowRect;                  // window opening inside the panel (m): x0, y0, x1, y1; all zero if none
+};
+
+struct MaterialGPU
+{
+    float3 tint;          int   texSet;        // albedo multiplier; TEXSET_* or -1 (flat colour = tint)
+    float  tileMeters;    float roughScale;    float normalStrength; float metalness;   // metalness < 0: use arm.b
+    float3 emissive;      uint  kind;          // emissive radiance (linear); kind: 0 opaque, 1 glass, 2 emissive, 3 sealant
+};
+
+struct PointLight
+{
+    float3 pos;    float range;      // metres
+    float3 color;  float intensity;  // linear colour, intensity in arbitrary radiance units
+    float  flickerChannel; float3 pad; // < 0: steady; else index into FrameConstants.flicker
+};
+
+struct FrameConstants
+{
+    SW_ROW_MAJOR float4x4 viewProj;
+    SW_ROW_MAJOR float4x4 invViewProj;
+    SW_ROW_MAJOR float4x4 sunViewProj;
+    float3 cameraPos;     float time;          // seconds of Director scene time
+    float3 sunDir;        float sunShadowSoftness; // sunDir points FROM the surface TOWARD the sun; softness = PCF radius in shadow texels
+    float3 sunColor;      float skyIntensity;  // sun radiance; multiplier on the sky texture
+    float3 fogColor;      float fogDensity;    // per metre
+    float3 groundColor;   float fogHeightFalloff;
+    float2 screenSize;    float exposure;      float age;          // age 0..1 drives reveal-threshold weathering
+    float4 flicker;                            // four flicker channels 0..1 driven by the Director
+    float  heroWindowOn;  uint lightCount;     float snowAmount; float grainStrength;
+    float  frameIndex;    float vignette;      float wetness;    float skyRotation;  // radians around world up
+};
+
+struct DrawConstants
+{
+    uint pass;   // 0 shadow, 1 main, 2 sky, 3 post
+    uint a;      // reserved
+    uint b;
+    uint c;
+};
+
+#ifdef __cplusplus
+static_assert(sizeof(Vertex) == 112, "Vertex must be 112 bytes");
+static_assert(sizeof(MaterialGPU) == 48, "MaterialGPU must be 48 bytes");
+static_assert(sizeof(PointLight) == 48, "PointLight must be 48 bytes");
+static_assert(sizeof(FrameConstants) % 16 == 0, "FrameConstants must be 16-byte aligned");
+} // namespace sw
+#endif
+
+#endif

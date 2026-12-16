@@ -1,0 +1,748 @@
+// block_gen.cpp - Brezhnevka-style precast panel block.
+//
+// Local frame: long axis = X (centred on 0), courtyard facade on z = 0 facing -Z, back facade on z = depth.
+// Every facade is described by a Wall: u runs to the right as seen from outside, v is height above
+// ground and d is depth behind the facade plane (positive into the building).
+#include "geometry/block_gen.h"
+#include <cstdio>
+
+namespace sw::geo {
+namespace {
+
+constexpr float kSealDepth = 0.015f; // sealant strip behind the panel faces
+constexpr V3 kUp{0, 1, 0};
+
+struct Wall
+{
+    V3 O, R, N; // origin (bottom-left seen from outside), right, outward normal
+    float len;
+    int id;
+};
+inline V3 At(const Wall& w, float u, float v, float d) { return w.O + w.R * u + V3{0, v, 0} - w.N * d; }
+
+struct Flat
+{
+    uint32_t glassFlags = 0;
+    float seed = 0;
+    bool hero = false;
+};
+
+float3 F3(V3 v) { return {v.x, v.y, v.z}; }
+
+class BlockGen
+{
+public:
+    BlockGen(const Config& cfg, const std::string& sec, bool isMain, MeshBuilder& b, SceneGeometry& scene)
+        : b_(b), scene_(scene), isMain_(isMain), name_(sec)
+    {
+        float3 o = cfg.Vec3(sec, "origin", {0, 0, 0});
+        origin_ = {o.x, o.y, o.z};
+        facing_ = cfg.Num(sec, "facing_degrees", 0);
+        floors_ = std::max(1, cfg.Int(sec, "floors", 9));
+        fh_ = cfg.Num(sec, "floor_height", 2.8f);
+        sections_ = std::max(1, cfg.Int(sec, "sections", 4));
+        bps_ = std::max(1, cfg.Int(sec, "bays_per_section", 6));
+        W_ = std::max(2.0f, cfg.Num(sec, "panel_width", 3.0f));
+        D_ = std::max(6.0f, cfg.Num(sec, "depth", 12.0f));
+        plinth_ = cfg.Num(sec, "plinth_height", 1.2f);
+        ph_ = cfg.Num(sec, "parapet_height", 0.9f);
+        sw_ = cfg.Num(sec, "seam_width", 0.025f);
+        for (float v : cfg.List(sec, "loggia_pattern")) pattern_.push_back(v > 0.5f ? 1 : 0);
+        if (pattern_.empty()) pattern_.push_back(0);
+        Ld_ = cfg.Num(sec, "loggia_depth", 1.2f);
+        glazedChance_ = cfg.Num(sec, "glazed_loggia_chance", 0.4f);
+        litChance_ = cfg.Num(sec, "lit_window_chance", 0.1f);
+        curtainChance_ = cfg.Num(sec, "curtain_chance", 0.6f);
+        stairBay_ = cfg.Int(sec, "stair_bay", 2);
+        seed_ = static_cast<uint64_t>(cfg.Int(sec, "seed", 1977));
+        auto hero = cfg.List(sec, "hero_window");
+        if (isMain && hero.size() >= 3)
+        {
+            heroSec_ = static_cast<int>(hero[0]);
+            heroFloor_ = static_cast<int>(hero[1]);
+            heroBay_ = static_cast<int>(hero[2]);
+        }
+        entranceI_ = cfg.Num("scenery", "entrance_light_intensity", 2.5f);
+        stairI_ = cfg.Num("scenery", "stair_light_intensity", 0.9f);
+        nb_ = sections_ * bps_;
+        L_ = static_cast<float>(nb_) * W_;
+        Htop_ = plinth_ + static_cast<float>(floors_) * fh_;
+        flickerSec_ = (heroSec_ >= 0 && heroSec_ < sections_) ? heroSec_ : sections_ / 2;
+    }
+
+    BlockInfo Run()
+    {
+        b_.xf = Xform::RotY(facing_, {origin_.x, origin_.y, origin_.z});
+        Wall court{{-L_ * 0.5f, 0, 0}, {1, 0, 0}, {0, 0, -1}, L_, 0};
+        Wall back{{L_ * 0.5f, 0, D_}, {-1, 0, 0}, {0, 0, 1}, L_, 1};
+        Wall left{{-L_ * 0.5f, 0, D_}, {0, 0, -1}, {-1, 0, 0}, D_, 2};
+        Wall right{{L_ * 0.5f, 0, 0}, {0, 0, 1}, {1, 0, 0}, D_, 3};
+
+        BlockInfo info;
+        info.name = name_;
+        info.xf = b_.xf;
+        info.length = L_;
+        info.depth = D_;
+        info.roofY = origin_.y + Htop_;
+        info.parapetTopY = origin_.y + Htop_ + ph_;
+
+        LongWall(court, info);
+        LongWall(back, info);
+        EndWall(left);
+        EndWall(right);
+        Roof({court, back, left, right});
+
+        // "block_center" for the main block is added by the scenery generator (scenery.h contract).
+        if (!isMain_)
+        {
+            std::string shortName = name_.rfind("block.", 0) == 0 ? name_.substr(6) : name_;
+            AddMarker(shortName + "_block_center", {0, Htop_ * 0.5f, 0}, {0, 0, -1});
+        }
+        return info;
+    }
+
+private:
+    MeshBuilder& b_;
+    SceneGeometry& scene_;
+    bool isMain_;
+    std::string name_;
+    V3 origin_;
+    float facing_;
+    int floors_, sections_, bps_, nb_;
+    float fh_, W_, D_, plinth_, ph_, sw_, Ld_, L_, Htop_;
+    std::vector<int> pattern_;
+    float glazedChance_, litChance_, curtainChance_;
+    int stairBay_;
+    uint64_t seed_;
+    int heroSec_ = -1, heroFloor_ = -1, heroBay_ = -1;
+    int flickerSec_ = 0;
+    float entranceI_, stairI_;
+
+    // ------------------------------------------------------------------ helpers
+    float H(uint64_t key, uint64_t salt) const { return Hash01(seed_, key, salt); }
+
+    void AddMarker(const std::string& n, V3 localPos, V3 localNormal)
+    {
+        V3 p = b_.xf.Point(localPos), nn = Normalize(b_.xf.Dir(localNormal));
+        scene_.markers.push_back({n, F3(p), F3(nn)});
+    }
+
+    void AddLight(V3 localPos, V3 color, float range, float intensity, float flicker)
+    {
+        PointLight l{};
+        l.pos = F3(b_.xf.Point(localPos));
+        l.range = range;
+        l.color = F3(color);
+        l.intensity = intensity;
+        l.flickerChannel = flicker;
+        l.pad = {0, 0, 0};
+        scene_.lights.push_back(l);
+    }
+
+    void ResetState()
+    {
+        b_.panel = nullptr;
+        b_.facade = false;
+        b_.flags = 0;
+        b_.uvOrigin = {};
+        b_.uOff = b_.vOff = 0;
+        b_.maxCell = 0.75f;
+    }
+
+    void BeginPanel(PanelMap& pm, const Wall& w, float u0, float v0, float pw, float phh, const UVRect* win, uint64_t key,
+                    float dPlane = 0.0f)
+    {
+        pm.origin = At(w, u0, v0, dPlane);
+        pm.right = w.R;
+        pm.up = kUp;
+        pm.normal = w.N;
+        pm.w = pw;
+        pm.h = phh;
+        if (win)
+        {
+            pm.wx0 = win->u0 - u0;
+            pm.wy0 = win->v0 - v0;
+            pm.wx1 = win->u1 - u0;
+            pm.wy1 = win->v1 - v0;
+        }
+        else
+            pm.wx0 = pm.wy0 = pm.wx1 = pm.wy1 = 0;
+        b_.panel = &pm;
+        b_.facade = true;
+        b_.material = MAT_PANEL;
+        b_.flags = 0;
+        b_.seed = H(key, 1);
+        b_.uvOrigin = pm.origin;
+        b_.uOff = H(key, 2) * 4.0f;
+        b_.vOff = H(key, 3) * 4.0f;
+    }
+
+    // Panel face (inset by half a seam on every side) with its 1.5 cm edge returns.
+    void PanelSlab(const Wall& w, float u0, float v0, float pw, float phh, const std::vector<UVRect>& holes)
+    {
+        float s = sw_ * 0.5f;
+        std::vector<Hole> hs;
+        for (const UVRect& h : holes) hs.push_back({At(w, h.u0, h.v0, 0), At(w, h.u1, h.v1, 0)});
+        b_.Rect(At(w, u0 + s, v0 + s, 0), At(w, u0 + pw - s, v0 + phh - s, 0), w.N, hs);
+        b_.Box(At(w, u0 + s, v0 + s, 0), At(w, u0 + pw - s, v0 + phh - s, kSealDepth), FaceBitOf(w.N) | FaceBitOf(-w.N));
+    }
+
+    // Four faces lining an opening from depth d0 to d1.
+    void Reveal(const Wall& w, const UVRect& o, float d0, float d1, bool bottom = true)
+    {
+        b_.Rect(At(w, o.u0, o.v0, d0), At(w, o.u0, o.v1, d1), w.R);
+        b_.Rect(At(w, o.u1, o.v0, d0), At(w, o.u1, o.v1, d1), -w.R);
+        if (bottom) b_.Rect(At(w, o.u0, o.v0, d0), At(w, o.u1, o.v0, d1), kUp);
+        uint32_t f = b_.flags;
+        b_.flags |= VF_NO_SNOW;
+        b_.Rect(At(w, o.u0, o.v1, d0), At(w, o.u1, o.v1, d1), -kUp);
+        b_.flags = f;
+    }
+
+    // Protruding reinforced-concrete drip sill under an opening whose facade plane is at dPlane.
+    void Sill(const Wall& w, const UVRect& o, float dPlane)
+    {
+        uint32_t m = b_.material;
+        b_.material = MAT_CONCRETE;
+        b_.Box(At(w, o.u0 - 0.05f, o.v0 - 0.06f, dPlane - 0.07f), At(w, o.u1 + 0.05f, o.v0, dPlane), FaceBitOf(-w.N));
+        b_.material = m;
+    }
+
+    // Frame member parallel to the facade (back face omitted).
+    void Bar(const Wall& w, float u0, float v0, float u1, float v1, float d0, float d1)
+    {
+        if (u1 - u0 < 1e-4f || v1 - v0 < 1e-4f) return;
+        b_.Box(At(w, u0, v0, d0), At(w, u1, v1, d1), FaceBitOf(-w.N));
+    }
+
+    void Pane(const Wall& w, float u0, float v0, float u1, float v1, float d, uint32_t glassFlags, bool plywood)
+    {
+        if (u1 - u0 < 1e-3f || v1 - v0 < 1e-3f) return;
+        uint32_t m = b_.material, f = b_.flags;
+        b_.material = plywood ? MAT_FRAME : MAT_GLASS;
+        b_.flags = plywood ? (glassFlags & VF_LOGGIA) : (glassFlags | VF_NO_SNOW);
+        b_.Rect(At(w, u0, v0, d), At(w, u1, v1, d), w.N);
+        b_.material = m;
+        b_.flags = f;
+    }
+
+    // Painted wooden window: frame, centre mullion, equal sashes, a top-hung vent (fortochka) on one sash.
+    void WindowJoinery(const Wall& w, const UVRect& o, float dF, const Flat& fl, uint64_t key, uint32_t extraFlags)
+    {
+        b_.facade = false;
+        b_.material = MAT_FRAME;
+        b_.flags = extraFlags;
+        b_.seed = fl.seed;
+        const float ft = 0.065f, fd = 0.07f, mw = 0.04f;
+        Bar(w, o.u0, o.v0, o.u0 + ft, o.v1, dF, dF + fd);
+        Bar(w, o.u1 - ft, o.v0, o.u1, o.v1, dF, dF + fd);
+        Bar(w, o.u0 + ft, o.v0, o.u1 - ft, o.v0 + ft, dF, dF + fd);
+        Bar(w, o.u0 + ft, o.v1 - ft, o.u1 - ft, o.v1, dF, dF + fd);
+        float mid = 0.5f * (o.u0 + o.u1);
+        Bar(w, mid - mw, o.v0 + ft, mid + mw, o.v1 - ft, dF - 0.006f, dF + fd);
+        const bool hasVent = (o.v1 - o.v0) > 1.0f;
+        const int ventSide = H(key, 7) < 0.5f ? 0 : 1;
+        const float gd = dF + 0.035f;
+        const uint32_t gf = fl.glassFlags | extraFlags;
+        for (int side = 0; side < 2; ++side)
+        {
+            float su0 = side == 0 ? o.u0 + ft : mid + mw;
+            float su1 = side == 0 ? mid - mw : o.u1 - ft;
+            if (hasVent && side == ventSide)
+            {
+                const float ventH = 0.42f, vr = 0.035f;
+                float tv0 = o.v1 - ft - ventH - 0.05f, tv1 = tv0 + 0.05f;
+                Bar(w, su0, tv0, su1, tv1, dF, dF + fd);
+                float vd0 = dF - 0.012f, vd1 = dF + 0.03f;
+                Bar(w, su0, tv1, su0 + vr, o.v1 - ft, vd0, vd1);
+                Bar(w, su1 - vr, tv1, su1, o.v1 - ft, vd0, vd1);
+                Bar(w, su0 + vr, tv1, su1 - vr, tv1 + vr, vd0, vd1);
+                Bar(w, su0 + vr, o.v1 - ft - vr, su1 - vr, o.v1 - ft, vd0, vd1);
+                Pane(w, su0, o.v0 + ft, su1, tv0, gd, gf, false);
+                Pane(w, su0 + vr, tv1 + vr, su1 - vr, o.v1 - ft - vr, vd0 + 0.02f, gf, false);
+            }
+            else
+                Pane(w, su0, o.v0 + ft, su1, o.v1 - ft, gd, gf, false);
+        }
+    }
+
+    // Balcony door: frame, solid lower panel, glazed upper part.
+    void DoorJoinery(const Wall& w, const UVRect& o, float dF, const Flat& fl, uint32_t extraFlags)
+    {
+        b_.facade = false;
+        b_.material = MAT_FRAME;
+        b_.flags = extraFlags;
+        b_.seed = fl.seed;
+        const float ft = 0.06f, fd = 0.07f;
+        Bar(w, o.u0, o.v0, o.u0 + ft, o.v1, dF, dF + fd);
+        Bar(w, o.u1 - ft, o.v0, o.u1, o.v1, dF, dF + fd);
+        Bar(w, o.u0 + ft, o.v1 - ft, o.u1 - ft, o.v1, dF, dF + fd);
+        float rail = o.v0 + 0.9f;
+        Bar(w, o.u0 + ft, rail, o.u1 - ft, rail + 0.07f, dF, dF + fd);
+        b_.Rect(At(w, o.u0 + ft, o.v0, dF + 0.03f), At(w, o.u1 - ft, rail, dF + 0.03f), w.N); // solid leaf panel
+        Pane(w, o.u0 + ft, rail + 0.07f, o.u1 - ft, o.v1 - ft, dF + 0.035f, fl.glassFlags | extraFlags, false);
+    }
+
+    Flat FlatFor(int wallId, int sec, int bay, int floor) const
+    {
+        Flat fl;
+        uint64_t fk = HashU(static_cast<uint64_t>(wallId), static_cast<uint64_t>(sec), static_cast<uint64_t>(bay / 2),
+                            static_cast<uint64_t>(floor));
+        fl.seed = H(fk, 11);
+        bool heroFlat = isMain_ && wallId == 0 && sec == heroSec_ && floor == heroFloor_ && bay / 2 == heroBay_ / 2;
+        fl.hero = heroFlat && bay == heroBay_;
+        bool lit = !heroFlat && H(fk, 12) < litChance_;
+        bool curtain = H(fk, 13) < curtainChance_;
+        fl.glassFlags = (lit ? VF_GLASS_LIT : 0u) | (curtain ? VF_CURTAIN : 0u) | (fl.hero ? VF_HERO : 0u);
+        return fl;
+    }
+
+    // ------------------------------------------------------------------ cells
+    void WindowPanel(const Wall& w, float u0, float v0, const Flat& fl, uint64_t key)
+    {
+        float ww = std::min(1.5f, W_ * 0.6f);
+        UVRect o{u0 + 0.5f * (W_ - ww), v0 + 0.85f, u0 + 0.5f * (W_ + ww), v0 + 0.85f + 1.45f};
+        PanelMap pm;
+        BeginPanel(pm, w, u0, v0, W_, fh_, &o, key);
+        PanelSlab(w, u0, v0, W_, fh_, {o});
+        Reveal(w, o, 0.0f, 0.22f);
+        Sill(w, o, 0.0f);
+        WindowJoinery(w, o, 0.12f, fl, key, 0);
+        if (fl.hero) AddMarker("hero_window", At(w, 0.5f * (o.u0 + o.u1), 0.5f * (o.v0 + o.v1), 0.155f), w.N);
+        ResetState();
+    }
+
+    void BlankPanel(const Wall& w, float u0, float v0, float pw, float phh, uint64_t key)
+    {
+        PanelMap pm;
+        BeginPanel(pm, w, u0, v0, pw, phh, nullptr, key);
+        PanelSlab(w, u0, v0, pw, phh, {});
+        ResetState();
+    }
+
+    void LoggiaCell(const Wall& w, float u0, float v0, const Flat& fl, uint64_t key)
+    {
+        const float ft = 0.14f, slabT = 0.22f, parH = 1.0f, parT = 0.08f;
+        UVRect op{u0 + ft, v0 + parH, u0 + W_ - ft, v0 + fh_ - slabT};
+        PanelMap pm;
+        BeginPanel(pm, w, u0, v0, W_, fh_, &op, key);
+        PanelSlab(w, u0, v0, W_, fh_, {op});
+        b_.Rect(At(w, op.u0, op.v0, 0), At(w, op.u1, op.v0, parT), kUp); // parapet top (the loggia "sill")
+
+        // Interior of the recess.
+        b_.facade = false;
+        b_.flags = VF_LOGGIA;
+        b_.Rect(At(w, op.u0, v0, parT), At(w, op.u1, op.v0, parT), -w.N); // parapet back
+        b_.Rect(At(w, op.u0, v0, parT), At(w, op.u1, v0, Ld_), kUp);       // floor slab
+        b_.flags = VF_LOGGIA | VF_NO_SNOW;
+        b_.Rect(At(w, op.u0, op.v1, 0), At(w, op.u1, op.v1, Ld_), -kUp);   // soffit of the slab above
+        b_.flags = VF_LOGGIA;
+        b_.Rect(At(w, op.u0, v0, 0), At(w, op.u0, op.v1, Ld_), w.R);       // side fins
+        b_.Rect(At(w, op.u1, v0, 0), At(w, op.u1, op.v1, Ld_), -w.R);
+
+        UVRect door{op.u0 + 0.2f, v0, op.u0 + 0.95f, v0 + 2.1f};
+        UVRect win{op.u0 + 1.1f, v0 + 0.85f, op.u1 - 0.2f, v0 + 2.25f};
+        b_.Rect(At(w, op.u0, v0, Ld_), At(w, op.u1, op.v1, Ld_), w.N,
+                {{At(w, door.u0, door.v0, Ld_), At(w, door.u1, door.v1, Ld_)}, {At(w, win.u0, win.v0, Ld_), At(w, win.u1, win.v1, Ld_)}});
+        Reveal(w, door, Ld_, Ld_ + 0.12f, false);
+        Reveal(w, win, Ld_, Ld_ + 0.12f);
+
+        // Joinery of the flat's back wall: the window's own rect drives the interior room.
+        PanelMap bp = pm;
+        bp.wx0 = win.u0 - u0;
+        bp.wy0 = win.v0 - v0;
+        bp.wx1 = win.u1 - u0;
+        bp.wy1 = win.v1 - v0;
+        b_.panel = &bp;
+        WindowJoinery(w, win, Ld_ + 0.04f, fl, key, VF_LOGGIA);
+        DoorJoinery(w, door, Ld_ + 0.04f, fl, VF_LOGGIA);
+        if (fl.hero) AddMarker("hero_window", At(w, 0.5f * (win.u0 + win.u1), 0.5f * (win.v0 + win.v1), Ld_ + 0.075f), w.N);
+        b_.panel = &pm;
+
+        if (H(key, 30) < glazedChance_)
+            GlazedLoggia(w, op, key, fl);
+        else
+            LoggiaClutter(w, op, v0, key);
+        ResetState();
+    }
+
+    // Residents' enclosure above the parapet: mismatched frames, sash counts, the odd plywood pane.
+    void GlazedLoggia(const Wall& w, const UVRect& op, uint64_t key, const Flat& fl)
+    {
+        b_.facade = false;
+        b_.flags = VF_LOGGIA;
+        b_.material = H(key, 31) < 0.55f ? MAT_FRAME : MAT_RUST_METAL;
+        b_.seed = H(key, 32);
+        int nS = 3 + static_cast<int>(H(key, 33) * 2.999f);
+        float gd = 0.02f + H(key, 34) * 0.06f;
+        float t = 0.045f + H(key, 35) * 0.02f;
+        float fdp = 0.06f;
+        float transom = H(key, 36) < 0.5f ? op.v1 - 0.38f - H(key, 37) * 0.15f : -1.0f;
+        Bar(w, op.u0, op.v0, op.u1, op.v0 + t, gd, gd + fdp);
+        Bar(w, op.u0, op.v1 - t, op.u1, op.v1, gd, gd + fdp);
+        float span = (op.u1 - op.u0) / static_cast<float>(nS);
+        for (int k = 0; k <= nS; ++k)
+        {
+            float uk = op.u0 + span * static_cast<float>(k);
+            float a = Clamp(uk - t * 0.5f, op.u0, op.u1 - t);
+            Bar(w, a, op.v0 + t, a + t, op.v1 - t, gd - 0.004f, gd + fdp);
+        }
+        uint32_t paneFlags = (fl.glassFlags & VF_CURTAIN) | VF_LOGGIA;
+        for (int k = 0; k < nS; ++k)
+        {
+            float a = op.u0 + span * static_cast<float>(k) + t * 0.5f;
+            float c = op.u0 + span * static_cast<float>(k + 1) - t * 0.5f;
+            if (k == 0) a = op.u0 + t;
+            if (k == nS - 1) c = op.u1 - t;
+            bool ply = H(key, 50 + static_cast<uint64_t>(k)) < 0.08f;
+            if (transom > 0)
+            {
+                Bar(w, a, transom, c, transom + t, gd, gd + fdp);
+                Pane(w, a, op.v0 + t, c, transom, gd + 0.03f, paneFlags, ply);
+                Pane(w, a, transom + t, c, op.v1 - t, gd + 0.03f, paneFlags, false);
+            }
+            else
+                Pane(w, a, op.v0 + t, c, op.v1 - t, gd + 0.03f, paneFlags, ply);
+        }
+    }
+
+    // Rusty drying rack, a down pipe or a crate inside open loggias.
+    void LoggiaClutter(const Wall& w, const UVRect& op, float v0, uint64_t key)
+    {
+        b_.facade = false;
+        b_.flags = VF_LOGGIA;
+        b_.material = MAT_RUST_METAL;
+        b_.seed = H(key, 40);
+        if (H(key, 41) < 0.35f)
+        {
+            int rods = 3 + static_cast<int>(H(key, 42) * 2.0f);
+            float sag = 0.02f + H(key, 43) * 0.05f;
+            for (int r = 0; r < rods; ++r)
+            {
+                float d = 0.25f + 0.2f * static_cast<float>(r);
+                if (d > Ld_ - 0.15f) break;
+                float y = op.v1 - 0.22f;
+                std::vector<V3> pts{At(w, op.u0, y, d), At(w, 0.5f * (op.u0 + op.u1), y - sag, d), At(w, op.u1, y, d)};
+                b_.Tube(pts, {0.008f, 0.008f, 0.008f}, 6, false, false);
+            }
+        }
+        if (H(key, 44) < 0.2f)
+            b_.Pole(At(w, op.u1 - 0.1f, v0, Ld_ - 0.1f), At(w, op.u1 - 0.1f, op.v1, Ld_ - 0.1f), 0.03f, 0.03f, 8, false, false);
+        if (H(key, 45) < 0.3f)
+        {
+            b_.material = MAT_FRAME;
+            float a = op.u0 + 0.05f + H(key, 46) * 1.4f;
+            b_.Box(At(w, a, v0, Ld_ - 0.6f), At(w, a + 0.5f, v0 + 0.35f + H(key, 47) * 0.3f, Ld_ - 0.08f), F_NY);
+        }
+    }
+
+    // Stair tower: protrudes 0.3 m, half-floor-offset stairwell glazing, entrance, canopy, steps, lights.
+    void StairTower(const Wall& w, int sec, float u0)
+    {
+        const float P = 0.3f, s = sw_ * 0.5f;
+        const float tu0 = u0 + s, tu1 = u0 + W_ - s, cu = u0 + 0.5f * W_;
+        const float Ttop = Htop_ + ph_;
+        const uint64_t tkey = HashU(77, static_cast<uint64_t>(sec));
+        std::vector<float> bnd{0.0f};
+        for (int k = 0; k + 1 < floors_; ++k) bnd.push_back(plinth_ + (static_cast<float>(k) + 0.5f) * fh_ + 0.1f);
+        bnd.push_back(Ttop);
+        UVRect door{cu - 0.65f, 0.45f, cu + 0.65f, 2.55f};
+        const float stairSeed = H(tkey, 5);
+
+        for (size_t i = 0; i + 1 < bnd.size(); ++i)
+        {
+            float sv0 = bnd[i], sv1 = bnd[i + 1];
+            uint64_t key = HashU(tkey, i);
+            if (i == 0)
+            {
+                PanelMap pm;
+                BeginPanel(pm, w, u0, sv0, W_, sv1 - sv0, &door, key, -P);
+                b_.material = MAT_CONCRETE;
+                b_.Rect(At(w, tu0, sv0, -P), At(w, tu1, sv1, -P), w.N, {{At(w, door.u0, door.v0, -P), At(w, door.u1, door.v1, -P)}});
+                Reveal(w, door, -P, 0.1f);
+                // Entrance door (two steel leaves) at the back of the recess.
+                b_.facade = false;
+                b_.material = MAT_RUST_METAL;
+                b_.Rect(At(w, door.u0, door.v0, 0.1f), At(w, door.u1, door.v1, 0.1f), w.N);
+                Bar(w, door.u0 + 0.05f, door.v0, cu - 0.006f, door.v1 - 0.05f, 0.06f, 0.1f);
+                Bar(w, cu + 0.006f, door.v0, door.u1 - 0.05f, door.v1 - 0.05f, 0.06f, 0.1f);
+                Bar(w, cu - 0.12f, 1.0f, cu - 0.09f, 1.2f, 0.035f, 0.06f); // handle
+                ResetState();
+                // Steps (three risers), canopy slab, bulb.
+                b_.material = MAT_CONCRETE;
+                b_.seed = H(tkey, 6);
+                uint32_t back = FaceBitOf(-w.N) | F_NY;
+                b_.Box(At(w, cu - 1.25f, 0, -P - 1.1f), At(w, cu + 1.25f, 0.45f, -P), back);
+                b_.Box(At(w, cu - 1.25f, 0, -P - 1.4f), At(w, cu + 1.25f, 0.30f, -P - 1.1f), back);
+                b_.Box(At(w, cu - 1.25f, 0, -P - 1.7f), At(w, cu + 1.25f, 0.15f, -P - 1.4f), back);
+                b_.Box(At(w, cu - 1.4f, 2.62f, -P - 1.5f), At(w, cu + 1.4f, 2.78f, -P), FaceBitOf(-w.N) | F_NY);
+                b_.flags = VF_NO_SNOW;
+                b_.Rect(At(w, cu - 1.4f, 2.62f, -P - 1.5f), At(w, cu + 1.4f, 2.62f, -P), -kUp);
+                b_.material = MAT_LAMP;
+                b_.Box(At(w, cu - 0.07f, 2.5f, -P - 0.16f), At(w, cu + 0.07f, 2.62f, -P), FaceBitOf(-w.N) | F_PY);
+                ResetState();
+                AddLight(At(w, cu, 2.42f, -P - 0.5f), {1.0f, 0.62f, 0.3f}, 7.0f, entranceI_, -1.0f);
+                if (isMain_) AddMarker("entrance_" + std::to_string(sec), At(w, cu, 1.5f, 0.08f), w.N);
+                continue;
+            }
+            int k = static_cast<int>(i) - 1;
+            float wv0 = plinth_ + (static_cast<float>(k) + 0.5f) * fh_ + 0.9f;
+            UVRect win{cu - 0.6f, wv0, cu + 0.6f, wv0 + 1.2f};
+            PanelMap pm;
+            BeginPanel(pm, w, u0, sv0, W_, sv1 - sv0, &win, key, -P);
+            b_.material = MAT_CONCRETE;
+            b_.Rect(At(w, tu0, sv0, -P), At(w, tu1, sv1, -P), w.N, {{At(w, win.u0, win.v0, -P), At(w, win.u1, win.v1, -P)}});
+            Reveal(w, win, -P, -P + 0.2f);
+            Sill(w, win, -P);
+            // Stairwell joinery: frame with a cross, the odd pane boarded up.
+            b_.facade = false;
+            b_.material = MAT_FRAME;
+            b_.seed = stairSeed;
+            const float ft = 0.06f, dF = -P + 0.1f, fd = 0.07f;
+            Bar(w, win.u0, win.v0, win.u0 + ft, win.v1, dF, dF + fd);
+            Bar(w, win.u1 - ft, win.v0, win.u1, win.v1, dF, dF + fd);
+            Bar(w, win.u0 + ft, win.v0, win.u1 - ft, win.v0 + ft, dF, dF + fd);
+            Bar(w, win.u0 + ft, win.v1 - ft, win.u1 - ft, win.v1, dF, dF + fd);
+            Bar(w, cu - 0.03f, win.v0 + ft, cu + 0.03f, win.v1 - ft, dF - 0.004f, dF + fd);
+            float tv = win.v0 + 0.75f;
+            Bar(w, win.u0 + ft, tv, cu - 0.03f, tv + 0.05f, dF - 0.004f, dF + fd);
+            Bar(w, cu + 0.03f, tv, win.u1 - ft, tv + 0.05f, dF - 0.004f, dF + fd);
+            float gd = dF + 0.035f;
+            Pane(w, win.u0 + ft, win.v0 + ft, cu - 0.03f, tv, gd, VF_STAIRWELL, H(key, 60) < 0.12f);
+            Pane(w, cu + 0.03f, win.v0 + ft, win.u1 - ft, tv, gd, VF_STAIRWELL, H(key, 61) < 0.12f);
+            Pane(w, win.u0 + ft, tv + 0.05f, cu - 0.03f, win.v1 - ft, gd, VF_STAIRWELL, H(key, 62) < 0.08f);
+            Pane(w, cu + 0.03f, tv + 0.05f, win.u1 - ft, win.v1 - ft, gd, VF_STAIRWELL, false);
+            ResetState();
+        }
+        // Tower sides and flashing cap.
+        b_.material = MAT_CONCRETE;
+        b_.seed = H(tkey, 8);
+        b_.Rect(At(w, tu0, 0, -P), At(w, tu0, Ttop, 0), -w.R);
+        b_.Rect(At(w, tu1, 0, -P), At(w, tu1, Ttop, 0), w.R);
+        b_.material = MAT_RUST_METAL;
+        b_.Box(At(w, tu0 - 0.03f, Ttop, -P - 0.04f), At(w, tu1 + 0.03f, Ttop + 0.05f, -0.05f), FaceBitOf(-w.N));
+        ResetState();
+
+        // Cold tube lights on two landings; one per block stutters on flicker channel 0.
+        Rng rng(HashU(seed_, tkey, 9));
+        int nL = std::max(1, floors_ - 1);
+        int k1 = (sec == flickerSec_) ? 0 : rng.IRange(0, nL - 1);
+        int k2 = rng.IRange(0, nL - 1);
+        if (k2 == k1) k2 = (k1 + nL / 2 + 1) % nL;
+        for (int j = 0; j < 2; ++j)
+        {
+            int k = j == 0 ? k1 : k2;
+            if (j == 1 && k2 == k1) break;
+            float y = plinth_ + (static_cast<float>(k) + 0.5f) * fh_ + 1.9f;
+            float flick = (sec == flickerSec_ && j == 0) ? 0.0f : -1.0f;
+            AddLight(At(w, cu, y, 0.25f), {0.72f, 1.0f, 0.82f}, 4.5f, stairI_, flick);
+        }
+    }
+
+    // ------------------------------------------------------------------ walls
+    void Seams(const Wall& w, int ncol, float pw, const std::vector<bool>& skipCol)
+    {
+        ResetState();
+        b_.material = MAT_SEALANT;
+        b_.seed = H(static_cast<uint64_t>(w.id), 90);
+        float hw = sw_ * 0.75f;
+        for (int k = 0; k <= ncol; ++k)
+        {
+            float u = static_cast<float>(k) * pw;
+            b_.Rect(At(w, u - hw, plinth_, kSealDepth), At(w, u + hw, Htop_ + ph_, kSealDepth), w.N);
+        }
+        for (int c = 0; c < ncol; ++c)
+        {
+            if (skipCol[static_cast<size_t>(c)]) continue;
+            for (int f = 0; f <= floors_; ++f)
+            {
+                float v = plinth_ + static_cast<float>(f) * fh_;
+                b_.Rect(At(w, static_cast<float>(c) * pw + hw, v - hw, kSealDepth + 0.001f),
+                        At(w, static_cast<float>(c + 1) * pw - hw, v + hw, kSealDepth + 0.001f), w.N);
+            }
+        }
+    }
+
+    void Plinth(const Wall& w, float ext, const std::vector<float>& ventU)
+    {
+        ResetState();
+        b_.material = MAT_CONCRETE;
+        b_.seed = H(static_cast<uint64_t>(w.id), 91);
+        const float pd = -0.04f;
+        float ua = -ext, ub = w.len + ext;
+        std::vector<Hole> holes;
+        std::vector<UVRect> vents;
+        for (float uc : ventU)
+        {
+            UVRect v{uc - 0.25f, 0.3f, uc + 0.25f, 0.55f};
+            vents.push_back(v);
+            holes.push_back({At(w, v.u0, v.v0, pd), At(w, v.u1, v.v1, pd)});
+        }
+        b_.Rect(At(w, ua, 0, pd), At(w, ub, plinth_, pd), w.N, holes);
+        b_.Rect(At(w, ua, plinth_, pd), At(w, ub, plinth_, 0), kUp);
+        if (ext > 0)
+        {
+            b_.Rect(At(w, ua, 0, pd), At(w, ua, plinth_, 0), -w.R);
+            b_.Rect(At(w, ub, 0, pd), At(w, ub, plinth_, 0), w.R);
+        }
+        for (size_t i = 0; i < vents.size(); ++i)
+        {
+            const UVRect& v = vents[i];
+            b_.material = MAT_CONCRETE;
+            b_.flags = VF_NO_SNOW;
+            Reveal(w, v, pd, 0.14f);
+            float h = H(HashU(static_cast<uint64_t>(w.id), i), 92);
+            b_.material = h < 0.55f ? MAT_RUST_METAL : (h < 0.85f ? MAT_SEALANT : MAT_FRAME);
+            b_.Rect(At(w, v.u0, v.v0, 0.14f), At(w, v.u1, v.v1, 0.14f), w.N);
+            b_.flags = 0;
+        }
+    }
+
+    void LongWall(const Wall& w, BlockInfo& info)
+    {
+        std::vector<bool> skip(static_cast<size_t>(nb_), false);
+        std::vector<float> vents;
+        for (int c = 0; c < nb_; ++c)
+        {
+            int sec = c / bps_, bay = c % bps_;
+            float u0 = w.id == 0 ? static_cast<float>(c) * W_ : L_ - static_cast<float>(c + 1) * W_;
+            int col = static_cast<int>(std::lround(u0 / W_));
+            bool tower = w.id == 0 && bay == stairBay_;
+            if (tower)
+            {
+                skip[static_cast<size_t>(col)] = true;
+                StairTower(w, sec, u0);
+                info.entranceX.push_back(-L_ * 0.5f + u0 + 0.5f * W_);
+                continue;
+            }
+            if (bay % 2 == 1) vents.push_back(u0 + 0.5f * W_);
+            bool loggia = pattern_[static_cast<size_t>(bay) % pattern_.size()] == 1;
+            for (int f = 0; f < floors_; ++f)
+            {
+                float v0 = plinth_ + static_cast<float>(f) * fh_;
+                uint64_t key = HashU(static_cast<uint64_t>(w.id), static_cast<uint64_t>(c), static_cast<uint64_t>(f), 5);
+                Flat fl = FlatFor(w.id, sec, bay, f);
+                if (loggia)
+                    LoggiaCell(w, u0, v0, fl, key);
+                else
+                    WindowPanel(w, u0, v0, fl, key);
+            }
+            BlankPanel(w, u0, Htop_, W_, ph_, HashU(static_cast<uint64_t>(w.id), static_cast<uint64_t>(c), 999));
+        }
+        Seams(w, nb_, W_, skip);
+        Plinth(w, 0.04f, vents);
+    }
+
+    void EndWall(const Wall& w)
+    {
+        int n = std::max(1, static_cast<int>(std::lround(D_ / W_)));
+        float pw = D_ / static_cast<float>(n);
+        for (int i = 0; i < n; ++i)
+        {
+            float u0 = static_cast<float>(i) * pw;
+            for (int f = 0; f < floors_; ++f)
+                BlankPanel(w, u0, plinth_ + static_cast<float>(f) * fh_, pw, fh_,
+                           HashU(static_cast<uint64_t>(w.id), static_cast<uint64_t>(i), static_cast<uint64_t>(f), 6));
+            BlankPanel(w, u0, Htop_, pw, ph_, HashU(static_cast<uint64_t>(w.id), static_cast<uint64_t>(i), 998));
+        }
+        Seams(w, n, pw, std::vector<bool>(static_cast<size_t>(n), false));
+        Plinth(w, 0.0f, {D_ * 0.3f, D_ * 0.7f});
+    }
+
+    // ------------------------------------------------------------------ roof
+    void Roof(const std::vector<Wall>& walls)
+    {
+        ResetState();
+        for (const Wall& w : walls)
+        {
+            b_.material = MAT_CONCRETE;
+            b_.seed = H(static_cast<uint64_t>(w.id), 93);
+            b_.Rect(At(w, 0.25f, Htop_, 0.25f), At(w, w.len - 0.25f, Htop_ + ph_, 0.25f), -w.N);
+            float ua = w.id < 2 ? -0.05f : 0.3f, ub = w.id < 2 ? w.len + 0.05f : w.len - 0.3f;
+            b_.material = MAT_RUST_METAL;
+            b_.Box(At(w, ua, Htop_ + ph_, -0.05f), At(w, ub, Htop_ + ph_ + 0.035f, 0.3f));
+        }
+        b_.material = MAT_ROOF;
+        b_.seed = H(94, 0);
+        b_.maxCell = 1.0f;
+        b_.Rect({-L_ * 0.5f + 0.25f, Htop_, 0.25f}, {L_ * 0.5f - 0.25f, Htop_, D_ - 0.25f}, kUp);
+        b_.maxCell = 0.75f;
+
+        Rng rng(HashU(seed_, 4242));
+        int antennas = 0;
+        for (int sec = 0; sec < sections_; ++sec)
+        {
+            float sx0 = -L_ * 0.5f + static_cast<float>(sec * bps_) * W_;
+            float sx1 = sx0 + static_cast<float>(bps_) * W_;
+            float sc = sx0 + (static_cast<float>(stairBay_) + 0.5f) * W_;
+            // Elevator machine room over the stair.
+            b_.material = MAT_CONCRETE;
+            b_.seed = rng.Uniform();
+            b_.Box({sc - 1.6f, Htop_, 0.9f}, {sc + 1.6f, Htop_ + 2.4f, 4.1f}, F_NY);
+            b_.material = MAT_RUST_METAL;
+            b_.Box({sc - 1.68f, Htop_ + 2.4f, 0.82f}, {sc + 1.68f, Htop_ + 2.46f, 4.18f});
+            b_.Box({sc - 0.45f, Htop_, 4.1f}, {sc + 0.45f, Htop_ + 1.9f, 4.14f}, F_NY | F_NZ);
+            // Roof drain.
+            float xd = 0.5f * (sx0 + sx1) + rng.Range(-2.0f, 2.0f);
+            b_.Box({xd - 0.18f, Htop_, D_ * 0.5f - 0.18f}, {xd + 0.18f, Htop_ + 0.04f, D_ * 0.5f + 0.18f}, F_NY);
+            b_.material = MAT_SEALANT;
+            b_.Rect({xd - 0.09f, Htop_ + 0.041f, D_ * 0.5f - 0.09f}, {xd + 0.09f, Htop_ + 0.041f, D_ * 0.5f + 0.09f}, kUp);
+            // Vent stacks.
+            int nv = rng.IRange(2, 3);
+            for (int i = 0; i < nv; ++i)
+            {
+                float x = rng.Range(sx0 + 1.0f, sx1 - 1.0f);
+                if (std::fabs(x - sc) < 2.2f) x = sc + (x < sc ? -2.4f : 2.4f);
+                float z = rng.Range(5.5f, D_ - 1.5f);
+                float h = rng.Range(0.7f, 1.3f);
+                b_.material = MAT_CONCRETE;
+                b_.seed = rng.Uniform();
+                b_.Box({x - 0.25f, Htop_, z - 0.25f}, {x + 0.25f, Htop_ + h, z + 0.25f}, F_NY);
+                b_.material = MAT_RUST_METAL;
+                b_.Box({x - 0.32f, Htop_ + h + 0.1f, z - 0.32f}, {x + 0.32f, Htop_ + h + 0.14f, z + 0.32f});
+                b_.Pole({x, Htop_ + h, z}, {x, Htop_ + h + 0.1f, z}, 0.04f, 0.04f, 6, false, false);
+            }
+            // Bent TV antennas.
+            int na = rng.IRange(0, 2);
+            if (sec == sections_ - 1 && antennas < 3) na = std::max(na, 3 - antennas);
+            for (int i = 0; i < na; ++i, ++antennas)
+            {
+                float x = rng.Range(sx0 + 1.0f, sx1 - 1.0f), z = rng.Range(5.0f, D_ - 1.0f);
+                float h = rng.Range(2.4f, 4.0f);
+                V3 base{x, Htop_, z};
+                V3 top = base + V3{rng.Range(-0.25f, 0.25f), h, rng.Range(-0.25f, 0.25f)};
+                b_.material = MAT_CONCRETE;
+                b_.Box({x - 0.15f, Htop_, z - 0.15f}, {x + 0.15f, Htop_ + 0.2f, z + 0.15f}, F_NY);
+                b_.material = MAT_RUST_METAL;
+                b_.seed = rng.Uniform();
+                b_.Pole(base + V3{0, 0.2f, 0}, top, 0.025f, 0.017f, 6, false, true);
+                int bars = rng.IRange(2, 4);
+                V3 mast = Normalize(top - base);
+                for (int k = 0; k < bars; ++k)
+                {
+                    float t = 0.72f + 0.28f * static_cast<float>(k) / static_cast<float>(std::max(1, bars - 1));
+                    V3 c = Lerp(base, top, t);
+                    float ang = rng.Range(0.0f, 2.0f * kPi);
+                    V3 d = Normalize(V3{std::cos(ang), 0, std::sin(ang)} - mast * Dot(V3{std::cos(ang), 0, std::sin(ang)}, mast));
+                    float l = rng.Range(0.7f, 1.5f) * (1.0f - 0.35f * t);
+                    V3 droop{0, -rng.Range(0.0f, 0.35f), 0};
+                    std::vector<V3> pts{c - d * (l * 0.5f) + droop * rng.Range(0.0f, 0.6f), c, c + d * (l * 0.5f) + droop};
+                    b_.Tube(pts, {0.011f, 0.011f, 0.009f}, 6, true, true);
+                }
+            }
+        }
+        ResetState();
+    }
+};
+
+} // namespace
+
+BlockInfo BuildBlock(const Config& cfg, const std::string& section, bool isMain, MeshBuilder& b, SceneGeometry& scene)
+{
+    BlockGen g(cfg, section, isMain, b, scene);
+    BlockInfo info = g.Run();
+    b.xf = Xform{};
+    return info;
+}
+
+} // namespace sw::geo

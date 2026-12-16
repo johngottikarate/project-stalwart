@@ -1,0 +1,36 @@
+// image_io.h - CPU image loading (WIC PNG, Radiance .hdr), mip generation and PNG writing.
+// All functions throw sw::EngineError on failure. Loaders are safe to call from worker
+// threads (each call initialises COM for its thread if needed).
+#pragma once
+#include "common.h"
+#include <vector>
+
+namespace sw {
+
+struct TextureData
+{
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    uint32_t width = 0, height = 0;
+    uint32_t bytesPerPixel = 0;
+    std::vector<std::vector<uint8_t>> mips;  // tightly packed rows, mip 0 first
+
+    uint32_t MipWidth(size_t level) const  { return width  >> level ? width  >> level : 1u; }
+    uint32_t MipHeight(size_t level) const { return height >> level ? height >> level : 1u; }
+};
+
+enum class TexEncoding
+{
+    Srgb,    // albedo: R8G8B8A8_UNORM_SRGB, mips filtered in linear light
+    Linear,  // normal / ARM data: R8G8B8A8_UNORM, mips filtered on stored values
+};
+
+// PNG (8- or 16-bit, RGB or RGBA) -> RGBA8 with a full box-filtered mip chain.
+TextureData LoadPngTexture(const std::wstring& path, TexEncoding encoding);
+
+// Radiance RGBE (.hdr, flat or new-style RLE scanlines) -> R16G16B16A16_FLOAT with full mips.
+TextureData LoadRadianceHdr(const std::wstring& path);
+
+// Writes 8-bit RGBA pixels (alpha ignored) to a 24-bit PNG.
+void SavePngRgb(const std::wstring& path, uint32_t width, uint32_t height, const uint8_t* rgba, size_t rowPitch);
+
+} // namespace sw

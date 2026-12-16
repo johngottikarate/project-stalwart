@@ -1,0 +1,92 @@
+// interfaces.h - CPU-side contracts between the engine, geometry and director tracks.
+// Owned by the coordinator. Tracks implement these; they do not change them.
+#pragma once
+#include "shared/shader_shared.h"
+#include "config.h"
+#include <string>
+#include <vector>
+
+namespace sw {
+
+// ---------------- Geometry track (src/geometry/*) ----------------
+struct Mesh
+{
+    std::vector<Vertex>   vertices;
+    std::vector<uint32_t> indices;   // triangle list, clockwise front faces (D3D default)
+};
+
+struct SceneGeometry
+{
+    Mesh mesh;                        // everything static, one buffer
+    std::vector<PointLight> lights;   // street lamps, stairwell tubes, entrance bulbs
+    float3 boundsMin, boundsMax;      // for fitting the sun shadow frustum
+    // Named points the Director can aim at (e.g. "hero_window", "entrance_2", "playground").
+    struct Marker { std::string name; float3 pos; float3 normal; };
+    std::vector<Marker> markers;
+};
+
+// Builds the courtyard scene from the [block.*], [scenery] and [weather] sections.
+// Bakes per-vertex ambient visibility (Vertex.ao) before returning.
+SceneGeometry BuildScene(const Config& cfg);
+
+// ---------------- Director track (src/director/*) ----------------
+struct InputState
+{
+    bool forward = false, back = false, left = false, right = false, up = false, down = false;
+    bool fast = false;              // shift
+    float mouseDX = 0, mouseDY = 0; // pixels since last frame while the right button is held
+    bool toggleFreeRoam = false;    // F (edge-triggered)
+    bool nextShot = false, prevShot = false; // N / B (edge)
+    bool togglePause = false;       // Space (edge)
+    float ageDelta = 0;             // [ and ] held: -1 / +1 per second
+    bool toggleHero = false;        // H (edge)
+
+    // Xbox controller (XInput, first connected pad), added on top of keyboard/mouse.
+    // Analog values are dead-zoned and rescaled by the engine to -1..1 (0 when idle).
+    // Mapping (engine fills these; director consumes them):
+    //   left stick  -> moveX (strafe right +), moveY (forward +)
+    //   right stick -> lookX (turn right +), lookY (look up +)
+    //   RT - LT     -> rise (up +)
+    //   left stick click -> fast   Y -> toggleFreeRoam   RB/LB -> nextShot/prevShot
+    //   Start (Menu) -> togglePause   X -> toggleHero   D-pad left/right -> ageDelta -1/+1
+    float moveX = 0, moveY = 0;
+    float lookX = 0, lookY = 0;
+    float rise = 0;
+    bool  padConnected = false;
+};
+
+struct CameraState
+{
+    float3 pos;
+    float3 target;
+    float  fovYDegrees = 50.0f;
+};
+
+class Director
+{
+public:
+    // Reads [director] and every [shot.*] section, and resolves marker names against the scene.
+    void Load(const Config& cfg, const SceneGeometry& scene);
+    // realDt = wall-clock seconds since last frame. Scene time advances separately (pause, rate).
+    void Update(double realDt, const InputState& in);
+    // Jump straight to shot index at local time t (screenshot mode).
+    void Seek(int shotIndex, double shotTime);
+
+    CameraState Camera() const;
+    float  SceneTime() const;       // FrameConstants.time
+    float  Age() const;             // 0..1
+    float4 Flicker() const;         // four channels 0..1
+    float  HeroWindowOn() const;    // 0..1
+    float  FogDensityScale() const; // per-shot multiplier on the configured fog
+    std::string Status() const;     // one line for the window title
+    int ShotCount() const;
+
+    struct Impl;
+    Impl* impl = nullptr;
+    Director();
+    ~Director();
+    Director(const Director&) = delete;
+    Director& operator=(const Director&) = delete;
+};
+
+} // namespace sw
