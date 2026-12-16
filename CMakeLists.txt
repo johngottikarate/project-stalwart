@@ -15,6 +15,11 @@ set(SW_COMMON src/config.cpp src/config.h src/interfaces.h src/shared/shader_sha
 
 # Static library with everything except the app entry point, so tools/tests can link it.
 add_library(stalwart_core STATIC ${SW_COMMON} ${SW_GEOMETRY} ${SW_DIRECTOR})
+# Coordinator previews only: extra sources (e.g. a stand-in for an unfinished track). Empty by default.
+set(SW_EXTRA_SOURCES "" CACHE STRING "Extra source files compiled into stalwart_core (previews only)")
+if(SW_EXTRA_SOURCES)
+  target_sources(stalwart_core PRIVATE ${SW_EXTRA_SOURCES})
+endif()
 target_include_directories(stalwart_core PUBLIC src)
 target_compile_definitions(stalwart_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 target_compile_options(stalwart_core PUBLIC /W4 /permissive- /utf-8 /MP)
