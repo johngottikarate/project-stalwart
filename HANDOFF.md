@@ -1,6 +1,7 @@
 # Stalwart: handoff
 
 The project is shared across three AI accounts. Read this first, then `docs/ARCHITECTURE.md`.
+Repo: https://github.com/johngottikarate/xbox-cli-demo (private, branch `main`). Clone it, then run `python -I tools/fetch_assets.py`.
 Update it at the end of every session (what changed, what's verified, the restart point) and commit it.
 
 ## What this is
