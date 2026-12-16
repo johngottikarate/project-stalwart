@@ -20,7 +20,7 @@ struct RendererDesc
     bool  vsync = true;
 };
 
-inline constexpr std::array kTimedRenderPasses = {"shadow", "scene", "sky", "bloom 1/4", "bloom 1/16", "post"};
+inline constexpr std::array kTimedRenderPasses = {"shadow", "scene", "sky", "transparent", "bloom 1/4", "bloom 1/16", "post"};
 
 struct PassTimings
 {
@@ -105,7 +105,7 @@ private:
     uint32_t srvStride_ = 0, rtvStride_ = 0, dsvStride_ = 0;
 
     ComPtr<ID3D12RootSignature> rootSig_;
-    ComPtr<ID3D12PipelineState> psoShadow_, psoScene_, psoSky_, psoPost_, psoBloom_;
+    ComPtr<ID3D12PipelineState> psoShadow_, psoScene_, psoSky_, psoTransparent_, psoPost_, psoBloom_;
 
     ComPtr<ID3D12Resource> backbuffers_[kFrames];
     ComPtr<ID3D12Resource> hdr_, depth_, shadowMap_;
@@ -116,7 +116,8 @@ private:
     std::vector<ComPtr<ID3D12Resource>> textures_;
     ComPtr<ID3D12Resource> sky_;
     D3D12_INDEX_BUFFER_VIEW ibv_ = {};
-    uint32_t indexCount_ = 0;
+    uint32_t indexCount_ = 0;        // opaque triangles: shadow and scene passes
+    uint32_t transparentCount_ = 0;  // after them in the same buffer: transparent pass only
 
     ComPtr<ID3D12Resource> constants_;  // kFrames x 512 bytes, persistently mapped
     uint8_t* constantsPtr_ = nullptr;

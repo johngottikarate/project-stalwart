@@ -17,7 +17,11 @@ struct Mesh
 
 struct SceneGeometry
 {
-    Mesh mesh;                        // everything static, one buffer
+    Mesh mesh;                        // everything static, one buffer (mesh.indices: opaque triangles only)
+    // Triangles of KIND_TRANSPARENT materials and VF_REAL_INTERIOR panes, indexing mesh.vertices.
+    // Drawn after the sky with premultiplied alpha and depth test only; they cast no sun shadow and
+    // do not occlude the ambient-visibility bake.
+    std::vector<uint32_t> transparentIndices;
     std::vector<PointLight> lights;   // street lamps, stairwell tubes, entrance bulbs
     float3 boundsMin, boundsMax;      // for fitting the sun shadow frustum
     // Named points the Director can aim at (e.g. "hero_window", "entrance_2", "playground").

@@ -36,8 +36,24 @@ EngineSettings ReadEngineSettings(const Config& cfg);
 // [material.*] sections in file order -> MaterialGPU table (MAT_* order).
 std::vector<MaterialGPU> ParseMaterials(const Config& cfg);
 
+// Inspection views for close-up captures: a fixed camera that replaces the Director's, and optionally
+// forces the hero window on or off. From --camera or a [view.<name>] section (--view name).
+struct ViewOverride
+{
+    bool active = false;
+    CameraState camera;
+    float heroWindowOn = -1.0f;  // < 0: keep the Director's value
+};
+
+// [view.<name>]: eye and look are "x, y, z" or "marker, dx, dy, dz" (marker plus offset); fov degrees;
+// hero = 0 / 1 (optional). Fails with a clear message if the section or a marker is missing.
+ViewOverride ReadView(const Config& cfg, const std::string& name, const SceneGeometry& scene);
+// "ex,ey,ez,tx,ty,tz[,fov]"
+ViewOverride ParseCameraArg(const std::string& text);
+
 // Fills every FrameConstants field for this frame.
 FrameConstants BuildFrameConstants(const EngineSettings& s, const Director& director, const DirectX::XMFLOAT4X4& sunViewProj,
-                                   uint32_t lightCount, uint32_t width, uint32_t height, uint64_t frameIndex);
+                                   uint32_t lightCount, uint32_t width, uint32_t height, uint64_t frameIndex,
+                                   const ViewOverride& view = {});
 
 } // namespace sw

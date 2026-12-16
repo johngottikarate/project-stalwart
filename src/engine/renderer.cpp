@@ -338,6 +338,26 @@ void Renderer::CreatePipelines()
     d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
     build(d, psoSky_, "sky");
 
+    // Transparent: scene shaders, premultiplied alpha over the lit frame, depth test without writes,
+    // both faces (glass is seen from inside rooms too).
+    d = base;
+    d.VS = {sceneVs.data(), sceneVs.size()};
+    d.PS = {scenePs.data(), scenePs.size()};
+    d.NumRenderTargets = 1;
+    d.RTVFormats[0] = kHdrFormat;
+    d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+    d.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    D3D12_RENDER_TARGET_BLEND_DESC& bl = d.BlendState.RenderTarget[0];
+    bl.BlendEnable = TRUE;
+    bl.SrcBlend = D3D12_BLEND_ONE;
+    bl.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    bl.BlendOp = D3D12_BLEND_OP_ADD;
+    bl.SrcBlendAlpha = D3D12_BLEND_ONE;
+    bl.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+    bl.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    build(d, psoTransparent_, "transparent");
+
     // Post: HDR -> backbuffer, no depth.
     d = base;
     d.VS = {postVs.data(), postVs.size()};
@@ -478,7 +498,11 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
     Vertex dummyVertex = {};
     uint32_t dummyIndex = 0;
     const auto& verts = scene.mesh.vertices;
-    const auto& inds = scene.mesh.indices;
+    // One index buffer: opaque triangles, then the transparent ones.
+    std::vector<uint32_t> inds;
+    inds.reserve(scene.mesh.indices.size() + scene.transparentIndices.size());
+    inds.insert(inds.end(), scene.mesh.indices.begin(), scene.mesh.indices.end());
+    inds.insert(inds.end(), scene.transparentIndices.begin(), scene.transparentIndices.end());
     std::vector<BufferJob> buffers = {
         {&vertexBuffer_, verts.empty() ? static_cast<const void*>(&dummyVertex) : verts.data(),
          sizeof(Vertex) * std::max<size_t>(verts.size(), 1), kSrvState, L"Vertices"},
@@ -596,7 +620,8 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
     ibv_.BufferLocation = indexBuffer_->GetGPUVirtualAddress();
     ibv_.SizeInBytes = static_cast<UINT>(sizeof(uint32_t) * std::max<size_t>(inds.size(), 1));
     ibv_.Format = DXGI_FORMAT_R32_UINT;
-    indexCount_ = static_cast<uint32_t>(inds.size());
+    indexCount_ = static_cast<uint32_t>(scene.mesh.indices.size());
+    transparentCount_ = static_cast<uint32_t>(scene.transparentIndices.size());
     Log("uploaded %zu vertices, %zu indices, %zu materials, %zu lights, %zu textures (%.1f MB staging) in %.0f ms",
         verts.size(), inds.size(), materials.size(), scene.lights.size(), texData.size(),
         static_cast<double>(total) / (1024.0 * 1024.0), (NowSeconds() - t0) * 1000.0);
@@ -762,6 +787,15 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     list_->SetPipelineState(psoSky_.Get());
     setPass(2);
     list_->DrawInstanced(3, 1, 0, 0);
+    stamp();
+
+    // Pass 6: transparent surfaces over the lit frame (no depth write).
+    if (transparentCount_)
+    {
+        list_->SetPipelineState(psoTransparent_.Get());
+        setPass(6);
+        list_->DrawIndexedInstanced(transparentCount_, 1, indexCount_, 0, 0);
+    }
     stamp();
 
     // Passes 4-5: bloom downsample, HDR -> 1/4 -> 1/16.

@@ -4,6 +4,9 @@
 //   stalwart.exe --shot N --time T --out file.png [--width W --height H] [--warmup K]
 //                                                  hidden window, render shot N at local time T,
 //                                                  K frames (default 4), write PNG, exit 0
+//     [--view NAME]                                camera from [view.NAME] in scene.cfg (inspection views)
+//     [--camera ex,ey,ez,tx,ty,tz[,fov]]           explicit camera (world metres)
+//     [--hero 0|1]                                 force the hero window lamp off or on
 #include "common.h"
 #include "frame_setup.h"
 #include "image_io.h"
@@ -32,6 +35,9 @@ struct Args
     uint32_t width = 0, height = 0;  // 0 = [render] size
     int warmup = 4;
     bool noVsync = false;
+    std::string view;    // [view.<name>]
+    std::string camera;  // --camera text
+    float hero = -1.0f;  // --hero
 };
 
 bool g_interactive = false;  // windowed mode: also show errors in a message box
@@ -85,10 +91,14 @@ Args ParseArgs()
         else if (k == L"--height") { a.height = static_cast<uint32_t>(std::max(16, toInt(need(i, L"--height"), "--height"))); ++i; }
         else if (k == L"--warmup") { a.warmup = std::max(1, toInt(need(i, L"--warmup"), "--warmup")); ++i; }
         else if (k == L"--novsync") { a.noVsync = true; }
+        else if (k == L"--view") { a.view = Narrow(need(i, L"--view")); a.shotMode = true; ++i; }
+        else if (k == L"--camera") { a.camera = Narrow(need(i, L"--camera")); a.shotMode = true; ++i; }
+        else if (k == L"--hero") { a.hero = static_cast<float>(toInt(need(i, L"--hero"), "--hero")); ++i; }
         else Fail("unknown argument " + Narrow(k));
     }
     LocalFree(argv);
-    if (a.shotMode && a.out.empty()) Fail("--shot needs --out file.png");
+    if (a.shotMode && a.out.empty()) Fail("--shot, --view and --camera need --out file.png");
+    if (!a.view.empty() && !a.camera.empty()) Fail("use --view or --camera, not both");
     if (!a.shotMode && !a.out.empty()) a.shotMode = true;  // --out alone: shot 0 at t = 0
     return a;
 }
@@ -274,6 +284,10 @@ int Run(const fs::path& exeDir)
         if (args.shot < 0 || args.shot >= director.ShotCount())
             Fail("--shot " + std::to_string(args.shot) + " is out of range (0.." + std::to_string(director.ShotCount() - 1) + ")");
         director.Seek(args.shot, args.time);
+        ViewOverride view;
+        if (!args.view.empty()) view = ReadView(cfg, args.view, scene);
+        else if (!args.camera.empty()) view = ParseCameraArg(args.camera);
+        if (args.hero >= 0.0f) view.heroWindowOn = args.hero;  // camera stays the Director's unless a view is active
         const int warmupFrames = args.warmup > 1 ? 1 : 0;
         double cpuSum = 0;
         for (int i = 0; i < args.warmup; ++i)
@@ -281,7 +295,8 @@ int Run(const fs::path& exeDir)
             const bool measure = i >= warmupFrames;
             const double f0 = measure ? NowSeconds() : 0;
             director.Update(0.0, InputState{});
-            FrameConstants fc = BuildFrameConstants(settings, director, sunViewProj, lightCount, renderer.Width(), renderer.Height(), frameIndex++);
+            FrameConstants fc = BuildFrameConstants(settings, director, sunViewProj, lightCount, renderer.Width(),
+                                                    renderer.Height(), frameIndex++, view);
             renderer.RenderFrame(fc, i == args.warmup - 1, measure);
             if (measure) cpuSum += NowSeconds() - f0;
         }

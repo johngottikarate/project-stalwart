@@ -1,5 +1,6 @@
 // frame_setup.cpp - engine settings, material table and per-frame constants.
 #include "frame_setup.h"
+#include <cstdlib>
 #include <algorithm>
 #include <cmath>
 
@@ -83,11 +84,94 @@ std::vector<MaterialGPU> ParseMaterials(const Config& cfg)
     return out;
 }
 
+namespace {
+
+std::vector<std::string> SplitCommas(const std::string& text)
+{
+    std::vector<std::string> out;
+    std::string cur;
+    for (char c : text + ",")
+    {
+        if (c == ',')
+        {
+            const size_t a = cur.find_first_not_of(" \t"), b = cur.find_last_not_of(" \t");
+            out.push_back(a == std::string::npos ? std::string() : cur.substr(a, b - a + 1));
+            cur.clear();
+        }
+        else cur += c;
+    }
+    return out;
+}
+
+float ToFloat(const std::string& v, const std::string& what)
+{
+    char* end = nullptr;
+    const float f = std::strtof(v.c_str(), &end);
+    if (v.empty() || !end || *end) Fail("bad number '" + v + "' in " + what);
+    return f;
+}
+
+float3 ResolvePoint(const std::string& text, const SceneGeometry& scene, const std::string& what)
+{
+    const std::vector<std::string> parts = SplitCommas(text);
+    char* end = nullptr;
+    std::strtof(parts[0].c_str(), &end);
+    const bool numeric = !parts[0].empty() && end && !*end;
+    if (numeric)
+    {
+        if (parts.size() != 3) Fail(what + ": expected x, y, z");
+        return {ToFloat(parts[0], what), ToFloat(parts[1], what), ToFloat(parts[2], what)};
+    }
+    for (const SceneGeometry::Marker& m : scene.markers)
+    {
+        if (m.name != parts[0]) continue;
+        float3 p = m.pos;
+        if (parts.size() == 4)
+        {
+            p.x += ToFloat(parts[1], what);
+            p.y += ToFloat(parts[2], what);
+            p.z += ToFloat(parts[3], what);
+        }
+        else if (parts.size() != 1) Fail(what + ": expected marker or marker, dx, dy, dz");
+        return p;
+    }
+    Fail(what + ": no marker named '" + parts[0] + "'");
+    return {};
+}
+
+} // namespace
+
+ViewOverride ReadView(const Config& cfg, const std::string& name, const SceneGeometry& scene)
+{
+    const std::string sec = "view." + name;
+    if (!cfg.Has(sec, "eye") || !cfg.Has(sec, "look")) Fail("data/scene.cfg: [" + sec + "] needs eye and look");
+    ViewOverride v;
+    v.active = true;
+    v.camera.pos = ResolvePoint(cfg.Str(sec, "eye"), scene, "[" + sec + "] eye");
+    v.camera.target = ResolvePoint(cfg.Str(sec, "look"), scene, "[" + sec + "] look");
+    v.camera.fovYDegrees = cfg.Num(sec, "fov", 50.0f);
+    v.heroWindowOn = cfg.Has(sec, "hero") ? cfg.Num(sec, "hero", 1.0f) : -1.0f;
+    return v;
+}
+
+ViewOverride ParseCameraArg(const std::string& text)
+{
+    const std::vector<std::string> p = SplitCommas(text);
+    if (p.size() != 6 && p.size() != 7) Fail("--camera expects ex,ey,ez,tx,ty,tz[,fov]");
+    ViewOverride v;
+    v.active = true;
+    v.camera.pos = {ToFloat(p[0], "--camera"), ToFloat(p[1], "--camera"), ToFloat(p[2], "--camera")};
+    v.camera.target = {ToFloat(p[3], "--camera"), ToFloat(p[4], "--camera"), ToFloat(p[5], "--camera")};
+    v.camera.fovYDegrees = p.size() == 7 ? ToFloat(p[6], "--camera") : 50.0f;
+    return v;
+}
+
 FrameConstants BuildFrameConstants(const EngineSettings& s, const Director& director, const XMFLOAT4X4& sunViewProj,
-                                   uint32_t lightCount, uint32_t width, uint32_t height, uint64_t frameIndex)
+                                   uint32_t lightCount, uint32_t width, uint32_t height, uint64_t frameIndex,
+                                   const ViewOverride& view)
 {
     FrameConstants fc = {};
-    const CameraState cam = director.Camera();
+    const CameraState cam = view.active ? view.camera : director.Camera();
     XMVECTOR eye = XMLoadFloat3(&cam.pos);
     XMVECTOR at = XMLoadFloat3(&cam.target);
     XMVECTOR dir = XMVectorSubtract(at, eye);
@@ -116,7 +200,7 @@ FrameConstants BuildFrameConstants(const EngineSettings& s, const Director& dire
     fc.exposure = s.exposure;
     fc.age = director.Age();
     fc.flicker = director.Flicker();
-    fc.heroWindowOn = director.HeroWindowOn();
+    fc.heroWindowOn = view.heroWindowOn >= 0.0f ? view.heroWindowOn : director.HeroWindowOn();
     fc.lightCount = lightCount;
     fc.snowAmount = s.snow;
     fc.grainStrength = s.grain;

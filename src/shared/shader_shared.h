@@ -65,7 +65,30 @@ using uint = uint32_t;
 #define MAT_STATUE      11   // weathered bronze monument (patina in shaders/statue.hlsli)
 #define MAT_PAVING      12   // square paving slabs and walkway slabs
 #define MAT_CLOTH       13   // laundry, rugs, tarps: colour picked per object from Vertex.seed (shaders/life.hlsli)
-#define MAT_COUNT       14
+// Real 3D interiors (interior track, shaded in shaders/interior_mat.hlsli). Colour per object through
+// VF_ALBEDO_OVERRIDE; uv is in metres along the surface so procedural patterns keep real scale.
+#define MAT_PLASTER     14   // painted plaster, whitewashed ceilings, oil-painted dado
+#define MAT_WALLPAPER   15   // paper wallpaper, printed pattern chosen from Vertex.seed
+#define MAT_TILE        16   // glazed ceramic wall tile with grout (tile size in the shader, uv metres)
+#define MAT_FLOORING    17   // linoleum, painted boards or parquet (pattern from Vertex.seed)
+#define MAT_WOOD        18   // solid wood, veneer, chipboard furniture, door leaves
+#define MAT_ENAMEL      19   // enamelled / painted steel: stove, refrigerator, radiator, bathtub
+#define MAT_METAL       20   // bare metal: aluminium, stainless, chrome, cast iron
+#define MAT_FABRIC      21   // upholstery, curtains, tablecloths, rugs indoors
+#define MAT_PLASTIC     22   // bakelite, PVC, oilcloth, rubber
+#define MAT_GLASSWARE   23   // jars, bottles, glasses, lamp shades: transparent (kind 4), drawn after opaque
+#define MAT_BULB        24   // emissive incandescent bulb or lit shade (warm, follows its light's channel)
+// Street track (shaded in shaders/street_mat.hlsli).
+#define MAT_PAINTED_METAL 25 // painted steel: bins, railings, signs, gates (colour via VF_ALBEDO_OVERRIDE)
+#define MAT_SNOW        26   // ploughed banks, trodden and compacted snow, slush
+#define MAT_COUNT       27
+
+// MaterialGPU.kind
+#define KIND_OPAQUE      0u
+#define KIND_GLASS       1u  // window pane: reflection + interior mapping, opaque output
+#define KIND_EMISSIVE    2u
+#define KIND_SEALANT     3u
+#define KIND_TRANSPARENT 4u  // premultiplied alpha, SceneGeometry::transparentIndices, no shadow, no depth write
 
 // Vertex.flags bits
 #define VF_FACADE        1u  // panel-local weathering applies (panelPos/panelSize/windowRect valid)
@@ -76,6 +99,12 @@ using uint = uint32_t;
 #define VF_HERO         32u  // the Director's "one lit window" (lit when FrameConstants.heroWindowOn > 0)
 #define VF_NO_SNOW      64u  // never receives snow (undersides, glass, interiors)
 #define VF_GLASS_ENCLOSURE 128u // outer balcony pane; apartment lamp state belongs to the inner window
+#define VF_REAL_INTERIOR 256u // window pane in front of modelled 3D rooms: drawn transparent (reflection only)
+#define VF_ALBEDO_OVERRIDE 512u // windowRect.rgb = linear albedo replacing the material tint; windowRect.a = roughness (0 = material's)
+#define VF_INDOOR       1024u // surface inside a modelled interior: no sky ambient, no sun, no snow or wetness
+
+// PointLight.flickerChannel: < 0 steady, 0..3 FrameConstants.flicker, LIGHT_CHANNEL_HERO follows heroWindowOn.
+#define LIGHT_CHANNEL_HERO 4
 
 // ---------------------------------------------------------------------------
 // Vertex (112 bytes). Pulled in the vertex shader from SLOT_VERTICES via SV_VertexID.
@@ -102,7 +131,10 @@ struct PointLight
 {
     float3 pos;    float range;      // metres
     float3 color;  float intensity;  // linear colour, intensity in arbitrary radiance units
-    float  flickerChannel; float3 pad; // < 0: steady; else index into FrameConstants.flicker
+    float  flickerChannel;           // < 0: steady; 0..3 FrameConstants.flicker; LIGHT_CHANNEL_HERO
+    float  indoor;                   // 1: inside a modelled interior. Outdoor lights (0) never light VF_INDOOR surfaces.
+    float  shadowSlot;               // 0: unshadowed; n > 0: per-light shadow map n - 1 (reserved, engine)
+    float  pad;
 };
 
 struct FrameConstants
@@ -123,7 +155,7 @@ struct FrameConstants
 
 struct DrawConstants
 {
-    uint pass;   // 0 shadow, 1 main, 2 sky, 3 post, 4 bloom HDR->1/4, 5 bloom 1/4->1/16
+    uint pass;   // 0 shadow, 1 main, 2 sky, 3 post, 4 bloom HDR->1/4, 5 bloom 1/4->1/16, 6 transparent
     uint a;      // reserved
     uint b;
     uint c;

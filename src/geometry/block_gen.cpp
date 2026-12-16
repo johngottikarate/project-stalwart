@@ -144,7 +144,8 @@ private:
         l.color = F3(color);
         l.intensity = intensity;
         l.flickerChannel = flicker;
-        l.pad = {0, 0, 0};
+        l.indoor = 0.0f;
+        l.shadowSlot = 0.0f;
         scene_.lights.push_back(l);
     }
 

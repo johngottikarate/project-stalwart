@@ -75,7 +75,9 @@ float3 FogColor(float3 viewDir)
 float LightFlicker(float channel)
 {
     if (channel < 0.0) return 1.0;
-    uint ch = min(uint(channel + 0.5), 3u);
+    uint ch = uint(channel + 0.5);
+    if (ch == LIGHT_CHANNEL_HERO) return saturate(g.heroWindowOn);
+    ch = min(ch, 3u);
     return g.flicker[ch];
 }
 

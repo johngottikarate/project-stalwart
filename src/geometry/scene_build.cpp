@@ -53,6 +53,23 @@ SceneGeometry BuildScene(const Config& cfg)
         scene.boundsMax = {0, 0, 0};
     }
 
+    // Transparent triangles (glassware, panes in front of modelled rooms) move to their own list before the
+    // bake, so they neither cast sun shadows nor block ambient visibility into the rooms behind them.
+    {
+        std::vector<uint32_t> opaque;
+        opaque.reserve(scene.mesh.indices.size());
+        const std::vector<Vertex>& vs = scene.mesh.vertices;
+        for (size_t t = 0; t + 2 < scene.mesh.indices.size(); t += 3)
+        {
+            const Vertex& v = vs[scene.mesh.indices[t]];
+            const bool transparent = v.material == MAT_GLASSWARE ||
+                                     (v.material == MAT_GLASS && (v.flags & VF_REAL_INTERIOR) != 0u);
+            std::vector<uint32_t>& dst = transparent ? scene.transparentIndices : opaque;
+            dst.insert(dst.end(), scene.mesh.indices.begin() + t, scene.mesh.indices.begin() + t + 3);
+        }
+        scene.mesh.indices.swap(opaque);
+    }
+
     geo::AoSettings ao;
     ao.rays = std::max(1, cfg.Int("weather", "ao_rays", 48));
     ao.maxDistance = cfg.Num("weather", "ao_distance", ao.maxDistance);
@@ -61,9 +78,10 @@ SceneGeometry BuildScene(const Config& cfg)
 
     const double genS = std::chrono::duration<double>(t1 - t0).count();
     const double allS = std::chrono::duration<double>(t2 - t0).count();
-    std::printf("[geometry] blocks: %zu (%zu verts, %zu tris); total %zu verts, %zu tris; %zu lights, %zu markers\n",
+    std::printf("[geometry] blocks: %zu (%zu verts, %zu tris); total %zu verts, %zu opaque + %zu transparent tris; "
+                "%zu lights, %zu markers\n",
                 blocks.size(), blockVerts, blockTris, scene.mesh.vertices.size(), scene.mesh.indices.size() / 3,
-                scene.lights.size(), scene.markers.size());
+                scene.transparentIndices.size() / 3, scene.lights.size(), scene.markers.size());
     std::printf("[geometry] generate %.2f s; AO bake %.2f s (BVH %.2f s, %zu nodes, %d rays/vertex, mean ao %.3f); total %.2f s\n",
                 genS, st.seconds, st.bvhSeconds, st.bvhNodes, ao.rays, static_cast<double>(st.meanAo), allS);
     std::printf("[geometry] bounds (%.1f, %.1f, %.1f) - (%.1f, %.1f, %.1f)\n", scene.boundsMin.x, scene.boundsMin.y,

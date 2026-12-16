@@ -34,13 +34,14 @@ struct Surface
     float3 N;         // shading normal (world)
     float  occl;      // ambient occlusion (vertex * texture)
     float  diffuseEnvBoost; // extra ambient scale (1 = none)
+    bool   indoor;    // VF_INDOOR: lit only by indoor lights; the caller adds indoor ambient
 };
 
 Surface DefaultSurface()
 {
     Surface s;
     s.albedo = 0.5; s.rough = 0.8; s.metal = 0.0; s.f0 = 0.04;
-    s.N = float3(0, 1, 0); s.occl = 1.0; s.diffuseEnvBoost = 1.0;
+    s.N = float3(0, 1, 0); s.occl = 1.0; s.diffuseEnvBoost = 1.0; s.indoor = false;
     return s;
 }
 
@@ -196,13 +197,15 @@ float3 ShadeLit(Surface s, float3 wpos, float3 Ngeo, float3 V, float sunShadow)
 {
     float3 c = 0;
     // Sun (no light from behind the geometric surface).
-    if (dot(Ngeo, g.sunDir) > 0.0)
+    // Interiors are behind solid walls: no sun and no sky ambient (indoor ambient comes from the caller).
+    if (!s.indoor && dot(Ngeo, g.sunDir) > 0.0)
         c += DirectBRDF(s, V, g.sunDir, g.sunColor * sunShadow, 0.0);
 
     StructuredBuffer<PointLight> lights = ResourceDescriptorHeap[SLOT_LIGHTS];
     [loop] for (uint i = 0; i < g.lightCount; ++i)
     {
         PointLight L = lights[i];
+        if (s.indoor && L.indoor < 0.5) continue;  // street and stair lights stay outside
         float3 toL = L.pos - wpos;
         float d2 = dot(toL, toL);
         float r2 = L.range * L.range;
@@ -214,7 +217,8 @@ float3 ShadeLit(Surface s, float3 wpos, float3 Ngeo, float3 V, float sunShadow)
         float3 E = L.color * (L.intensity * LightFlicker(L.flickerChannel) * win / max(d2, 0.04));
         c += DirectBRDF(s, V, Ldir, E, LIGHT_SOURCE_RADIUS / (2.0 * max(dist, 0.1)));
     }
-    c += AmbientLight(s, V, Ngeo);
+    if (!s.indoor)
+        c += AmbientLight(s, V, Ngeo);
     return c;
 }
 

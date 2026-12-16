@@ -1,10 +1,12 @@
-// scene.hlsl - main opaque pass. Pulls vertices from SLOT_VERTICES, shades in linear HDR
+// scene.hlsl - main opaque pass (1) and transparent pass (6). Pulls vertices from SLOT_VERTICES, shades in linear HDR
 // (radiance before exposure): GGX + Lambert, soft sun shadow, sky ambient, point lights,
 // reveal-threshold weathering, snow, wetness, glass with interior mapping, emissive lamps,
 // and exponential height fog with point-light in-scattering.
 #include "interior.hlsli"
 #include "statue.hlsli"   // statue agent: ShadeStatue
 #include "life.hlsli"     // facade/courtyard-life agents: ShadeCloth
+#include "interior_mat.hlsli" // interior track: modelled rooms, transparent glass
+#include "street_mat.hlsli"   // street track: painted metal, snow banks
 
 struct VSOut
 {
@@ -110,11 +112,25 @@ float4 PSMain(VSOut i) : SV_Target
 
     float3 albedo = textured ? texAlb * m.tint : m.tint;
     float rough = textured ? saturate(arm.g * m.roughScale) : saturate(m.roughScale);
+    if ((i.flags & VF_ALBEDO_OVERRIDE) != 0u)
+    {   // per-object colour from the generator (windowRect is free on non-facade surfaces)
+        albedo = textured ? texAlb * i.windowRect.rgb : i.windowRect.rgb;
+        if (i.windowRect.a > 0.0) rough = saturate(i.windowRect.a);
+    }
     float metal = m.metalness < 0.0 ? arm.b : m.metalness;
     float texAO = textured ? arm.r : 1.0;
 
+    // Transparent surfaces (pass 6): premultiplied radiance and coverage.
+    if (m.kind == KIND_TRANSPARENT || (m.kind == KIND_GLASS && (i.flags & VF_REAL_INTERIOR) != 0u))
+    {
+        float4 tc = ShadeTransparent(pin, V, sunShadow, albedo, rough);
+        float3 inscatter = ApplyFog(0.0, i.wpos);
+        float3 trans = ApplyFog(1.0, i.wpos) - inscatter;
+        return float4(max(tc.rgb * trans + inscatter * tc.a, 0.0), saturate(tc.a));
+    }
+
     float3 rad;
-    if (m.kind == 1u)
+    if (m.kind == KIND_GLASS)
     {
         rad = ShadeGlass(pin, V, sunShadow);
     }
@@ -126,6 +142,10 @@ float4 PSMain(VSOut i) : SV_Target
             ShadeStatue(pin, texAlb, albedo, rough, metal, N);
         if (i.material == MAT_CLOTH)
             ShadeCloth(pin, albedo, rough);
+        if (i.material >= MAT_PLASTER && i.material <= MAT_BULB)
+            ShadeInteriorMaterial(pin, albedo, rough, metal, N);
+        if (i.material == MAT_PAINTED_METAL || i.material == MAT_SNOW)
+            ShadeStreetMaterial(pin, albedo, rough, metal, N);
 
         if (i.material == MAT_PANEL || i.material == MAT_CONCRETE)
         {
@@ -135,7 +155,7 @@ float4 PSMain(VSOut i) : SV_Target
                 WeatherGenericConcrete(pin, albedo, rough);
         }
 
-        if (m.kind == 3u)
+        if (m.kind == KIND_SEALANT)
         {   // tar-like joint sealant, glossy when wet
             albedo *= lerp(0.8, 1.1, VNoise(i.uv * 6.0));
             rough = lerp(rough, 0.12, saturate(g.wetness * 0.9));
@@ -153,14 +173,21 @@ float4 PSMain(VSOut i) : SV_Target
         s.metal = saturate(metal);
         s.N = N;
         s.occl = saturate(i.ao) * texAO;
-        float snow = ApplySnow(pin, s);
-        ApplyWetness(pin, s, snow, 1.0 - texAO);
+        s.indoor = (i.flags & VF_INDOOR) != 0u;
+        float snow = 0.0;
+        if (!s.indoor)
+        {
+            snow = ApplySnow(pin, s);
+            ApplyWetness(pin, s, snow, 1.0 - texAO);
+        }
         if (i.material == MAT_ASPHALT || i.material == MAT_DIRT)
             s.N = dot(s.N, V) < 0.0 ? normalize(s.N + Ng * 0.5) : s.N; // no back-facing bumps
 
         rad = ShadeLit(s, i.wpos, Ng, V, sunShadow);
+        if (s.indoor)
+            rad += IndoorAmbient(s, pin, V);
 
-        if (m.kind == 2u)
+        if (m.kind == KIND_EMISSIVE)
             rad += m.emissive * EmissiveFlicker(i.wpos);
     }
 
