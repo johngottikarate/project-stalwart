@@ -4,14 +4,15 @@ The project is shared across three AI accounts. Read this first, then `docs/ARCH
 Repo: https://github.com/johngottikarate/xbox-cli-demo (private, branch `main`). Clone it, then run `python -I tools/fetch_assets.py`.
 Update it at the end of every session (what changed, what's verified, the restart point) and commit it.
 
-## Latest status (2026-12-16, session near usage limit)
+## Latest status (2026-12-16): base scene complete
 
-- **Done and verified by their tracks:**
-  - **block geometry** (`block_gen.*`, `scene_build.cpp`): 438k vertices, 0 validation failures. The hero window is now `2, 6, 3`. Roof surfaces sit at 26.40 / 34.80, and parapet tops at 27.30 / 35.70.
-  - **AO bake** (`ao_bake.cpp`): `aotest` passes 25/25. 1.03 M vertices bake in 1.06 s.
-- **Still running when saved:** scenery (`scenery.cpp`, `tools/scenerytest.cpp`) and geomtest (`tools/geomtest.cpp`). If their files are missing or partial in git, redo them against `scenery.h` and the geomtest brief in this file's restart point.
-- **Build type:** pass `-DCMAKE_BUILD_TYPE=RelWithDebInfo` (or Release) explicitly. A fresh configure came out as Debug on this PC, and the AO bake is slow in Debug.
-- **Next:** finish scenery, then do restart-point steps 3–6 (integrate, `geomtest`, render 5 shots, tune, controller test, commit, push).
+- **Integrated and verified:** a clean `build` (RelWithDebInfo, stubs OFF, no extra sources) compiles /W4-clean. `geomtest`, `directortest`, `aotest`, `scenerytest`, `treetest` and `propstest` all pass.
+- **Scene:** 822k vertices, 525k triangles, 25 lights, 8 markers. BuildScene plus the AO bake take 1.8 s; startup is 2.1 s. GPU is 1.54 ms a frame on an RTX 5070.
+- **Scenery** is split across `scenery.cpp` (site, ground, verges, curbs, paths, drains; it calls the other two), `scenery_trees.cpp` (14 bare trees, 2 pollarded) and `scenery_props.cpp` (lamps, playground, benches, garages, fence, mounds). The shared interface is `scenery_parts.h`. Reports are in `docs/agent-reports/`.
+- **Look tuning:** exposure 1.15, sky 0.16, colder fog. Panels use the cast-concrete scan at 2.71 m (the precast scan read as stone cladding). Rust metal is darkened. `garage_line_z = -40` puts the garages in the establishing shot.
+- **Known gaps:** birch bark can't be white (bark is one material); twigs look coarse up close; footprints are axis-aligned only; the grime band hard-codes roof heights; `geomtest.md` was never written (the tool works). The controller is still untested in windowed mode.
+- **Owner's direction:** add nothing until the base scene is confirmed. Then expand the **shaders** and grow this into a **physics sandbox**: a new `src/physics/` module driven by the Director's scene clock, with collision queries reusing the AO-bake BVH. Candidates are wind, tree sway, snow particles, swing chain, cloth, first-person walking, steam and loose objects. Write them from scratch, and ask the owner before downloading any library.
+- **Build type:** pass `-DCMAKE_BUILD_TYPE=RelWithDebInfo` explicitly; a fresh configure came out as Debug once.
 
 ## What this is
 

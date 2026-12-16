@@ -1,0 +1,635 @@
+// scenery.cpp - BuildScenery: the site layout (ComputeSite / SiteBlocked), the courtyard ground and the
+// block_center marker; trees and props come from scenery_trees.cpp and scenery_props.cpp.
+//
+// Ground: one height-field grid over the courtyard plus a packed-earth margin. Grid lines are dense (1 m)
+// within ~15 m of every facade and around the playground, coarse (6 m) elsewhere, and always pass through
+// footprint, verge, path and asphalt edges so material borders are exact. Cells inside a footprint are
+// skipped (blocks stand at y = 0). Vertices are shared per material class, so a cell border between two
+// classes with the same height function (asphalt / flat dirt) is watertight; the raised verges are bordered
+// by curbs (or the wall) that hide their 7 cm step.
+// Height: +-2 cm value noise, sunken patches 2.5-4.5 cm deep, and a dip under each drain grate, all faded
+// to zero within 1.5 m of a facade.
+#include "geometry/scenery.h"
+#include "geometry/scenery_parts.h"
+#include <cstdio>
+#include <unordered_map>
+
+namespace sw::geo {
+
+namespace {
+
+float Smooth(float t)
+{
+    t = Clamp(t, 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+float ValueNoise(float x, float z, uint64_t s)
+{
+    float fx = std::floor(x), fz = std::floor(z);
+    float tx = Smooth(x - fx), tz = Smooth(z - fz);
+    int64_t ix = static_cast<int64_t>(fx), iz = static_cast<int64_t>(fz);
+    auto h = [&](int64_t a, int64_t c) {
+        return Hash01(s, static_cast<uint64_t>(a), static_cast<uint64_t>(c)) * 2.0f - 1.0f;
+    };
+    float a = LerpF(h(ix, iz), h(ix + 1, iz), tx), c = LerpF(h(ix, iz + 1), h(ix + 1, iz + 1), tx);
+    return LerpF(a, c, tz);
+}
+
+bool InArea(const Area& a, float x, float z, float m = 0.0f)
+{
+    return x > a.x0 - m && x < a.x1 + m && z > a.z0 - m && z < a.z1 + m;
+}
+
+// World AABB of a block-local rectangle [lx0, lx1] x [lz0, lz1] (exact for 0/90/180/270 degree blocks).
+Area LocalArea(const Xform& xf, float lx0, float lx1, float lz0, float lz1)
+{
+    Area a{1e30f, 1e30f, -1e30f, -1e30f};
+    const float xs[2] = {lx0, lx1}, zs[2] = {lz0, lz1};
+    for (float lx : xs)
+        for (float lz : zs)
+        {
+            V3 p = xf.Point({lx, 0, lz});
+            a.x0 = std::min(a.x0, p.x);
+            a.x1 = std::max(a.x1, p.x);
+            a.z0 = std::min(a.z0, p.z);
+            a.z1 = std::max(a.z1, p.z);
+        }
+    return a;
+}
+
+// Distance in the ground plane from (x, z) to an area (0 inside).
+float AreaDist(const Area& a, float x, float z)
+{
+    float dx = std::max({a.x0 - x, 0.0f, x - a.x1});
+    float dz = std::max({a.z0 - z, 0.0f, z - a.z1});
+    return std::sqrt(dx * dx + dz * dz);
+}
+
+struct SiteParams
+{
+    float vergeWidth = 3.0f;
+    float vergeRaise = 0.07f;
+    float curbHeight = 0.14f;
+    float pathWidth = 1.6f;
+    float pathReach = 1.6f;   // how far the footpath runs onto the asphalt past the curb
+    float stepsFront = 2.0f;  // entrance steps reach this far in front of the facade (block_gen)
+    float groundMargin = 30.0f;
+    float fineCell = 1.0f, coarseCell = 6.0f, fineReach = 15.0f;
+};
+
+SiteParams ReadParams(const Config& cfg)
+{
+    SiteParams p;
+    p.vergeWidth = cfg.Num("scenery", "verge_width", p.vergeWidth);
+    p.curbHeight = cfg.Num("scenery", "curb_height", p.curbHeight);
+    p.pathWidth = cfg.Num("scenery", "path_width", p.pathWidth);
+    p.groundMargin = cfg.Num("scenery", "ground_margin", p.groundMargin);
+    p.fineCell = std::max(0.25f, cfg.Num("scenery", "ground_fine_cell", p.fineCell));
+    p.coarseCell = std::max(p.fineCell, cfg.Num("scenery", "ground_coarse_cell", p.coarseCell));
+    return p;
+}
+
+enum GroundClass { G_ASPHALT = 0, G_VERGE = 1, G_DIRT = 2 };
+
+struct Dip { float x, z, r, depth; };
+
+// A footpath slab run in block-local terms (rendered by the ground builder).
+struct LocalPath { size_t block; float x; };
+
+class Ground
+{
+public:
+    Ground(const Config& cfg, const std::vector<BlockInfo>& blocks, const ScenerySite& site, MeshBuilder& b)
+        : cfg_(cfg), blocks_(blocks), site_(site), b_(b), p_(ReadParams(cfg)),
+          seed_(static_cast<uint64_t>(cfg.Int("scenery", "ground_seed", 1961)))
+    {
+        const float m = p_.groundMargin;
+        ext_ = {site.courtyard.x0 - m, site.courtyard.z0 - m, site.courtyard.x1 + m, site.courtyard.z1 + m};
+        float2 ps = cfg.Vec2("scenery", "playground_size", {14, 10});
+        play_ = {site.playground.x - ps.x * 0.5f, site.playground.z - ps.y * 0.5f, site.playground.x + ps.x * 0.5f,
+                 site.playground.z + ps.y * 0.5f};
+    }
+
+    void Run()
+    {
+        Layout();
+        Grid();
+        Curbs();
+        Paths();
+        Drains();
+    }
+
+    size_t groundTris = 0, curbStones = 0, brokenCurbs = 0, pathSlabs = 0, crackedSlabs = 0, drains = 0;
+
+private:
+    const Config& cfg_;
+    const std::vector<BlockInfo>& blocks_;
+    const ScenerySite& site_;
+    MeshBuilder& b_;
+    SiteParams p_;
+    uint64_t seed_;
+    Area ext_, play_;
+    std::vector<Dip> dips_;
+    std::vector<V3> drainPos_; // world centre; y holds the yaw (radians)
+
+    // ------------------------------------------------------------------ layout
+    void Layout()
+    {
+        Rng rng(seed_ ^ 0x5eedull);
+        // Sunken patches (old frost heave / puddles) on the asphalt.
+        const int nDips = cfg_.Int("scenery", "sunken_patches", 40);
+        for (int i = 0; i < nDips * 4 && static_cast<int>(dips_.size()) < nDips; ++i)
+        {
+            float x = rng.Range(site_.courtyard.x0, site_.courtyard.x1), z = rng.Range(site_.courtyard.z0, site_.courtyard.z1);
+            if (SiteBlocked(site_, x, z, 1.0f)) continue;
+            dips_.push_back({x, z, rng.Range(1.2f, 4.0f), rng.Range(0.025f, 0.045f)});
+        }
+        // Drains: on the asphalt just past the courtyard curb of each block, between entrances, plus one in the open.
+        const int nDrains = cfg_.Int("scenery", "drains", 3);
+        for (int i = 0; i < nDrains; ++i)
+        {
+            const BlockInfo& bl = blocks_[static_cast<size_t>(i) % blocks_.size()];
+            float lx = -bl.length * 0.25f + bl.length * 0.5f * rng.Uniform();
+            for (int tries = 0; tries < 20; ++tries)
+            {
+                bool nearEntrance = false;
+                for (float ex : bl.entranceX) nearEntrance |= std::fabs(lx - ex) < 2.5f;
+                if (!nearEntrance) break;
+                lx = -bl.length * 0.45f + bl.length * 0.9f * rng.Uniform();
+            }
+            V3 c = bl.xf.Point({lx, 0, -(p_.vergeWidth + 0.45f)});
+            float yaw = std::atan2(bl.xf.Dir({1, 0, 0}).z, bl.xf.Dir({1, 0, 0}).x);
+            drainPos_.push_back({c.x, yaw, c.z});
+            dips_.push_back({c.x, c.z, 1.1f, 0.06f});
+        }
+    }
+
+    // ------------------------------------------------------------------ height field
+    float FootDist(float x, float z) const
+    {
+        float d = 1e9f;
+        for (const Footprint& f : site_.footprints) d = std::min(d, AreaDist(f.area, x, z));
+        return d;
+    }
+
+    float BaseHeight(float x, float z) const
+    {
+        float h = 0.016f * ValueNoise(x / 4.5f, z / 4.5f, seed_ ^ 11u) + 0.007f * ValueNoise(x / 1.4f, z / 1.4f, seed_ ^ 12u);
+        for (const Dip& d : dips_)
+        {
+            float dx = x - d.x, dz = z - d.z;
+            float q = (dx * dx + dz * dz) / (d.r * d.r);
+            if (q < 1.0f) h -= d.depth * (1.0f - q) * (1.0f - q);
+        }
+        return h * Smooth(FootDist(x, z) / 1.5f);
+    }
+
+    float Height(float x, float z, int cls) const
+    {
+        float h = BaseHeight(x, z);
+        if (cls == G_VERGE) h += p_.vergeRaise + 0.012f * ValueNoise(x / 1.7f, z / 1.7f, seed_ ^ 13u);
+        return h;
+    }
+
+    int Classify(float x, float z) const
+    {
+        for (const Area& v : site_.verges)
+            if (InArea(v, x, z)) return G_VERGE;
+        if (InArea(play_, x, z)) return G_DIRT;
+        if (!InArea(site_.courtyard, x, z)) return G_DIRT;
+        return G_ASPHALT;
+    }
+
+    // ------------------------------------------------------------------ grid
+    static void AddArea(const Area& a, std::vector<float>& rx, std::vector<float>& rz)
+    {
+        rx.push_back(a.x0);
+        rx.push_back(a.x1);
+        rz.push_back(a.z0);
+        rz.push_back(a.z1);
+    }
+
+    // Lines from lo to hi through every required value; gaps <= fine cell where any fine span covers them.
+    static std::vector<float> Lines(float lo, float hi, std::vector<float> req, const std::vector<std::pair<float, float>>& fine,
+                                    float fineCell, float coarseCell)
+    {
+        for (const auto& f : fine)
+        {
+            req.push_back(f.first);
+            req.push_back(f.second);
+        }
+        req.push_back(lo);
+        req.push_back(hi);
+        for (float& r : req) r = Clamp(r, lo, hi);
+        std::sort(req.begin(), req.end());
+        std::vector<float> u;
+        for (float r : req)
+            if (u.empty() || r - u.back() > 0.05f) u.push_back(r);
+        if (hi - u.back() > 1e-4f) u.back() = hi;
+        std::vector<float> out;
+        for (size_t i = 0; i + 1 < u.size(); ++i)
+        {
+            float a = u[i], c = u[i + 1], mid = 0.5f * (a + c);
+            bool isFine = false;
+            for (const auto& f : fine) isFine |= mid > f.first && mid < f.second;
+            float cell = isFine ? fineCell : coarseCell;
+            int n = std::max(1, static_cast<int>(std::ceil((c - a) / cell - 1e-3f)));
+            for (int k = 0; k < n; ++k) out.push_back(a + (c - a) * static_cast<float>(k) / static_cast<float>(n));
+        }
+        out.push_back(u.back());
+        return out;
+    }
+
+    void Grid()
+    {
+        std::vector<float> rx, rz;
+        std::vector<std::pair<float, float>> fx, fz;
+        AddArea(site_.courtyard, rx, rz);
+        AddArea(play_, rx, rz);
+        for (const Footprint& f : site_.footprints)
+        {
+            AddArea(f.area, rx, rz);
+            fx.push_back({f.area.x0 - p_.fineReach, f.area.x1 + p_.fineReach});
+            fz.push_back({f.area.z0 - p_.fineReach, f.area.z1 + p_.fineReach});
+        }
+        for (const Area& v : site_.verges) AddArea(v, rx, rz);
+        fx.push_back({play_.x0 - 6, play_.x1 + 6});
+        fz.push_back({play_.z0 - 6, play_.z1 + 6});
+        const std::vector<float> lx = Lines(ext_.x0, ext_.x1, rx, fx, p_.fineCell, p_.coarseCell);
+        const std::vector<float> lz = Lines(ext_.z0, ext_.z1, rz, fz, p_.fineCell, p_.coarseCell);
+        const size_t nx = lx.size(), nz = lz.size();
+
+        std::unordered_map<uint64_t, uint32_t> cache;
+        cache.reserve(nx * nz * 2);
+        auto vert = [&](size_t i, size_t j, int cls) {
+            uint64_t key = (static_cast<uint64_t>(j) * nx + i) * 3u + static_cast<uint64_t>(cls);
+            auto it = cache.find(key);
+            if (it != cache.end()) return it->second;
+            const float x = lx[i], z = lz[j], e = 0.05f;
+            V3 p{x, Height(x, z, cls), z};
+            float dhx = (Height(x + e, z, cls) - Height(x - e, z, cls)) / (2 * e);
+            float dhz = (Height(x, z + e, cls) - Height(x, z - e, cls)) / (2 * e);
+            V3 n = Normalize({-dhx, 1.0f, -dhz});
+            V3 T = Normalize(V3{1, 0, 0} - n * n.x);
+            V3 B = Cross(T, n);
+            b_.material = cls == G_ASPHALT ? MAT_ASPHALT : MAT_DIRT;
+            b_.seed = Hash01(seed_, static_cast<uint64_t>(std::floor(x / 6.0f) + 1000), static_cast<uint64_t>(std::floor(z / 6.0f) + 1000));
+            uint32_t id = b_.EmitUV(p, n, T, B, x, z);
+            cache.emplace(key, id);
+            return id;
+        };
+        auto inFoot = [&](float x, float z) {
+            for (const Footprint& f : site_.footprints)
+                if (InArea(f.area, x, z, 0.01f)) return true;
+            return false;
+        };
+        const V3 up{0, 1, 0};
+        for (size_t j = 0; j + 1 < nz; ++j)
+            for (size_t i = 0; i + 1 < nx; ++i)
+            {
+                const float x0 = lx[i], x1 = lx[i + 1], z0 = lz[j], z1 = lz[j + 1];
+                if (inFoot(x0, z0) && inFoot(x1, z0) && inFoot(x0, z1) && inFoot(x1, z1)) continue;
+                const int cls = Classify(0.5f * (x0 + x1), 0.5f * (z0 + z1));
+                uint32_t a = vert(i, j, cls), c = vert(i + 1, j, cls), d = vert(i + 1, j + 1, cls), e = vert(i, j + 1, cls);
+                auto P = [&](uint32_t id) {
+                    const float3& q = b_.mesh().vertices[id].pos;
+                    return V3{q.x, q.y, q.z};
+                };
+                // Alternate the diagonal so the coarse cells do not streak in one direction.
+                if (((i + j) & 1u) == 0)
+                {
+                    b_.Tri(a, c, d, P(a), P(c), P(d), up);
+                    b_.Tri(a, d, e, P(a), P(d), P(e), up);
+                }
+                else
+                {
+                    b_.Tri(a, c, e, P(a), P(c), P(e), up);
+                    b_.Tri(c, d, e, P(c), P(d), P(e), up);
+                }
+                groundTris += 2;
+            }
+    }
+
+    // ------------------------------------------------------------------ boxes
+    // Oriented box; the bottom face carries VF_NO_SNOW.
+    void Stone(V3 c, V3 ax, V3 az, V3 half, float yaw, float roll, float pitch)
+    {
+        V3 ay{0, 1, 0};
+        ax = Rotate(ax, ay, yaw);
+        az = Rotate(az, ay, yaw);
+        ay = Rotate(ay, ax, roll);
+        az = Rotate(az, ax, roll);
+        ax = Rotate(ax, az, pitch);
+        ay = Rotate(ay, az, pitch);
+        const uint32_t f0 = b_.flags;
+        b_.OBox(c, ax, ay, az, half, F_NY);
+        b_.flags = f0 | VF_NO_SNOW;
+        b_.OBox(c, ax, ay, az, half, 63u & ~static_cast<uint32_t>(F_NY));
+        b_.flags = f0;
+    }
+
+    // ------------------------------------------------------------------ curbs
+    // A curb run along block-local x (z fixed) or z (x fixed), from a to b, centred on the verge edge line.
+    // `gaps` are local x intervals left for footpaths (a dropped, low curb fills them).
+    void CurbRun(const BlockInfo& bl, Rng& rng, V3 la, V3 lb, V3 asphaltSide, const std::vector<std::pair<float, float>>& gaps)
+    {
+        const V3 along = Normalize(lb - la);
+        const float len = Length(lb - la);
+        const V3 wAlong = bl.xf.Dir(along), wPerp = bl.xf.Dir(asphaltSide);
+        // Split into intervals around the gaps.
+        std::vector<std::pair<float, float>> runs{{0.0f, len}};
+        std::vector<std::pair<float, float>> drops;
+        for (const auto& g : gaps)
+        {
+            float g0 = Dot(V3{g.first, 0, 0} - la, along), g1 = Dot(V3{g.second, 0, 0} - la, along);
+            if (g1 < g0) std::swap(g0, g1);
+            std::vector<std::pair<float, float>> next;
+            for (const auto& r : runs)
+            {
+                if (g1 <= r.first || g0 >= r.second)
+                {
+                    next.push_back(r);
+                    continue;
+                }
+                if (g0 > r.first) next.push_back({r.first, g0});
+                if (g1 < r.second) next.push_back({g1, r.second});
+                drops.push_back({std::max(g0, r.first), std::min(g1, r.second)});
+            }
+            runs.swap(next);
+        }
+        const float bottom = -0.07f;
+        for (const auto& r : runs)
+        {
+            const float rl = r.second - r.first;
+            if (rl < 0.05f) continue;
+            const int n = std::max(1, static_cast<int>(std::round(rl / 1.0f)));
+            const float sl = rl / static_cast<float>(n);
+            for (int k = 0; k < n; ++k)
+            {
+                const float s = r.first + sl * (static_cast<float>(k) + 0.5f);
+                V3 c = bl.xf.Point(la + along * s);
+                float top = p_.curbHeight + rng.Range(-0.008f, 0.008f);
+                b_.material = MAT_CONCRETE;
+                b_.seed = rng.Uniform();
+                ++curbStones;
+                const float u = rng.Uniform();
+                if (u < 0.05f)
+                {
+                    // Tipped toward the asphalt and sunk.
+                    float sink = rng.Range(0.03f, 0.06f);
+                    c.y = 0.5f * (top + bottom) - sink;
+                    Stone(c - wPerp * 0.03f, wAlong, wPerp, {sl * 0.5f - 0.01f, 0.5f * (top - bottom), 0.075f},
+                          rng.Range(-0.08f, 0.08f), rng.Range(0.12f, 0.25f), rng.Range(-0.04f, 0.04f));
+                    ++brokenCurbs;
+                }
+                else if (u < 0.11f)
+                {
+                    // Cracked in two: halves twisted and tilted apart, still covering the verge step.
+                    const float h = sl * 0.25f;
+                    for (int side = -1; side <= 1; side += 2)
+                    {
+                        V3 cc = c + wAlong * (static_cast<float>(side) * (h + 0.012f));
+                        cc.y = 0.5f * (top + bottom) - rng.Range(0.0f, 0.035f);
+                        Stone(cc, wAlong, wPerp, {h - 0.012f, 0.5f * (top - bottom), 0.075f}, rng.Range(-0.12f, 0.12f),
+                              rng.Range(-0.1f, 0.15f), static_cast<float>(side) * rng.Range(0.02f, 0.08f));
+                    }
+                    ++brokenCurbs;
+                }
+                else
+                {
+                    c.y = 0.5f * (top + bottom);
+                    Stone(c, wAlong, wPerp, {sl * 0.5f - 0.006f, 0.5f * (top - bottom), 0.075f}, rng.Range(-0.01f, 0.01f),
+                          rng.Range(-0.015f, 0.015f), rng.Range(-0.006f, 0.006f));
+                }
+            }
+        }
+        // Dropped curbs at the footpaths: low stones the path slabs meet.
+        for (const auto& d : drops)
+        {
+            V3 c = bl.xf.Point(la + along * (0.5f * (d.first + d.second)));
+            const float top = p_.vergeRaise + 0.012f;
+            c.y = 0.5f * (top + bottom);
+            b_.material = MAT_CONCRETE;
+            b_.seed = rng.Uniform();
+            Stone(c, wAlong, wPerp, {0.5f * (d.second - d.first) - 0.006f, 0.5f * (top - bottom), 0.075f}, 0, 0, 0);
+            ++curbStones;
+        }
+    }
+
+    float HalfPath() const { return 0.5f * p_.pathWidth; }
+
+    void Curbs()
+    {
+        Rng rng(seed_ ^ 0xc0bull);
+        const float vw = p_.vergeWidth;
+        for (const BlockInfo& bl : blocks_)
+        {
+            const float hl = bl.length * 0.5f, D = bl.depth;
+            std::vector<std::pair<float, float>> gaps;
+            for (float ex : bl.entranceX) gaps.push_back({ex - HalfPath() - 0.1f, ex + HalfPath() + 0.1f});
+            // Courtyard side: long run plus two returns to the wall; back side the same, no gaps.
+            CurbRun(bl, rng, {-hl - 0.075f, 0, -vw}, {hl + 0.075f, 0, -vw}, {0, 0, -1}, gaps);
+            CurbRun(bl, rng, {-hl - 0.075f, 0, -vw + 0.075f}, {-hl - 0.075f, 0, 0.0f}, {-1, 0, 0}, {});
+            CurbRun(bl, rng, {hl + 0.075f, 0, -vw + 0.075f}, {hl + 0.075f, 0, 0.0f}, {1, 0, 0}, {});
+            CurbRun(bl, rng, {-hl - 0.075f, 0, D + vw}, {hl + 0.075f, 0, D + vw}, {0, 0, 1}, {});
+            CurbRun(bl, rng, {-hl - 0.075f, 0, D}, {-hl - 0.075f, 0, D + vw - 0.075f}, {-1, 0, 0}, {});
+            CurbRun(bl, rng, {hl + 0.075f, 0, D}, {hl + 0.075f, 0, D + vw - 0.075f}, {1, 0, 0}, {});
+        }
+    }
+
+    // ------------------------------------------------------------------ footpaths
+    // Cracked precast slabs from the entrance steps across the verge and onto the asphalt.
+    void SlabRun(const BlockInfo& bl, Rng& rng, float ex, float z0, float z1, float top)
+    {
+        const float len = z0 - z1; // z0 > z1 (local z decreases away from the facade)
+        if (len < 0.1f) return;
+        const int n = std::max(1, static_cast<int>(std::round(len / 1.0f)));
+        const float sl = len / static_cast<float>(n);
+        const V3 ax = bl.xf.Dir({1, 0, 0}), az = bl.xf.Dir({0, 0, 1});
+        const float thick = 0.16f;
+        for (int k = 0; k < n; ++k)
+        {
+            const float zc = z0 - sl * (static_cast<float>(k) + 0.5f);
+            const float t = top + rng.Range(-0.008f, 0.008f);
+            b_.material = MAT_CONCRETE;
+            b_.seed = rng.Uniform();
+            ++pathSlabs;
+            if (rng.Chance(0.35f))
+            {
+                // Cracked across: two pieces, one settled and tilted.
+                const float split = rng.Range(0.3f, 0.7f);
+                const float lenA = sl * split - 0.02f, lenB = sl * (1 - split) - 0.02f;
+                const float zA = z0 - sl * static_cast<float>(k) - 0.0125f - 0.5f * lenA;
+                const float zB = z0 - sl * static_cast<float>(k + 1) + 0.0125f + 0.5f * lenB;
+                V3 cA = bl.xf.Point({ex + rng.Range(-0.02f, 0.02f), t - 0.5f * thick, zA});
+                V3 cB = bl.xf.Point({ex + rng.Range(-0.03f, 0.03f), t - 0.5f * thick - rng.Range(0.01f, 0.03f), zB});
+                Stone(cA, ax, az, {HalfPath() - 0.02f, 0.5f * thick, 0.5f * lenA - 0.0125f}, rng.Range(-0.02f, 0.02f),
+                      rng.Range(-0.02f, 0.02f), rng.Range(-0.015f, 0.015f));
+                Stone(cB, ax, az, {HalfPath() - 0.02f, 0.5f * thick, 0.5f * lenB - 0.0125f}, rng.Range(-0.05f, 0.05f),
+                      rng.Range(-0.04f, 0.04f), rng.Range(-0.03f, 0.03f));
+                ++crackedSlabs;
+            }
+            else
+            {
+                V3 c = bl.xf.Point({ex + rng.Range(-0.02f, 0.02f), t - 0.5f * thick, zc});
+                Stone(c, ax, az, {HalfPath() - 0.01f, 0.5f * thick, 0.5f * sl - 0.0125f}, rng.Range(-0.015f, 0.015f),
+                      rng.Range(-0.012f, 0.012f), rng.Range(-0.012f, 0.012f));
+            }
+        }
+    }
+
+    void Paths()
+    {
+        Rng rng(seed_ ^ 0x9a7full);
+        const float vw = p_.vergeWidth;
+        for (const BlockInfo& bl : blocks_)
+            for (float ex : bl.entranceX)
+            {
+                SlabRun(bl, rng, ex, -p_.stepsFront, -vw + 0.08f, p_.vergeRaise + 0.035f);
+                SlabRun(bl, rng, ex, -vw - 0.08f, -vw - p_.pathReach, 0.035f);
+            }
+    }
+
+    // ------------------------------------------------------------------ drains
+    void Drains()
+    {
+        Rng rng(seed_ ^ 0xd4a1ull);
+        for (const V3& d : drainPos_)
+        {
+            const float yaw = d.y;
+            const V3 ax{std::cos(yaw), 0, std::sin(yaw)}, az{-ax.z, 0, ax.x};
+            const float gy = BaseHeight(d.x, d.z); // bottom of the dip
+            b_.material = MAT_RUST_METAL;
+            b_.seed = rng.Uniform();
+            const float hx = 0.36f, hz = 0.26f, rim = 0.04f, top = gy + 0.022f, h = 0.03f;
+            const V3 c{d.x, top - 0.5f * h, d.z};
+            // Frame (four bars) and the grating bars between them.
+            Stone(c + az * (hz - rim * 0.5f), ax, az, {hx, 0.5f * h, rim * 0.5f}, 0, 0, 0);
+            Stone(c - az * (hz - rim * 0.5f), ax, az, {hx, 0.5f * h, rim * 0.5f}, 0, 0, 0);
+            Stone(c + ax * (hx - rim * 0.5f), ax, az, {rim * 0.5f, 0.5f * h, hz - rim}, 0, 0, 0);
+            Stone(c - ax * (hx - rim * 0.5f), ax, az, {rim * 0.5f, 0.5f * h, hz - rim}, 0, 0, 0);
+            const int bars = 6;
+            for (int k = 0; k < bars; ++k)
+            {
+                float u = -hx + rim + (2 * (hx - rim)) * (static_cast<float>(k) + 0.5f) / static_cast<float>(bars);
+                Stone(c + ax * u - V3{0, 0.004f, 0}, ax, az, {0.012f, 0.5f * h - 0.004f, hz - rim}, 0, 0, 0);
+            }
+            // Dark pit floor under the grating.
+            b_.material = MAT_ASPHALT;
+            b_.seed = 0.02f;
+            Stone({d.x, gy - 0.16f, d.z}, ax, az, {hx - rim, 0.04f, hz - rim}, 0, 0, 0);
+            ++drains;
+        }
+    }
+};
+
+} // namespace
+
+bool SiteBlocked(const ScenerySite& site, float x, float z, float margin)
+{
+    for (const Footprint& f : site.footprints)
+        if (InArea(f.area, x, z, margin)) return true;
+    for (const Area& p : site.paths)
+        if (InArea(p, x, z, margin)) return true;
+    return false;
+}
+
+ScenerySite ComputeSite(const Config& cfg, const std::vector<BlockInfo>& blocks)
+{
+    const SiteParams p = ReadParams(cfg);
+    ScenerySite site;
+    float3 pg = cfg.Vec3("scenery", "playground", {-14, 0, -26});
+    site.playground = {pg.x, 0.0f, pg.z};
+    site.groundY = 0;
+
+    Area all{1e30f, 1e30f, -1e30f, -1e30f};
+    for (const BlockInfo& bl : blocks)
+    {
+        const float hl = bl.length * 0.5f, D = bl.depth, vw = p.vergeWidth;
+        Footprint f;
+        f.area = LocalArea(bl.xf, -hl, hl, 0, D);
+        f.courtyardDir = Normalize(bl.xf.Dir({0, 0, -1}));
+        f.roofY = bl.roofY;
+        site.footprints.push_back(f);
+        all = {std::min(all.x0, f.area.x0), std::min(all.z0, f.area.z0), std::max(all.x1, f.area.x1), std::max(all.z1, f.area.z1)};
+
+        site.verges.push_back(LocalArea(bl.xf, -hl, hl, -vw, 0));
+        site.verges.push_back(LocalArea(bl.xf, -hl, hl, D, D + vw));
+        for (float ex : bl.entranceX)
+        {
+            site.entrances.push_back(bl.xf.Point({ex, 0, 0.08f}));
+            site.paths.push_back(LocalArea(bl.xf, ex - 0.5f * p.pathWidth, ex + 0.5f * p.pathWidth, -(vw + p.pathReach), 0));
+        }
+        // The courtyard drive lane in front of each block (asphalt; keeps trees and props off it).
+        site.paths.push_back(LocalArea(bl.xf, -hl - 6.0f, hl + 6.0f, -(vw + 6.5f), -(vw + 0.6f)));
+    }
+    if (blocks.empty()) all = {-30, -30, 30, 30};
+
+    // Asphalt: courtyard_size centred between the blocks (x, z); optional explicit centre.
+    float2 size = cfg.Vec2("scenery", "courtyard_size", {140, 160});
+    float2 centre{0.5f * (all.x0 + all.x1), 0.5f * (all.z0 + all.z1)};
+    if (cfg.Has("scenery", "courtyard_center")) centre = cfg.Vec2("scenery", "courtyard_center", centre);
+    site.courtyard = {centre.x - size.x * 0.5f, centre.y - size.y * 0.5f, centre.x + size.x * 0.5f, centre.y + size.y * 0.5f};
+
+    // Camera corridors from [scenery] keep_clear (x0, z0, x1, z1 per rectangle): treated like paths so trees
+    // and props stay out of the Director's shots.
+    std::vector<float> kc = cfg.List("scenery", "keep_clear");
+    for (size_t i = 0; i + 3 < kc.size(); i += 4)
+        site.paths.push_back({std::min(kc[i], kc[i + 2]), std::min(kc[i + 1], kc[i + 3]), std::max(kc[i], kc[i + 2]),
+                              std::max(kc[i + 1], kc[i + 3])});
+    return site;
+}
+
+void BuildScenery(const Config& cfg, const std::vector<BlockInfo>& blocks, MeshBuilder& b, SceneGeometry& scene)
+{
+    b.xf = Xform{};
+    b.panel = nullptr;
+    b.facade = false;
+    b.flags = 0;
+    b.uvOrigin = {};
+    b.uOff = b.vOff = 0;
+    b.maxCell = 0.75f;
+    const size_t v0 = scene.mesh.vertices.size();
+
+    const ScenerySite site = ComputeSite(cfg, blocks);
+
+    Ground g(cfg, blocks, site, b);
+    g.Run();
+    const size_t groundVerts = scene.mesh.vertices.size() - v0;
+
+    if (!blocks.empty())
+    {
+        const BlockInfo& m = blocks[0];
+        SceneGeometry::Marker mk;
+        mk.name = "block_center";
+        V3 c = m.xf.Point({0, 0.5f * (m.roofY - m.xf.t.y), 0});
+        V3 n = Normalize(m.xf.Dir({0, 0, -1}));
+        mk.pos = {c.x, c.y, c.z};
+        mk.normal = {n.x, n.y, n.z};
+        scene.markers.push_back(mk);
+    }
+
+    b.xf = Xform{};
+    b.flags = 0;
+    b.maxCell = 0.75f;
+    BuildTrees(cfg, site, b, scene);
+    b.xf = Xform{};
+    b.flags = 0;
+    b.panel = nullptr;
+    b.facade = false;
+    b.uOff = b.vOff = 0;
+    b.maxCell = 0.75f;
+    BuildProps(cfg, site, b, scene);
+
+    // extra.x = height above ground; the ground sits at y = 0.
+    for (size_t i = v0; i < scene.mesh.vertices.size(); ++i)
+        scene.mesh.vertices[i].extra.x = scene.mesh.vertices[i].pos.y - site.groundY;
+
+    std::printf("[scenery] ground %zu verts / %zu tris, %zu curb stones (%zu broken), %zu path slabs (%zu cracked), %zu drains; "
+                "scenery total %zu verts\n",
+                groundVerts, g.groundTris, g.curbStones, g.brokenCurbs, g.pathSlabs, g.crackedSlabs, g.drains,
+                scene.mesh.vertices.size() - v0);
+}
+
+} // namespace sw::geo
