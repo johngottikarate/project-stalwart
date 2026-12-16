@@ -1,0 +1,87 @@
+{
+  "about": "Who owns what. Read by tools/ci/check_pr.py. A pull request declares one track in its title, e.g. '[interior] Model the kitchen'. Every changed file, and every changed section of an INI file listed under 'sections', must belong to that track or to 'shared'. The coordinator integrates and may change anything. A file may belong to several tracks. Paths are repo-relative with forward slashes; patterns use fnmatch ('*' also crosses '/').",
+  "shared": {
+    "paths": ["HANDOFF.md", "docs/agent-reports/*", "review/*"]
+  },
+  "tracks": {
+    "coordinator": {
+      "report": "HANDOFF.md",
+      "paths": ["*"],
+      "sections": {"*": ["*"]},
+      "note": "Shared contract and integration: src/shared, src/interfaces.h, src/config.*, CMakeLists.txt, scene_build.cpp, the shader hooks, CI and process files."
+    },
+    "engine": {
+      "report": "docs/agent-reports/engine.md",
+      "paths": ["src/engine/*", "tools/rendertest.py"],
+      "sections": {"data/scene.cfg": ["render", "sky", "sun", "fog", "textures"]}
+    },
+    "director": {
+      "report": "docs/agent-reports/director.md",
+      "paths": ["src/director/*", "tools/directortest.cpp"],
+      "sections": {
+        "data/scene.cfg": ["director", "shot.*"],
+        "tools/tests.cfg": ["test.directortest"]
+      }
+    },
+    "shading": {
+      "report": "docs/agent-reports/shading.md",
+      "paths": ["shaders/bloom.hlsl", "shaders/post.hlsl", "shaders/sky.hlsl", "shaders/noise.hlsli",
+                "shaders/weathering.hlsli", "shaders/statue.hlsli", "shaders/life.hlsli"],
+      "sections": {"data/scene.cfg": ["material.panel", "material.concrete", "material.sealant", "material.glass",
+                                      "material.frame", "material.rust_metal", "material.roof", "material.asphalt",
+                                      "material.bark", "material.lamp", "material.dirt", "material.statue",
+                                      "material.paving", "material.cloth"]}
+    },
+    "geometry": {
+      "report": "docs/agent-reports/geometry.md",
+      "paths": ["src/geometry/block_gen.*", "src/geometry/facade_life.*", "src/geometry/mesh_builder.*",
+                "src/geometry/geo_util.h", "src/geometry/ao_bake.*",
+                "tools/geomtest.cpp", "tools/aotest.cpp", "tools/scenetracktest.cpp"],
+      "sections": {
+        "data/scene.cfg": ["block.*", "weather", "facade_life"],
+        "tools/tests.cfg": ["test.geomtest", "test.aotest", "test.scenetracktest"]
+      }
+    },
+    "interior": {
+      "report": "docs/agent-reports/interior.md",
+      "paths": ["src/geometry/interior.cpp", "src/geometry/interior_*", "src/geometry/block_gen.cpp",
+                "shaders/interior.hlsli", "shaders/interior_detail.hlsli", "shaders/interior_mat.hlsli",
+                "tools/interiortest.cpp"],
+      "sections": {
+        "data/scene.cfg": ["interior", "interior.*", "material.plaster", "material.wallpaper", "material.tile",
+                           "material.flooring", "material.wood", "material.enamel", "material.metal",
+                           "material.fabric", "material.plastic", "material.glassware", "material.bulb",
+                           "view.interior_*"],
+        "tools/tests.cfg": ["test.interiortest"]
+      }
+    },
+    "street": {
+      "report": "docs/agent-reports/street.md",
+      "paths": ["src/geometry/scenery.cpp", "src/geometry/scenery.h", "src/geometry/scenery_parts.h",
+                "src/geometry/scenery_props.cpp", "src/geometry/scenery_life.cpp", "src/geometry/street*",
+                "shaders/street_mat.hlsli", "tools/streettest.cpp", "tools/scenerytest.cpp", "tools/propstest.cpp"],
+      "sections": {
+        "data/scene.cfg": ["scenery", "life", "street", "street.*", "material.painted_metal", "material.snow",
+                           "block.main", "view.street_*"],
+        "tools/tests.cfg": ["test.streettest", "test.scenerytest", "test.propstest"]
+      }
+    },
+    "scenery": {
+      "report": "docs/agent-reports/scenery.md",
+      "paths": ["src/geometry/scenery_trees.cpp", "src/geometry/scenery_square.cpp", "src/geometry/scenery_statue.cpp",
+                "tools/treetest.cpp", "tools/squaretest.cpp"],
+      "sections": {
+        "data/scene.cfg": ["square", "statue"],
+        "tools/tests.cfg": ["test.treetest", "test.squaretest"]
+      }
+    },
+    "qa": {
+      "report": "docs/agent-reports/quality-review.md",
+      "paths": ["tools/layoutcheck.cpp", "tools/review/*", "data/realism_limits.cfg", "docs/standards/*"],
+      "sections": {
+        "data/scene.cfg": ["view.qa_*"],
+        "tools/tests.cfg": ["test.layoutcheck"]
+      }
+    }
+  }
+}

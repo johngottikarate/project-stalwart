@@ -1,9 +1,27 @@
 # Stalwart: handoff
 
-The project is shared across three AI accounts. Read this first, then `docs/ARCHITECTURE.md`.
+The project is shared across three AI accounts. Read this first, then `docs/ARCHITECTURE.md` and `docs/WORKFLOW.md` (how sessions coordinate subagents, track ownership in `docs/tracks.json`, branches, pull requests and the CI checks).
 The default branch is `main`. [Project repository](https://github.com/johngottikarate/xbox-cli-demo)
 Reuse the local asset cache. If it is missing, ask the owner before running `python -I tools/fetch_assets.py`.
 Update it at the end of every session (what changed, what's verified, the restart point) and commit it.
+
+## Current session (2026-12-16, Claude Code coordinator) — in progress
+
+Resumed from `b650206` (GitHub and the local tree matched; nothing unfinished). The coordinator added the contract for real interiors and the street route, then started three parallel subagents in this working tree. No subagent commits; the coordinator integrates and commits.
+
+- **Contract (`919bbf6`, `c0d1c1e`).** Materials `MAT_PLASTER`..`MAT_BULB` (interior) and `MAT_PAINTED_METAL`, `MAT_SNOW` (street), with `[material.*]` defaults in `data/scene.cfg`. Flags `VF_REAL_INTERIOR` (pane in front of modelled rooms), `VF_ALBEDO_OVERRIDE` (per-object colour in `windowRect`), `VF_INDOOR` (no sun, sky, snow or outdoor lights). `PointLight.indoor`, `PointLight.shadowSlot` and `LIGHT_CHANNEL_HERO`. `SceneGeometry::transparentIndices`, drawn in a new timed transparent pass after the sky. `SceneGeometry::layoutBoxes/layoutPaths` for validators. `geo::BuildInteriors` entry point and `[block.*] street_porch`. Shader hooks in `shaders/interior_mat.hlsli` and `shaders/street_mat.hlsli`. Capture options `--view NAME` (`[view.*]` in scene.cfg), `--camera ex,ey,ez,tx,ty,tz[,fov]` and `--hero 0|1`. `tools/build.cmd [build-dir]` sets up MSVC and builds with the integration settings.
+- **Baseline captures** (not committed): `review/before/{hero_closeup,hero_left,hero_right,entrance_approach}.png`, 1280×720, RTX 5070. Scene pass 0.84 ms GPU, all passes 1.2 ms.
+- **Subagents.** Each writes `docs/agent-reports/<track>.md` with sources, verification, timings and its restart point.
+
+| Track | Owns | Completion check |
+|---|---|---|
+| Interior design and geometry | `src/geometry/interior*`, `block_gen.cpp` (flat windows only), `shaders/interior*.hlsli`, `tools/interiortest.cpp`, `[interior]` and interior materials | One researched, furnished 3D flat behind the hero window; `interiortest` (shell closure, support, overlaps, clearances, dimensions, determinism) passes; close-up captures reviewed |
+| Street design and urban planning | `src/geometry/scenery.cpp`, `scenery_parts.h` (additive), `street*`, route-only edits in `scenery_props.cpp`/`scenery_life.cpp`, `shaders/street_mat.hlsli`, `tools/streettest.cpp`, `[street]`, `[scenery]`, `[life]` | Public street → courtyard → `entrance_2` porch with car and refuse-truck swept paths; `streettest` passes; walking-height captures and all five shots reviewed |
+| Independent quality and realism review | `tools/layoutcheck.cpp`, `tools/review/**`, `data/realism_limits.cfg`, `docs/standards/realism-reference.md` | Sourced limits, layout/route validator, capture sweeps with timings and determinism, findings list |
+
+- **Lamp shadow (`119682f`).** The first light with `shadowSlot = 1` gets six 95° depth faces (`SLOT_LAMP_SHADOW`, `LampShadowGPU` at `SLOT_LAMP_SHADOW_DATA`), rendered once after upload as pass 7, sampled with 8-tap PCF in `ShadeLit`. Settings: `[render] lamp_shadow_size`, `lamp_shadow_depth_bias`, `lamp_shadow_slope_bias`. Existing tests pass and the shot 2 hash stays `960c5c73…`; the lamp itself is unverified until the interior track adds one.
+- **Workflow enforcement.** `CLAUDE.md` and `AGENTS.md` point every agent to `docs/WORKFLOW.md`. `.github/workflows/ci.yml` runs `tools/ci/check_pr.py` (track ownership per file and config section, report updated, test registry, commit credit, file size) and a Windows `/W4` zero-warning build plus `tools/run_tests.py` over the `tools/tests.cfg` registry. Branch protection on `main` still has to be switched on in GitHub's settings by the owner after the first push.
+- **Coordinator work in progress.** Integrating the tracks, verifying the full scene and updating this handoff.
 
 ## Start here — owner review after playing 1a96707
 

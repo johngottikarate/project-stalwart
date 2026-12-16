@@ -1,0 +1,51 @@
+# CI for Stalwart. The rules are in docs/WORKFLOW.md; both jobs run the same scripts agents run locally.
+#   policy      (Linux, seconds): track ownership, report updated, test registry, commit credit, file sizes
+#   build-test  (Windows): MSVC /W4 build with zero warnings, shaders through DXC, every registered test tool
+# GPU work (render captures, determinism hashes, CPU/GPU pass timings) cannot run on hosted runners;
+# it runs on the owner's PC and is recorded in the track report and HANDOFF.md.
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  policy:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check the pull request rules
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 -I tools/ci/check_pr.py --title "$PR_TITLE" --base "origin/$BASE_REF" --head HEAD
+
+  build-test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (RelWithDebInfo, /W4, zero warnings)
+        shell: pwsh
+        run: |
+          cmd /c "tools\build.cmd build-ci" 2>&1 | Tee-Object -FilePath build-ci.log
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $warnings = Select-String -Path build-ci.log -Pattern 'warning [A-Z]+\d+'
+          if ($warnings) { $warnings | ForEach-Object { $_.Line }; Write-Error "build has warnings"; exit 1 }
+      - name: Run every registered test tool
+        run: python -I tools/run_tests.py build-ci
