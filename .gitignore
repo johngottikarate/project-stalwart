@@ -25,3 +25,6 @@ __pycache__/
 # Never commit NVIDIA study material (decompiled code, demo files). It lives outside this repo.
 /study/
 *.strings.tsv
+
+# Review captures (regenerate with tools; keep out of commits)
+/review/

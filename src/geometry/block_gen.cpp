@@ -4,6 +4,7 @@
 // Every facade is described by a Wall: u runs to the right as seen from outside, v is height above
 // ground and d is depth behind the facade plane (positive into the building).
 #include "geometry/block_gen.h"
+#include <algorithm>
 #include <cstdio>
 
 namespace sw::geo {
@@ -62,6 +63,7 @@ public:
             heroFloor_ = static_cast<int>(hero[1]);
             heroBay_ = static_cast<int>(hero[2]);
         }
+        for (float v : cfg.List(sec, "street_porch")) streetPorch_.push_back(static_cast<int>(v));
         entranceI_ = cfg.Num(sec, "entrance_light_intensity", 2.5f);
         stairI_ = cfg.Num(sec, "stair_light_intensity", 0.9f);
         nb_ = sections_ * bps_;
@@ -124,6 +126,7 @@ private:
     int heroSec_ = -1, heroFloor_ = -1, heroBay_ = -1;
     int flickerSec_ = 0;
     float entranceI_, stairI_;
+    std::vector<int> streetPorch_;  // sections whose steps, canopy and entrance light the street track builds
     BlockInfo* rec_ = nullptr; // facade-life records (data only)
     int recCol_ = 0, recFloor_ = 0;
 
@@ -555,6 +558,9 @@ private:
                 Bar(w, cu + 0.006f, door.v0, door.u1 - 0.05f, door.v1 - 0.05f, 0.06f, 0.1f);
                 Bar(w, cu - 0.12f, 1.0f, cu - 0.09f, 1.2f, 0.035f, 0.06f); // handle
                 ResetState();
+                if (isMain_) AddMarker("entrance_" + std::to_string(sec), At(w, cu, 1.5f, 0.08f), w.N);
+                if (std::find(streetPorch_.begin(), streetPorch_.end(), sec) != streetPorch_.end())
+                    continue;  // the street track builds this porch (geometry/street*.cpp)
                 // Steps (three risers), canopy slab, bulb.
                 b_.material = MAT_CONCRETE;
                 b_.seed = H(tkey, 6);
@@ -569,7 +575,6 @@ private:
                 b_.Box(At(w, cu - 0.07f, 2.5f, -P - 0.16f), At(w, cu + 0.07f, 2.62f, -P), FaceBitOf(-w.N) | F_PY);
                 ResetState();
                 AddLight(At(w, cu, 2.42f, -P - 0.5f), {1.0f, 0.62f, 0.3f}, 7.0f, entranceI_, -1.0f);
-                if (isMain_) AddMarker("entrance_" + std::to_string(sec), At(w, cu, 1.5f, 0.08f), w.N);
                 continue;
             }
             int k = static_cast<int>(i) - 1;

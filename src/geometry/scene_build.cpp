@@ -2,6 +2,7 @@
 #include "geometry/ao_bake.h"
 #include "geometry/block_gen.h"
 #include "geometry/facade_life.h"
+#include "geometry/interior.h"
 #include "geometry/mesh_builder.h"
 #include "geometry/scenery.h"
 #include "interfaces.h"
@@ -32,6 +33,8 @@ SceneGeometry BuildScene(const Config& cfg)
     }
     b.xf = geo::Xform{};
     geo::BuildFacadeLife(cfg, blocks, b, scene);
+    b.xf = geo::Xform{};
+    geo::BuildInteriors(cfg, blocks, b, scene);
     b.xf = geo::Xform{};
     b.panel = nullptr;
     b.facade = false;

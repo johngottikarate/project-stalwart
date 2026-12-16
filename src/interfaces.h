@@ -27,6 +27,16 @@ struct SceneGeometry
     // Named points the Director can aim at (e.g. "hero_window", "entrance_2", "playground").
     struct Marker { std::string name; float3 pos; float3 normal; };
     std::vector<Marker> markers;
+
+    // Semantic layout for validation tools (world metres). The engine ignores it.
+    // Box kinds: "room", "furniture", "appliance", "fixture", "clearance" (must stay empty: walking space,
+    // door and drawer swings, chair pull-out), "parking_bay", "bin_area", "snow_store", "play_area".
+    struct LayoutBox { std::string name, kind; float3 center, halfExtent; float yawDegrees = 0; };
+    // Path kinds: "walk" (resident on foot), "accessible" (pram / wheelchair), "car", "refuse_truck",
+    // "fire_access". points run along the centreline on the ground; width and clearHeight give the swept envelope.
+    struct LayoutPath { std::string name, kind; std::vector<float3> points; float width = 0, clearHeight = 0; };
+    std::vector<LayoutBox> layoutBoxes;
+    std::vector<LayoutPath> layoutPaths;
 };
 
 // Builds the courtyard scene from the [block.*], [scenery] and [weather] sections.
