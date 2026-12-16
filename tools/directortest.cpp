@@ -271,7 +271,7 @@ int main()
                 d.Seek(i, t);
                 const float4 f = d.Flicker();
                 const bool agitatedSodium = I.shots[i].flickerChannel == 1;
-                if (f.x < 0 || f.x > 1 || f.y < (agitatedSodium ? 0.7f : 0.93f) || f.y > 1 || f.z < 0.2f || f.z > 1 || f.w != 1) ++rangeBad;
+                if (f.x < 0 || f.x > 1 || f.y < (agitatedSodium ? 0.7f : 0.93f) || f.y > 1 || f.z < 0.2f || f.z > 1 || f.w != (I.shots[i].flickerChannel == 0 ? 1.0f : 0.0f)) ++rangeBad;
                 if (f.x < 0.5f) ++low;
                 if (prevTv >= 0 && std::fabs(f.z - prevTv) > 0.12f) ++tvChanges;
                 prevTv = f.z;

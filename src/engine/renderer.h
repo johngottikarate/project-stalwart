@@ -4,6 +4,7 @@
 #include "common.h"
 #include "image_io.h"
 #include "interfaces.h"
+#include <algorithm>
 #include <vector>
 
 namespace sw {
@@ -95,10 +96,13 @@ private:
     uint32_t srvStride_ = 0, rtvStride_ = 0, dsvStride_ = 0;
 
     ComPtr<ID3D12RootSignature> rootSig_;
-    ComPtr<ID3D12PipelineState> psoShadow_, psoScene_, psoSky_, psoPost_;
+    ComPtr<ID3D12PipelineState> psoShadow_, psoScene_, psoSky_, psoPost_, psoBloom_;
 
     ComPtr<ID3D12Resource> backbuffers_[kFrames];
     ComPtr<ID3D12Resource> hdr_, depth_, shadowMap_;
+    ComPtr<ID3D12Resource> bloom_[2];  // 1/4 and 1/16 size
+    uint32_t BloomW(uint32_t l) const { return std::max(1u, width_ >> (2 * (l + 1))); }
+    uint32_t BloomH(uint32_t l) const { return std::max(1u, height_ >> (2 * (l + 1))); }
     ComPtr<ID3D12Resource> vertexBuffer_, indexBuffer_, materialBuffer_, lightBuffer_;
     std::vector<ComPtr<ID3D12Resource>> textures_;
     ComPtr<ID3D12Resource> sky_;

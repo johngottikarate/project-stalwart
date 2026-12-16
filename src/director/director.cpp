@@ -419,9 +419,11 @@ float Director::Age() const
 float4 Director::Flicker() const
 {
     const Impl& d = *impl;
-    const int ch = d.shots[d.shot].flickerChannel;
+    // Free roam drops the shot's agitated channel: a whole block stuttering in sync reads as a glitch.
+    const int ch = d.freeRoam ? -1 : d.shots[d.shot].flickerChannel;
     const double t = d.sceneTime;
-    return {sig::TubeFlicker(t, ch == 0), sig::SodiumHum(t, ch == 1), sig::TvFlicker(t), 1.0f};
+    // w = 1: every stairwell tube follows x (the close-up stairwell shot); w = 0: only a few tired tubes do.
+    return {sig::TubeFlicker(t, ch == 0), sig::SodiumHum(t, ch == 1), sig::TvFlicker(t), ch == 0 ? 1.0f : 0.0f};
 }
 
 float Director::HeroWindowOn() const

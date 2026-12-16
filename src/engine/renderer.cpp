@@ -19,7 +19,7 @@ const DXGI_FORMAT kHdrFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 const D3D12_RESOURCE_STATES kSrvState = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
 
 // RTV heap layout: backbuffers 0..2, HDR 3. DSV heap: scene depth 0, shadow map 1.
-const uint32_t kRtvHdr = 3;
+const uint32_t kRtvHdr = 3, kRtvBloomQ = 4, kRtvBloomS = 5;
 const uint32_t kDsvDepth = 0, kDsvShadow = 1;
 
 D3D12_HEAP_PROPERTIES HeapProps(D3D12_HEAP_TYPE type)
@@ -119,7 +119,7 @@ void Renderer::Init(HWND hwnd, const RendererDesc& desc)
     SW_CHECK(device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&srvHeap_)));
     hd = {};
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-    hd.NumDescriptors = kFrames + 1;
+    hd.NumDescriptors = kFrames + 3;  // backbuffers, HDR, two bloom levels
     SW_CHECK(device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&rtvHeap_)));
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
     hd.NumDescriptors = 2;
@@ -286,6 +286,8 @@ void Renderer::CreatePipelines()
     auto skyPs = LoadShader(L"sky.ps");
     auto postVs = LoadShader(L"post.vs");
     auto postPs = LoadShader(L"post.ps");
+    auto bloomVs = LoadShader(L"bloom.vs");
+    auto bloomPs = LoadShader(L"bloom.ps");
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC base = {};
     base.pRootSignature = rootSig_.Get();
@@ -346,6 +348,12 @@ void Renderer::CreatePipelines()
     d.RTVFormats[0] = kBackbufferFormat;
     d.DSVFormat = DXGI_FORMAT_UNKNOWN;
     build(d, psoPost_, "post");
+
+    // Bloom downsample: fullscreen, no depth, HDR format.
+    d.VS = {bloomVs.data(), bloomVs.size()};
+    d.PS = {bloomPs.data(), bloomPs.size()};
+    d.RTVFormats[0] = kHdrFormat;
+    build(d, psoBloom_, "bloom");
 }
 
 void Renderer::CreateShadowMap()
@@ -396,6 +404,20 @@ void Renderer::CreateSizeDependent()
     device_->CreateRenderTargetView(hdr_.Get(), nullptr, hr);
     device_->CreateShaderResourceView(hdr_.Get(), nullptr, SrvCpu(SLOT_SCENE_HDR));
 
+    // Bloom levels: every source pixel is averaged into them, so small lights can't slip between taps.
+    const uint32_t bw[2] = {BloomW(0), BloomW(1)}, bh[2] = {BloomH(0), BloomH(1)};
+    const uint32_t brtv[2] = {kRtvBloomQ, kRtvBloomS}, bslot[2] = {SLOT_BLOOM_QUARTER, SLOT_BLOOM_SIXTEENTH};
+    for (int l = 0; l < 2; ++l)
+    {
+        D3D12_RESOURCE_DESC bd = Tex2DDesc(kHdrFormat, bw[l], bh[l], 1, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+        SW_CHECK(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, kSrvState, &hcv, IID_PPV_ARGS(&bloom_[l])));
+        bloom_[l]->SetName(l == 0 ? L"BloomQuarter" : L"BloomSixteenth");
+        D3D12_CPU_DESCRIPTOR_HANDLE br = rtv;
+        br.ptr += static_cast<SIZE_T>(brtv[l]) * rtvStride_;
+        device_->CreateRenderTargetView(bloom_[l].Get(), nullptr, br);
+        device_->CreateShaderResourceView(bloom_[l].Get(), nullptr, SrvCpu(bslot[l]));
+    }
+
     D3D12_RESOURCE_DESC dd = Tex2DDesc(DXGI_FORMAT_R32_TYPELESS, width_, height_, 1, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
     D3D12_CLEAR_VALUE dcv = {};
     dcv.Format = DXGI_FORMAT_D32_FLOAT;
@@ -424,6 +446,7 @@ void Renderer::Resize(uint32_t width, uint32_t height)
     WaitIdle();
     for (auto& b : backbuffers_) b.Reset();
     hdr_.Reset();
+    for (auto& b : bloom_) b.Reset();
     depth_.Reset();
     captureBuffer_.Reset();
     SW_CHECK(swapchain_->ResizeBuffers(kFrames, width, height, kBackbufferFormat, 0));
@@ -717,10 +740,27 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture)
     list_->DrawInstanced(3, 1, 0, 0);
     list_->EndQuery(queryHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, q + 3);
 
-    // Pass 3: post to the backbuffer.
-    ID3D12Resource* bb = backbuffers_[slot].Get();
+    // Passes 4-5: bloom downsample, HDR -> 1/4 -> 1/16.
     Transition(hdr_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kSrvState);
     Transition(depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kSrvState);
+    list_->SetPipelineState(psoBloom_.Get());
+    const uint32_t bloomRtvIndex[2] = {kRtvBloomQ, kRtvBloomS};
+    for (uint32_t l = 0; l < 2; ++l)
+    {
+        Transition(bloom_[l].Get(), kSrvState, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        FlushBarriers();
+        D3D12_CPU_DESCRIPTOR_HANDLE br = rtvBase;
+        br.ptr += static_cast<SIZE_T>(bloomRtvIndex[l]) * rtvStride_;
+        list_->OMSetRenderTargets(1, &br, FALSE, nullptr);
+        setViewport(BloomW(l), BloomH(l));
+        setPass(4 + l);
+        list_->DrawInstanced(3, 1, 0, 0);
+        Transition(bloom_[l].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kSrvState);
+    }
+
+    // Pass 3: post to the backbuffer (timed together with the bloom passes).
+    ID3D12Resource* bb = backbuffers_[slot].Get();
+    setViewport(width_, height_);
     Transition(bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
     FlushBarriers();
     list_->OMSetRenderTargets(1, &bbRtv, FALSE, nullptr);

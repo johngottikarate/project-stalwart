@@ -1,4 +1,4 @@
-// interior.hlsli - window glass: wavy old sheet glass with Fresnel sky reflection, and an
+// interior.hlsli - window glass: flat sheet glass with Fresnel sky reflection, and an
 // interior-mapped room behind it (ray vs. box in the window's T/B/-N frame). Flats get
 // procedural faded wallpaper, brown linoleum, an off-white ceiling, a door or wardrobe on the
 // back wall and sometimes a wall carpet; stairwells get the two-tone painted landing.
@@ -16,11 +16,10 @@ static const float  ROOM_LAMP_I       = 4.2;    // warm ceiling lamp (pi-premult
 static const float3 LAMP_2700K        = float3(1.0, 0.57, 0.26);
 static const float  LAMP_CORE         = 14.0;   // radiance of the visible shade/bulb
 static const float  UNLIT_LEAK        = 0.035;  // sky light that reaches the room of an unlit flat
-static const float  TV_CHANCE         = 0.12;   // fraction of dark flats with a TV on
+static const float  TV_CHANCE         = 0.05;   // fraction of dark flats with a TV on
 static const float  TV_I              = 0.9;
 static const float  STAIR_TUBE_I      = 3.0;
 static const float3 STAIR_TUBE_COL    = float3(0.74, 1.0, 0.84);
-static const float  GLASS_WAVE        = 0.035;  // slope amplitude of the drawn-glass waviness
 static const float3 GLASS_TRANSMIT    = float3(0.80, 0.86, 0.83);
 static const float  CURTAIN_Z         = 0.10;   // curtain plane behind the glass (m)
 
@@ -219,7 +218,8 @@ InteriorOut ShadeFlat(float3 o, float3 dir, float seed, float lampScale, float3 
         float tvX = lerp(-0.6, 0.6, HashF(seed + 0.99));
         float3 tvP = float3(tvX, 0.85, D - 0.45);
         float n = VNoise1(g.time * 7.0 + seed * 91.0) * 0.6 + VNoise1(g.time * 1.7 + seed * 13.0) * 0.4;
-        float flick = (0.45 + 0.55 * g.flicker.z) * (0.4 + 0.6 * n);
+        // mostly each TV's own noise; the shared picture-change signal only nudges it, so TVs don't pulse in sync
+        float flick = (0.8 + 0.2 * g.flicker.z) * (0.55 + 0.45 * n);
         float3 tvCol = float3(0.45, 0.6, 1.0) * TV_I * flick;
         rad += alb * tvCol * (LampE(r.p, r.n, tvP, 1.0, 0.0) + 0.05) * ao;
         if (r.face == 0 && abs(r.p.x - tvX) < 0.28 && abs(r.p.y - 0.85) < 0.2)
@@ -263,7 +263,8 @@ float3 ShadeStairwell(float3 o, float3 dir, float seed, float3 skyAmb)
         alb = float3(0.58, 0.58, 0.55);
     }
     float ao = RoomCornerAO(r.p, W, H, D, r.face);
-    float flick = g.flicker.x;
+    // Only about one landing in eight has a tired tube, unless the shot asks for all of them (flicker.w).
+    float flick = (g.flicker.w > 0.5 || HashF(seed + 0.71) < 0.125) ? g.flicker.x : 1.0;
     float3 tube = float3(0.0, H - 0.08, D * 0.55);
     float E = 0.0;
     [unroll] for (int i = -1; i <= 1; ++i) // tube as three points along x
@@ -314,10 +315,12 @@ float3 ShadeGlass(PixelIn pin, float3 V, float sunShadow)
         halfWinW = 0.6;
     }
 
-    // Old drawn sheet glass: low-frequency ripple, stronger across the drawing direction.
+    // Flat glass (the owner disliked the drawn-glass ripple: it made reflections and rooms wobble).
     float sd = pin.seed * 57.0;
-    float2 wv = float2(VNoise(float2(p.x * 0.9, p.y * 3.2) + sd), VNoise(float2(p.x * 0.8, p.y * 2.7) + sd + 19.1)) - 0.5;
-    float3 Nw = normalize(pin.Ng + (wv.x * pin.T + wv.y * pin.B) * GLASS_WAVE);
+    float3 Nw = pin.Ng;
+    // Size of one screen pixel on the glass, in metres: detail finer than this is faded to its
+    // average, so curtain folds and lace don't turn into shimmering moire at a distance.
+    float pixelM = length(pin.wpos - g.cameraPos) * (1.0 / max(g.screenSize.y, 1.0));
 
     // Reflection: dielectric, near-mirror. Also catches lamp highlights and the sun.
     Surface gs = DefaultSurface();
@@ -327,7 +330,6 @@ float3 ShadeGlass(PixelIn pin, float3 V, float sunShadow)
     // Interior ray in room space (x along T, y along B, z into the room).
     float3 dirW = -V;
     float3 dir = float3(dot(dirW, pin.T), dot(dirW, pin.B), dot(dirW, -pin.Ng));
-    dir.xy += wv * 0.05;
     dir.z = max(dir.z, 0.03);
     dir = normalize(dir);
     float3 o = float3(p.x - roomOrigin.x, p.y - roomOrigin.y, 0.0);
@@ -340,7 +342,7 @@ float3 ShadeGlass(PixelIn pin, float3 V, float sunShadow)
     if ((pin.flags & VF_STAIRWELL) != 0u)
     {
         interior = ShadeStairwell(o, dir, pin.seed, skyAmb);
-        lightLevel = STAIR_TUBE_I * 0.25 * g.flicker.x;
+        lightLevel = STAIR_TUBE_I * 0.25 * ((g.flicker.w > 0.5 || HashF(pin.seed + 0.71) < 0.125) ? g.flicker.x : 1.0);
     }
     else
     {
@@ -362,11 +364,14 @@ float3 ShadeGlass(PixelIn pin, float3 V, float sunShadow)
         float3 q = o + dir * tc;
         float cover;
         float opac;
-        float fold = sin(q.x * (TWO_PI / 0.11) + VNoise(float2(q.x * 3.0, pin.seed * 9.0)) * 3.0);
+        float footprint = pixelM / max(dir.z, 0.2);            // grows at grazing angles
+        float foldFade = 1.0 - smoothstep(0.11 * 0.12, 0.11 * 0.45, footprint);
+        float fold = sin(q.x * (TWO_PI / 0.11) + VNoise(float2(q.x * 3.0, pin.seed * 9.0)) * 3.0) * foldFade;
         if (sheer > 0.5)
         {
             cover = 1.0;
-            float holes = smoothstep(0.25, 0.4, Cells(q.xy * 22.0 + pin.seed * 31.0));
+            float laceFade = 1.0 - smoothstep(0.045 * 0.12, 0.045 * 0.45, footprint);
+            float holes = lerp(0.45, smoothstep(0.25, 0.4, Cells(q.xy * 22.0 + pin.seed * 31.0)), laceFade);
             opac = lerp(0.25, 0.55, holes) * (0.85 + 0.15 * fold);
         }
         else

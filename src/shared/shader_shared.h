@@ -36,6 +36,8 @@ using uint = uint32_t;
 #define TEXSET_CONCRETE    1   // concrete_wall_008       2.71 m tile
 #define TEXSET_RUST        2   // rusty_metal_02          1.00 m tile
 #define TEXSET_ASPHALT     3   // asphalt_02              3.00 m tile
+#define SLOT_BLOOM_QUARTER 20  // Texture2D<float4>  bright part of the HDR frame at 1/4 size (bloom.hlsl pass 4)
+#define SLOT_BLOOM_SIXTEENTH 21 // Texture2D<float4> the same at 1/16 size (bloom.hlsl pass 5)
 #define SLOT_COUNT         32
 
 // Static samplers (declared in the root signature):
@@ -117,7 +119,7 @@ struct FrameConstants
 
 struct DrawConstants
 {
-    uint pass;   // 0 shadow, 1 main, 2 sky, 3 post
+    uint pass;   // 0 shadow, 1 main, 2 sky, 3 post, 4 bloom HDR->1/4, 5 bloom 1/4->1/16
     uint a;      // reserved
     uint b;
     uint c;
