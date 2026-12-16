@@ -26,6 +26,14 @@ struct AoStats
 // all triangles of `mesh`. Deterministic for a given mesh and settings (no time-based seeds).
 // Triangles of MAT_GLASS and MAT_LAMP still occlude. Rays that leave below the horizon of the
 // ground (y < 0 plane) count as occluded only if they hit geometry; there is no implicit ground.
+//
+// Implementation notes (ao_bake.cpp): binned-SAH BVH, cosine-weighted Cranley-Patterson-rotated
+// Hammersley rays seeded by a hash of the vertex's quantised (pos, normal), so the result does not
+// depend on vertex order or thread count. ao = 1 - mean(w(t)), w(t) = 1 - (t/maxDistance)^2 for the
+// closest hit t (0 for a miss): near occluders count fully, distant ones fade out. Vertices with
+// identical position and normal (0.1 mm / 1e-4) are ray cast once and share the value.
+// Test-only hook (defined in ao_bake.cpp, declared in tools/aotest.cpp):
+//   AoStats BakeAmbientVisibilityTest(Mesh&, const AoSettings&, bool distanceFalloff, size_t* uniqueKeysOut);
 AoStats BakeAmbientVisibility(Mesh& mesh, const AoSettings& settings);
 
 } // namespace sw::geo

@@ -4,6 +4,15 @@ The project is shared across three AI accounts. Read this first, then `docs/ARCH
 Repo: https://github.com/johngottikarate/xbox-cli-demo (private, branch `main`). Clone it, then run `python -I tools/fetch_assets.py`.
 Update it at the end of every session (what changed, what's verified, the restart point) and commit it.
 
+## Latest status (2026-12-16, session near usage limit)
+
+- **Done and verified by their tracks:**
+  - **block geometry** (`block_gen.*`, `scene_build.cpp`): 438k vertices, 0 validation failures. The hero window is now `2, 6, 3`. Roof surfaces sit at 26.40 / 34.80, and parapet tops at 27.30 / 35.70.
+  - **AO bake** (`ao_bake.cpp`): `aotest` passes 25/25. 1.03 M vertices bake in 1.06 s.
+- **Still running when saved:** scenery (`scenery.cpp`, `tools/scenerytest.cpp`) and geomtest (`tools/geomtest.cpp`). If their files are missing or partial in git, redo them against `scenery.h` and the geomtest brief in this file's restart point.
+- **Build type:** pass `-DCMAKE_BUILD_TYPE=RelWithDebInfo` (or Release) explicitly. A fresh configure came out as Debug on this PC, and the AO bake is slow in Debug.
+- **Next:** finish scenery, then do restart-point steps 3–6 (integrate, `geomtest`, render 5 shots, tune, controller test, commit, push).
+
 ## What this is
 
 An original real-time **DirectX 12** scene for Jonny (the owner): a nine-storey Soviet-era (Brezhnevka-style)

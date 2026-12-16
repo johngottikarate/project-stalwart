@@ -62,8 +62,8 @@ public:
             heroFloor_ = static_cast<int>(hero[1]);
             heroBay_ = static_cast<int>(hero[2]);
         }
-        entranceI_ = cfg.Num("scenery", "entrance_light_intensity", 2.5f);
-        stairI_ = cfg.Num("scenery", "stair_light_intensity", 0.9f);
+        entranceI_ = cfg.Num(sec, "entrance_light_intensity", 2.5f);
+        stairI_ = cfg.Num(sec, "stair_light_intensity", 0.9f);
         nb_ = sections_ * bps_;
         L_ = static_cast<float>(nb_) * W_;
         Htop_ = plinth_ + static_cast<float>(floors_) * fh_;
@@ -212,7 +212,10 @@ private:
     void Bar(const Wall& w, float u0, float v0, float u1, float v1, float d0, float d1)
     {
         if (u1 - u0 < 1e-4f || v1 - v0 < 1e-4f) return;
+        float mc = b_.maxCell;
+        b_.maxCell = 1.6f; // thin joinery does not need fine AO cells
         b_.Box(At(w, u0, v0, d0), At(w, u1, v1, d1), FaceBitOf(-w.N));
+        b_.maxCell = mc;
     }
 
     void Pane(const Wall& w, float u0, float v0, float u1, float v1, float d, uint32_t glassFlags, bool plywood)
