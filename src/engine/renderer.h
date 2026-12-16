@@ -17,6 +17,9 @@ struct RendererDesc
     int   shadowDepthBias = 1500;  // D3D12 DepthBias (D32: scaled by 2^(exponent(z) - 23))
     float shadowSlopeBias = 1.25f;
     float shadowBiasClamp = 0.0f;
+    uint32_t lampShadowSize = 1024;  // per face of the shadowed indoor lamp
+    int   lampShadowDepthBias = 200;
+    float lampShadowSlopeBias = 1.5f;
     bool  vsync = true;
 };
 
@@ -105,10 +108,13 @@ private:
     uint32_t srvStride_ = 0, rtvStride_ = 0, dsvStride_ = 0;
 
     ComPtr<ID3D12RootSignature> rootSig_;
-    ComPtr<ID3D12PipelineState> psoShadow_, psoScene_, psoSky_, psoTransparent_, psoPost_, psoBloom_;
+    ComPtr<ID3D12PipelineState> psoShadow_, psoLampShadow_, psoScene_, psoSky_, psoTransparent_, psoPost_, psoBloom_;
 
     ComPtr<ID3D12Resource> backbuffers_[kFrames];
     ComPtr<ID3D12Resource> hdr_, depth_, shadowMap_;
+    ComPtr<ID3D12Resource> lampShadow_, lampShadowData_;  // six-face depth array and its LampShadowGPU
+    bool lampShadowPending_ = false;                      // render the static faces before the next frame
+    void RenderLampShadow();
     ComPtr<ID3D12Resource> bloom_[2];  // 1/4 and 1/16 size
     uint32_t BloomW(uint32_t l) const { return std::max(1u, width_ >> (2 * (l + 1))); }
     uint32_t BloomH(uint32_t l) const { return std::max(1u, height_ >> (2 * (l + 1))); }

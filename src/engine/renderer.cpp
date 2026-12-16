@@ -20,7 +20,8 @@ const D3D12_RESOURCE_STATES kSrvState = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE
 
 // RTV heap layout: backbuffers 0..2, HDR 3. DSV heap: scene depth 0, shadow map 1.
 const uint32_t kRtvHdr = 3, kRtvBloomQ = 4, kRtvBloomS = 5;
-const uint32_t kDsvDepth = 0, kDsvShadow = 1;
+const uint32_t kDsvDepth = 0, kDsvShadow = 1, kDsvLampFace0 = 2;  // lamp faces 2..7
+const float kLampShadowFovDegrees = 95.0f;  // a little over 90 so PCF taps at face edges stay inside
 
 D3D12_HEAP_PROPERTIES HeapProps(D3D12_HEAP_TYPE type)
 {
@@ -122,7 +123,7 @@ void Renderer::Init(HWND hwnd, const RendererDesc& desc)
     hd.NumDescriptors = kFrames + 3;  // backbuffers, HDR, two bloom levels
     SW_CHECK(device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&rtvHeap_)));
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
-    hd.NumDescriptors = 2;
+    hd.NumDescriptors = kDsvLampFace0 + 6;
     SW_CHECK(device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&dsvHeap_)));
     srvStride_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     rtvStride_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
@@ -321,6 +322,11 @@ void Renderer::CreatePipelines()
     d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     build(d, psoShadow_, "shadow");
 
+    // Lamp shadow faces: the same depth-only shader (pass 7), perspective depth needs a smaller bias.
+    d.RasterizerState.DepthBias = desc_.lampShadowDepthBias;
+    d.RasterizerState.SlopeScaledDepthBias = desc_.lampShadowSlopeBias;
+    build(d, psoLampShadow_, "lamp shadow");
+
     // Scene: HDR + depth LESS, cull back.
     d = base;
     d.VS = {sceneVs.data(), sceneVs.size()};
@@ -401,6 +407,31 @@ void Renderer::CreateShadowMap()
     sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     sv.Texture2D.MipLevels = 1;
     device_->CreateShaderResourceView(shadowMap_.Get(), &sv, SrvCpu(SLOT_SHADOWMAP));
+
+    // Six-face depth for the shadowed indoor lamp.
+    const uint32_t ln = std::max(64u, desc_.lampShadowSize);
+    D3D12_RESOURCE_DESC ld = Tex2DDesc(DXGI_FORMAT_R32_TYPELESS, ln, ln, 1, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+    ld.DepthOrArraySize = 6;
+    SW_CHECK(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &ld, kSrvState, &cv, IID_PPV_ARGS(&lampShadow_)));
+    lampShadow_->SetName(L"LampShadow");
+    for (uint32_t f = 0; f < 6; ++f)
+    {
+        D3D12_DEPTH_STENCIL_VIEW_DESC fv = {};
+        fv.Format = DXGI_FORMAT_D32_FLOAT;
+        fv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+        fv.Texture2DArray.FirstArraySlice = f;
+        fv.Texture2DArray.ArraySize = 1;
+        D3D12_CPU_DESCRIPTOR_HANDLE fd = dsvHeap_->GetCPUDescriptorHandleForHeapStart();
+        fd.ptr += static_cast<SIZE_T>(kDsvLampFace0 + f) * dsvStride_;
+        device_->CreateDepthStencilView(lampShadow_.Get(), &fv, fd);
+    }
+    D3D12_SHADER_RESOURCE_VIEW_DESC lv = {};
+    lv.Format = DXGI_FORMAT_R32_FLOAT;
+    lv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+    lv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    lv.Texture2DArray.MipLevels = 1;
+    lv.Texture2DArray.ArraySize = 6;
+    device_->CreateShaderResourceView(lampShadow_.Get(), &lv, SrvCpu(SLOT_LAMP_SHADOW));
 }
 
 void Renderer::CreateSizeDependent()
@@ -494,6 +525,30 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
 
     struct BufferJob { ComPtr<ID3D12Resource>* res; const void* data; uint64_t size; D3D12_RESOURCE_STATES state; const wchar_t* name; };
     PointLight dummyLight = {};
+    // The shadowed indoor lamp: the first light with shadowSlot = 1 (see LampShadowGPU).
+    LampShadowGPU lamp = {};
+    for (const PointLight& l : scene.lights)
+    {
+        if (l.shadowSlot < 0.5f || l.shadowSlot > 1.5f) continue;
+        const XMVECTOR eye = XMLoadFloat3(&l.pos);
+        static const XMFLOAT3 kDirs[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+        static const XMFLOAT3 kUps[6] = {{0, 1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {0, 1, 0}, {0, 1, 0}};
+        lamp.nearZ = 0.03f;
+        lamp.farZ = std::max(l.range, 0.5f);
+        const XMMATRIX proj = XMMatrixPerspectiveFovLH(XMConvertToRadians(kLampShadowFovDegrees), 1.0f, lamp.nearZ, lamp.farZ);
+        for (int f = 0; f < 6; ++f)
+        {
+            const XMMATRIX view = XMMatrixLookToLH(eye, XMLoadFloat3(&kDirs[f]), XMLoadFloat3(&kUps[f]));
+            XMStoreFloat4x4(&lamp.viewProj[f], XMMatrixMultiply(view, proj));
+        }
+        lamp.pos = l.pos;
+        lamp.active = 1.0f;
+        lamp.texel = 1.0f / static_cast<float>(std::max(64u, desc_.lampShadowSize));
+        lampShadowPending_ = true;
+        Log("lamp shadow: light at (%.2f, %.2f, %.2f), range %.1f m, %u px faces", l.pos.x, l.pos.y, l.pos.z, l.range,
+            std::max(64u, desc_.lampShadowSize));
+        break;
+    }
     MaterialGPU dummyMaterial = {};
     Vertex dummyVertex = {};
     uint32_t dummyIndex = 0;
@@ -512,6 +567,7 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
          sizeof(MaterialGPU) * std::max<size_t>(materials.size(), 1), kSrvState, L"Materials"},
         {&lightBuffer_, scene.lights.empty() ? static_cast<const void*>(&dummyLight) : scene.lights.data(),
          sizeof(PointLight) * std::max<size_t>(scene.lights.size(), 1), kSrvState, L"Lights"},
+        {&lampShadowData_, &lamp, sizeof(LampShadowGPU), kSrvState, L"LampShadowData"},
     };
 
     // Textures: TEXSET_COUNT*3 sets plus the sky.
@@ -613,6 +669,9 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
     sv.Buffer.NumElements = static_cast<UINT>(std::max<size_t>(scene.lights.size(), 1));
     sv.Buffer.StructureByteStride = sizeof(PointLight);
     device_->CreateShaderResourceView(lightBuffer_.Get(), &sv, SrvCpu(SLOT_LIGHTS));
+    sv.Buffer.NumElements = 1;
+    sv.Buffer.StructureByteStride = sizeof(LampShadowGPU);
+    device_->CreateShaderResourceView(lampShadowData_.Get(), &sv, SrvCpu(SLOT_LAMP_SHADOW_DATA));
     for (size_t i = 0; i < textures_.size() && SLOT_TEXSET_BASE + i < SLOT_COUNT; ++i)
         device_->CreateShaderResourceView(textures_[i].Get(), nullptr, SrvCpu(static_cast<uint32_t>(SLOT_TEXSET_BASE + i)));
     device_->CreateShaderResourceView(sky_.Get(), nullptr, SrvCpu(SLOT_SKY));
@@ -704,6 +763,33 @@ RenderTimings Renderer::AverageTimings() const
     return average;
 }
 
+// Records the six faces of the shadowed lamp into the open command list (pass 7). The light and the
+// geometry are static, so this runs once after UploadScene; a moving object would mark it pending again.
+void Renderer::RenderLampShadow()
+{
+    const uint32_t n = std::max(64u, desc_.lampShadowSize);
+    D3D12_VIEWPORT vp = {0.0f, 0.0f, static_cast<float>(n), static_cast<float>(n), 0.0f, 1.0f};
+    D3D12_RECT sc = {0, 0, static_cast<LONG>(n), static_cast<LONG>(n)};
+    list_->RSSetViewports(1, &vp);
+    list_->RSSetScissorRects(1, &sc);
+    list_->SetPipelineState(psoLampShadow_.Get());
+    Transition(lampShadow_.Get(), kSrvState, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    FlushBarriers();
+    for (uint32_t f = 0; f < 6; ++f)
+    {
+        D3D12_CPU_DESCRIPTOR_HANDLE fd = dsvHeap_->GetCPUDescriptorHandleForHeapStart();
+        fd.ptr += static_cast<SIZE_T>(kDsvLampFace0 + f) * dsvStride_;
+        list_->ClearDepthStencilView(fd, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+        list_->OMSetRenderTargets(0, nullptr, FALSE, &fd);
+        const DrawConstants dc = {7, f, 0, 0};
+        list_->SetGraphicsRoot32BitConstants(1, 4, &dc, 0);
+        if (indexCount_) list_->DrawIndexedInstanced(indexCount_, 1, 0, 0, 0);
+    }
+    Transition(lampShadow_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kSrvState);
+    FlushBarriers();
+    lampShadowPending_ = false;
+}
+
 void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measure)
 {
     const uint32_t slot = swapchain_->GetCurrentBackBufferIndex();
@@ -755,6 +841,8 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
         ++boundary;
         cpuStart = now;
     };
+
+    if (lampShadowPending_) RenderLampShadow();  // once: static lamp and geometry, outside the timed passes
 
     stamp();
     // Pass 0: sun shadow map.

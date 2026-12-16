@@ -251,6 +251,9 @@ int Run(const fs::path& exeDir)
     rd.shadowMapSize = settings.shadowMapSize;
     rd.shadowDepthBias = settings.shadowDepthBias;
     rd.shadowSlopeBias = settings.shadowSlopeBias;
+    rd.lampShadowSize = settings.lampShadowSize;
+    rd.lampShadowDepthBias = settings.lampShadowDepthBias;
+    rd.lampShadowSlopeBias = settings.lampShadowSlopeBias;
     rd.vsync = !args.shotMode && !args.noVsync;
     Renderer renderer;
     renderer.Init(window.Handle(), rd);

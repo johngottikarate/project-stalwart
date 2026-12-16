@@ -30,6 +30,7 @@ using uint = uint32_t;
 #define SLOT_SCENE_HDR     4   // Texture2D<float4>  (main pass output, read by post)
 #define SLOT_SKY           5   // Texture2D<float4>  (equirect HDR sky, full mip chain)
 #define SLOT_SCENE_DEPTH   6   // Texture2D<float>   (main depth, read by post)
+#define SLOT_LAMP_SHADOW   7   // Texture2DArray<float> (6 faces: depth around the light with shadowSlot = 1)
 #define SLOT_TEXSET_BASE   8   // texture set s uses slots BASE + 3*s + {0 albedo(sRGB), 1 normal(GL), 2 arm}
 #define TEXSET_COUNT       4
 #define TEXSET_PRECAST     0   // precast_concrete_wall   1.59 m tile
@@ -38,6 +39,7 @@ using uint = uint32_t;
 #define TEXSET_ASPHALT     3   // asphalt_02              3.00 m tile
 #define SLOT_BLOOM_QUARTER 20  // Texture2D<float4>  bright part of the HDR frame at 1/4 size (bloom.hlsl pass 4)
 #define SLOT_BLOOM_SIXTEENTH 21 // Texture2D<float4> the same at 1/16 size (bloom.hlsl pass 5)
+#define SLOT_LAMP_SHADOW_DATA 22 // StructuredBuffer<LampShadowGPU>, one element
 #define SLOT_COUNT         32
 
 // Static samplers (declared in the root signature):
@@ -137,6 +139,15 @@ struct PointLight
     float  pad;
 };
 
+// The one shadowed point light (PointLight.shadowSlot = 1). Static light and geometry: the engine renders
+// the six faces once after upload. Faces: 0 +X, 1 -X, 2 +Y, 3 -Y, 4 +Z, 5 -Z (major axis of p - pos).
+struct LampShadowGPU
+{
+    SW_ROW_MAJOR float4x4 viewProj[6];
+    float3 pos;    float active;     // active = 0: no shadowed light, LampShadow() returns 1
+    float  nearZ;  float farZ;  float texel; float pad;  // texel = 1 / face size
+};
+
 struct FrameConstants
 {
     SW_ROW_MAJOR float4x4 viewProj;
@@ -155,8 +166,8 @@ struct FrameConstants
 
 struct DrawConstants
 {
-    uint pass;   // 0 shadow, 1 main, 2 sky, 3 post, 4 bloom HDR->1/4, 5 bloom 1/4->1/16, 6 transparent
-    uint a;      // reserved
+    uint pass;   // 0 shadow, 1 main, 2 sky, 3 post, 4 bloom HDR->1/4, 5 bloom 1/4->1/16, 6 transparent, 7 lamp shadow face
+    uint a;      // pass 7: face index 0..5
     uint b;
     uint c;
 };
@@ -165,6 +176,7 @@ struct DrawConstants
 static_assert(sizeof(Vertex) == 112, "Vertex must be 112 bytes");
 static_assert(sizeof(MaterialGPU) == 48, "MaterialGPU must be 48 bytes");
 static_assert(sizeof(PointLight) == 48, "PointLight must be 48 bytes");
+static_assert(sizeof(LampShadowGPU) == 6 * 64 + 32, "LampShadowGPU layout");
 static_assert(sizeof(FrameConstants) % 16 == 0, "FrameConstants must be 16-byte aligned");
 } // namespace sw
 #endif

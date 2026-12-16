@@ -16,6 +16,9 @@ EngineSettings ReadEngineSettings(const Config& cfg)
     s.shadowMapSize = static_cast<uint32_t>(std::clamp(cfg.Int("render", "shadow_map_size", 4096), 256, 16384));
     s.shadowDepthBias = cfg.Int("render", "shadow_depth_bias", 1500);
     s.shadowSlopeBias = cfg.Num("render", "shadow_slope_bias", 1.25f);
+    s.lampShadowSize = static_cast<uint32_t>(std::clamp(cfg.Int("render", "lamp_shadow_size", 1024), 64, 4096));
+    s.lampShadowDepthBias = cfg.Int("render", "lamp_shadow_depth_bias", 200);
+    s.lampShadowSlopeBias = cfg.Num("render", "lamp_shadow_slope_bias", 1.5f);
     s.exposure = cfg.Num("render", "exposure", 1.0f);
     s.grain = cfg.Num("render", "grain", 0.0f);
     s.vignette = cfg.Num("render", "vignette", 0.0f);

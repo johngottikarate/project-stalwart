@@ -183,7 +183,7 @@ float4 PSMain(VSOut i) : SV_Target
         if (i.material == MAT_ASPHALT || i.material == MAT_DIRT)
             s.N = dot(s.N, V) < 0.0 ? normalize(s.N + Ng * 0.5) : s.N; // no back-facing bumps
 
-        rad = ShadeLit(s, i.wpos, Ng, V, sunShadow);
+        rad = ShadeLit(s, i.wpos, Ng, V, sunShadow, i.pos.xy);
         if (s.indoor)
             rad += IndoorAmbient(s, pin, V);
 

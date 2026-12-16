@@ -151,6 +151,41 @@ float SunShadow(ShadowCoord sc, float2 pixel)
     return lerp(1.0, s, fade);
 }
 
+// ---- shadowed point light (static six-face depth, LampShadowGPU) ------------------------
+static const float LAMP_SHADOW_NORMAL_OFFSET = 1.5;  // in shadow texels at the receiver's distance
+static const float LAMP_SHADOW_BIAS = 0.00002;       // NDC depth
+
+float LampShadow(float3 wpos, float3 Ngeo, float2 pixel)
+{
+    StructuredBuffer<LampShadowGPU> lb = ResourceDescriptorHeap[SLOT_LAMP_SHADOW_DATA];
+    LampShadowGPU ls = lb[0];
+    if (ls.active < 0.5) return 1.0;
+    float dist = length(wpos - ls.pos);
+    // A face texel covers about 2 * dist / size metres (90-degree faces, slightly widened).
+    float3 p = wpos + Ngeo * (LAMP_SHADOW_NORMAL_OFFSET * 2.0 * dist * ls.texel);
+    float3 d = p - ls.pos;
+    float3 a = abs(d);
+    uint face = (a.x >= a.y && a.x >= a.z) ? (d.x >= 0.0 ? 0u : 1u)
+              : (a.y >= a.z ? (d.y >= 0.0 ? 2u : 3u) : (d.z >= 0.0 ? 4u : 5u));
+    float4 clip = mul(float4(p, 1.0), ls.viewProj[face]);
+    float3 ndc = clip.xyz / clip.w;
+    if (ndc.z >= 1.0) return 1.0;  // beyond the light's range
+    float2 uv = ndc.xy * float2(0.5, -0.5) + 0.5;
+    Texture2DArray<float> sm = ResourceDescriptorHeap[SLOT_LAMP_SHADOW];
+    // 8 rotated Poisson taps over ~1.5 texels: the fixture is small, so contact shadows stay crisp.
+    float ang = PixelNoise(pixel) * TWO_PI;
+    float sa, ca;
+    sincos(ang, sa, ca);
+    float2x2 rot = float2x2(ca, -sa, sa, ca);
+    float sum = 0.0;
+    [unroll] for (int i = 0; i < 16; i += 2)
+    {
+        float2 o = mul(POISSON16[i], rot) * (1.5 * ls.texel);
+        sum += sm.SampleCmpLevelZero(sShadow, float3(uv + o, float(face)), ndc.z - LAMP_SHADOW_BIAS);
+    }
+    return sum * (1.0 / 8.0);
+}
+
 // ---- ambient ---------------------------------------------------------------------------
 // Analytic fit of the split-sum environment BRDF (Karis, "mobile" approximation).
 float3 EnvBRDFApprox(float3 F0, float rough, float NoV)
@@ -193,7 +228,7 @@ float3 AmbientLight(Surface s, float3 V, float3 Ngeo)
 }
 
 // ---- full direct + ambient ------------------------------------------------------------
-float3 ShadeLit(Surface s, float3 wpos, float3 Ngeo, float3 V, float sunShadow)
+float3 ShadeLit(Surface s, float3 wpos, float3 Ngeo, float3 V, float sunShadow, float2 pixel = float2(0, 0))
 {
     float3 c = 0;
     // Sun (no light from behind the geometric surface).
@@ -215,6 +250,8 @@ float3 ShadeLit(Surface s, float3 wpos, float3 Ngeo, float3 V, float sunShadow)
         float dist = sqrt(d2);
         float3 Ldir = toL / max(dist, 1e-4);
         float3 E = L.color * (L.intensity * LightFlicker(L.flickerChannel) * win / max(d2, 0.04));
+        if (L.shadowSlot > 0.5)
+            E *= LampShadow(wpos, Ngeo, pixel);
         c += DirectBRDF(s, V, Ldir, E, LIGHT_SOURCE_RADIUS / (2.0 * max(dist, 0.1)));
     }
     if (!s.indoor)

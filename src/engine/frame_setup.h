@@ -13,6 +13,9 @@ struct EngineSettings
     uint32_t shadowMapSize = 4096;
     int shadowDepthBias = 1500;
     float shadowSlopeBias = 1.25f;
+    uint32_t lampShadowSize = 1024;
+    int lampShadowDepthBias = 200;
+    float lampShadowSlopeBias = 1.5f;
     float exposure = 1.0f, grain = 0.0f, vignette = 0.0f;
     // [sky]
     std::string skyFile;
