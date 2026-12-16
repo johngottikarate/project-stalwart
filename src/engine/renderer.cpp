@@ -158,6 +158,7 @@ void Renderer::Init(HWND hwnd, const RendererDesc& desc)
                                               nullptr, IID_PPV_ARGS(&queryReadback_)));
     uint64_t freq = 0;
     if (SUCCEEDED(queue_->GetTimestampFrequency(&freq)) && freq) timestampPeriodMs_ = 1000.0 / static_cast<double>(freq);
+    timingSum_.gpuAvailable = timestampPeriodMs_ > 0;
 
     CreateRootSignature();
     CreatePipelines();
@@ -629,49 +630,60 @@ void Renderer::CheckDeviceRemoved(HRESULT hr, const char* what)
     Fail(std::string(what) + " failed: " + HrText(hr) + (FAILED(reason) ? ", device removed: " + HrText(reason) : std::string()));
 }
 
-void Renderer::ReadTimestamps(uint32_t slot)
+void Renderer::CollectTimings(uint32_t slot)
 {
-    if (!queryValid_[slot] || timestampPeriodMs_ <= 0) return;
-    const size_t first = static_cast<size_t>(slot) * kTimestampsPerFrame;
-    D3D12_RANGE range = {first * sizeof(uint64_t), (first + kTimestampsPerFrame) * sizeof(uint64_t)};
-    uint64_t* ts = nullptr;
-    if (FAILED(queryReadback_->Map(0, &range, reinterpret_cast<void**>(&ts)))) return;
-    const uint64_t* t = ts + first;
-    auto ms = [&](int a, int b) { return t[b] > t[a] ? static_cast<double>(t[b] - t[a]) * timestampPeriodMs_ : 0.0; };
-    lastTimings_.shadowMs = ms(0, 1);
-    lastTimings_.sceneMs = ms(1, 2);
-    lastTimings_.skyMs = ms(2, 3);
-    lastTimings_.postMs = ms(3, 4);
-    lastTimings_.totalMs = ms(0, 4);
-    D3D12_RANGE noWrite = {0, 0};
-    queryReadback_->Unmap(0, &noWrite);
-    timingSum_.shadowMs += lastTimings_.shadowMs;
-    timingSum_.sceneMs += lastTimings_.sceneMs;
-    timingSum_.skyMs += lastTimings_.skyMs;
-    timingSum_.postMs += lastTimings_.postMs;
-    timingSum_.totalMs += lastTimings_.totalMs;
-    ++timingCount_;
-    queryValid_[slot] = false;
+    if (!timingPending_[slot]) return;
+    timingPending_[slot] = false;
+
+    double gpuTotal = 0;
+    if (timingSum_.gpuAvailable)
+    {
+        const size_t first = static_cast<size_t>(slot) * kTimestampsPerFrame;
+        D3D12_RANGE range = {first * sizeof(uint64_t), (first + kTimestampsPerFrame) * sizeof(uint64_t)};
+        uint64_t* timestamps = nullptr;
+        if (FAILED(queryReadback_->Map(0, &range, reinterpret_cast<void**>(&timestamps)))) return;
+        const uint64_t* t = timestamps + first;
+        for (size_t pass = 0; pass < timingSum_.passes.size(); ++pass)
+        {
+            const double gpuMs = t[pass + 1] > t[pass] ? static_cast<double>(t[pass + 1] - t[pass]) * timestampPeriodMs_ : 0.0;
+            timingSum_.passes[pass].gpuMs += gpuMs;
+            gpuTotal += gpuMs;
+        }
+        D3D12_RANGE noWrite = {0, 0};
+        queryReadback_->Unmap(0, &noWrite);
+    }
+    for (size_t pass = 0; pass < timingSum_.passes.size(); ++pass)
+        timingSum_.passes[pass].cpuMs += frameCpuMs_[slot][pass];
+    ++timingSum_.frames;
+
+    // WaitIdle can collect swapchain slots in a different order from submission.
+    if (frameFence_[slot] > lastTimingFence_)
+    {
+        lastTimingFence_ = frameFence_[slot];
+        lastGpuMs_ = gpuTotal;
+    }
 }
 
-GpuTimings Renderer::AverageTimings() const
+RenderTimings Renderer::AverageTimings() const
 {
-    GpuTimings a;
-    if (!timingCount_) return a;
-    const double n = timingCount_;
-    a.shadowMs = timingSum_.shadowMs / n;
-    a.sceneMs = timingSum_.sceneMs / n;
-    a.skyMs = timingSum_.skyMs / n;
-    a.postMs = timingSum_.postMs / n;
-    a.totalMs = timingSum_.totalMs / n;
-    return a;
+    RenderTimings average = timingSum_;
+    if (average.frames)
+    {
+        const double n = static_cast<double>(average.frames);
+        for (PassTimings& pass : average.passes)
+        {
+            pass.cpuMs /= n;
+            pass.gpuMs /= n;
+        }
+    }
+    return average;
 }
 
-void Renderer::RenderFrame(const FrameConstants& frame, bool capture)
+void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measure)
 {
     const uint32_t slot = swapchain_->GetCurrentBackBufferIndex();
     WaitForFence(frameFence_[slot]);
-    ReadTimestamps(slot);
+    CollectTimings(slot);
 
     memcpy(constantsPtr_ + static_cast<size_t>(slot) * kConstantStride, &frame, sizeof(FrameConstants));
     const D3D12_GPU_VIRTUAL_ADDRESS cb = constants_->GetGPUVirtualAddress() + static_cast<uint64_t>(slot) * kConstantStride;
@@ -684,9 +696,6 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture)
     list_->SetGraphicsRootConstantBufferView(0, cb);
     list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     list_->IASetIndexBuffer(&ibv_);
-
-    const UINT q = slot * kTimestampsPerFrame;
-    list_->EndQuery(queryHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, q + 0);
 
     D3D12_CPU_DESCRIPTOR_HANDLE dsvBase = dsvHeap_->GetCPUDescriptorHandleForHeapStart();
     D3D12_CPU_DESCRIPTOR_HANDLE shadowDsv = dsvBase, depthDsv = dsvBase;
@@ -708,6 +717,21 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture)
         list_->RSSetScissorRects(1, &sc);
     };
 
+    const bool recordGpu = measure && timingSum_.gpuAvailable;
+    const UINT q = slot * kTimestampsPerFrame;
+    UINT boundary = 0;
+    double cpuStart = 0;
+    // The same pass boundaries define CPU command recording and GPU elapsed time.
+    auto stamp = [&] {
+        if (!measure) return;
+        const double now = NowSeconds();
+        if (boundary) frameCpuMs_[slot][boundary - 1] = (now - cpuStart) * 1000.0;
+        if (recordGpu) list_->EndQuery(queryHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, q + boundary);
+        ++boundary;
+        cpuStart = now;
+    };
+
+    stamp();
     // Pass 0: sun shadow map.
     Transition(shadowMap_.Get(), kSrvState, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     FlushBarriers();
@@ -718,7 +742,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture)
     setPass(0);
     if (indexCount_) list_->DrawIndexedInstanced(indexCount_, 1, 0, 0, 0);
     Transition(shadowMap_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kSrvState);
-    list_->EndQuery(queryHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, q + 1);
+    stamp();
 
     // Pass 1: main scene into HDR.
     Transition(hdr_.Get(), kSrvState, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -732,13 +756,13 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture)
     list_->SetPipelineState(psoScene_.Get());
     setPass(1);
     if (indexCount_) list_->DrawIndexedInstanced(indexCount_, 1, 0, 0, 0);
-    list_->EndQuery(queryHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, q + 2);
+    stamp();
 
     // Pass 2: sky where depth is still 1.
     list_->SetPipelineState(psoSky_.Get());
     setPass(2);
     list_->DrawInstanced(3, 1, 0, 0);
-    list_->EndQuery(queryHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, q + 3);
+    stamp();
 
     // Passes 4-5: bloom downsample, HDR -> 1/4 -> 1/16.
     Transition(hdr_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kSrvState);
@@ -756,9 +780,10 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture)
         setPass(4 + l);
         list_->DrawInstanced(3, 1, 0, 0);
         Transition(bloom_[l].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kSrvState);
+        stamp();
     }
 
-    // Pass 3: post to the backbuffer (timed together with the bloom passes).
+    // Pass 3: post to the backbuffer.
     ID3D12Resource* bb = backbuffers_[slot].Get();
     setViewport(width_, height_);
     Transition(bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -767,7 +792,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture)
     list_->SetPipelineState(psoPost_.Get());
     setPass(3);
     list_->DrawInstanced(3, 1, 0, 0);
-    list_->EndQuery(queryHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, q + 4);
+    stamp();
 
     if (capture)
     {
@@ -800,16 +825,17 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture)
         Transition(bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
     }
     FlushBarriers();
-    list_->ResolveQueryData(queryHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, q, kTimestampsPerFrame,
-                            queryReadback_.Get(), static_cast<uint64_t>(q) * sizeof(uint64_t));
+    if (recordGpu)
+        list_->ResolveQueryData(queryHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, q, kTimestampsPerFrame,
+                                queryReadback_.Get(), static_cast<uint64_t>(q) * sizeof(uint64_t));
     SW_CHECK(list_->Close());
 
     ID3D12CommandList* lists[] = {list_.Get()};
     queue_->ExecuteCommandLists(1, lists);
     HRESULT hr = swapchain_->Present(desc_.vsync ? 1 : 0, 0);
     if (hr != DXGI_STATUS_OCCLUDED) CheckDeviceRemoved(hr, "Present");
-    queryValid_[slot] = true;
     Signal(slot);
+    timingPending_[slot] = measure;
 }
 
 void Renderer::ReadCapture(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height, size_t& rowPitch)
@@ -851,6 +877,8 @@ void Renderer::WaitIdle()
     ++fenceCounter_;
     CheckDeviceRemoved(queue_->Signal(fence_.Get(), fenceCounter_), "Signal");
     WaitForFence(fenceCounter_);
+    for (uint32_t slot = 0; slot < kFrames; ++slot)
+        CollectTimings(slot);
 }
 
 // --------------------------------------------------------------------------- sun fit

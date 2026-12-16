@@ -1,10 +1,10 @@
-// renderer.h - D3D12 device, swapchain, fixed-slot descriptor heap and the four passes
-// (sun shadow, main scene, sky, post).
+// renderer.h - D3D12 device, swapchain, fixed-slot descriptor heap and render passes.
 #pragma once
 #include "common.h"
 #include "image_io.h"
 #include "interfaces.h"
 #include <algorithm>
+#include <array>
 #include <vector>
 
 namespace sw {
@@ -20,9 +20,19 @@ struct RendererDesc
     bool  vsync = true;
 };
 
-struct GpuTimings
+inline constexpr std::array kTimedRenderPasses = {"shadow", "scene", "sky", "bloom 1/4", "bloom 1/16", "post"};
+
+struct PassTimings
 {
-    double shadowMs = 0, sceneMs = 0, skyMs = 0, postMs = 0, totalMs = 0;
+    double cpuMs = 0;
+    double gpuMs = 0;
+};
+
+struct RenderTimings
+{
+    std::array<PassTimings, kTimedRenderPasses.size()> passes{};
+    uint64_t frames = 0;
+    bool gpuAvailable = false;
 };
 
 class Renderer
@@ -43,7 +53,7 @@ public:
 
     // Records, submits and presents one frame. With capture = true the backbuffer is also
     // copied to a readback buffer; fetch it with ReadCapture() (which waits for the GPU).
-    void RenderFrame(const FrameConstants& frame, bool capture);
+    void RenderFrame(const FrameConstants& frame, bool capture, bool measure = true);
     void ReadCapture(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height, size_t& rowPitch);
 
     void WaitIdle();
@@ -52,14 +62,13 @@ public:
     uint32_t Height() const { return height_; }
     const std::string& AdapterName() const { return adapterName_; }
 
-    // GPU pass timings of the most recently completed frame, and a running average.
-    GpuTimings LastTimings() const { return lastTimings_; }
-    GpuTimings AverageTimings() const;
-    void ResetTimingAverage() { timingSum_ = {}; timingCount_ = 0; }
+    // The latest measured GPU total and matched CPU/GPU averages for completed frames.
+    double LastGpuMilliseconds() const { return lastGpuMs_; }
+    RenderTimings AverageTimings() const;
 
 private:
     static constexpr uint32_t kFrames = 3;
-    static constexpr uint32_t kTimestampsPerFrame = 5;
+    static constexpr uint32_t kTimestampsPerFrame = static_cast<uint32_t>(kTimedRenderPasses.size()) + 1;
 
     void CreateDevice();
     void CreateRootSignature();
@@ -70,7 +79,7 @@ private:
     void FlushBarriers();
     void Signal(uint32_t slot);
     void WaitForFence(uint64_t value);
-    void ReadTimestamps(uint32_t slot);
+    void CollectTimings(uint32_t slot);
     std::vector<uint8_t> LoadShader(const std::wstring& name) const;
     D3D12_CPU_DESCRIPTOR_HANDLE SrvCpu(uint32_t slot) const;
     void CheckDeviceRemoved(HRESULT hr, const char* what);
@@ -119,10 +128,12 @@ private:
 
     ComPtr<ID3D12QueryHeap> queryHeap_;
     ComPtr<ID3D12Resource> queryReadback_;
-    bool queryValid_[kFrames] = {};
+    bool timingPending_[kFrames] = {};
+    std::array<double, kTimedRenderPasses.size()> frameCpuMs_[kFrames]{};
     double timestampPeriodMs_ = 0;
-    GpuTimings lastTimings_, timingSum_;
-    uint32_t timingCount_ = 0;
+    double lastGpuMs_ = 0;
+    uint64_t lastTimingFence_ = 0;
+    RenderTimings timingSum_;
 
     std::vector<D3D12_RESOURCE_BARRIER> barriers_;
 };

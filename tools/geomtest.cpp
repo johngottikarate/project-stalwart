@@ -86,7 +86,7 @@ bool Finite(const float3& v) { return Finite(v.x) && Finite(v.y) && Finite(v.z);
 bool Finite(const float4& v) { return Finite(v.x) && Finite(v.y) && Finite(v.z) && Finite(v.w); }
 
 const char* kMatNames[MAT_COUNT] = {"panel", "concrete", "sealant", "glass", "frame", "rust_metal",
-                                    "roof", "asphalt", "bark", "lamp", "dirt"};
+                                    "roof", "asphalt", "bark", "lamp", "dirt", "statue", "paving", "cloth"};
 const char* MatName(uint32_t m) { return m < MAT_COUNT ? kMatNames[m] : "INVALID"; }
 
 struct FlagName
@@ -96,7 +96,7 @@ struct FlagName
 };
 const FlagName kFlags[] = {{VF_FACADE, "VF_FACADE"},   {VF_GLASS_LIT, "VF_GLASS_LIT"}, {VF_CURTAIN, "VF_CURTAIN"},
                            {VF_STAIRWELL, "VF_STAIRWELL"}, {VF_LOGGIA, "VF_LOGGIA"}, {VF_HERO, "VF_HERO"},
-                           {VF_NO_SNOW, "VF_NO_SNOW"}};
+                           {VF_NO_SNOW, "VF_NO_SNOW"}, {VF_GLASS_ENCLOSURE, "VF_GLASS_ENCLOSURE"}};
 
 std::string Fmt(const char* fmt, ...)
 {
@@ -476,14 +476,14 @@ void Validate(const SceneGeometry& g, const Expect& e, Report& r)
         }
     }
 
-    // ---- lit-window fraction per block (warning only). Panes of the hero flat and the stairwell are excluded.
+    // ---- lit-window fraction per block (warning only). Count apartment glass in the regular lighting pool.
     for (const BlockFoot& f : e.blocks)
     {
         if (f.litChance < 0) continue;
         size_t total = 0, lit = 0;
         for (const Pane& p : panes)
         {
-            if (p.flags & (VF_HERO | VF_STAIRWELL)) continue;
+            if (p.flags & (VF_HERO | VF_STAIRWELL | VF_GLASS_ENCLOSURE)) continue;
             P3 c = p.Centre();
             if (c.x < f.minX - 2 || c.x > f.maxX + 2 || c.z < f.minZ - 2 || c.z > f.maxZ + 2) continue;
             ++total;

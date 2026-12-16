@@ -187,6 +187,29 @@ private:
     double t0_ = 0;
 };
 
+void LogRenderTimings(const RenderTimings& timings)
+{
+    Log("Render pass averages in ms (%llu sampled frames, CPU command recording)",
+        static_cast<unsigned long long>(timings.frames));
+    if (!timings.frames) return;
+
+    PassTimings total;
+    for (size_t i = 0; i < kTimedRenderPasses.size(); ++i)
+    {
+        const PassTimings& pass = timings.passes[i];
+        if (timings.gpuAvailable)
+            Log("  %-12s CPU %.3f  GPU %.3f", kTimedRenderPasses[i], pass.cpuMs, pass.gpuMs);
+        else
+            Log("  %-12s CPU %.3f  GPU unavailable", kTimedRenderPasses[i], pass.cpuMs);
+        total.cpuMs += pass.cpuMs;
+        total.gpuMs += pass.gpuMs;
+    }
+    if (timings.gpuAvailable)
+        Log("  %-12s CPU %.3f  GPU %.3f", "passes total", total.cpuMs, total.gpuMs);
+    else
+        Log("  %-12s CPU %.3f  GPU unavailable", "passes total", total.cpuMs);
+}
+
 int Run(const fs::path& exeDir)
 {
     const Args args = ParseArgs();
@@ -251,25 +274,26 @@ int Run(const fs::path& exeDir)
         if (args.shot < 0 || args.shot >= director.ShotCount())
             Fail("--shot " + std::to_string(args.shot) + " is out of range (0.." + std::to_string(director.ShotCount() - 1) + ")");
         director.Seek(args.shot, args.time);
+        const int warmupFrames = args.warmup > 1 ? 1 : 0;
         double cpuSum = 0;
         for (int i = 0; i < args.warmup; ++i)
         {
-            const double f0 = NowSeconds();
+            const bool measure = i >= warmupFrames;
+            const double f0 = measure ? NowSeconds() : 0;
             director.Update(0.0, InputState{});
             FrameConstants fc = BuildFrameConstants(settings, director, sunViewProj, lightCount, renderer.Width(), renderer.Height(), frameIndex++);
-            renderer.RenderFrame(fc, i == args.warmup - 1);
-            if (i == 0) renderer.ResetTimingAverage();  // first frame pays for pipeline warm-up
-            else cpuSum += NowSeconds() - f0;
+            renderer.RenderFrame(fc, i == args.warmup - 1, measure);
+            if (measure) cpuSum += NowSeconds() - f0;
         }
         std::vector<uint8_t> pixels;
         uint32_t w = 0, h = 0;
         size_t pitch = 0;
         renderer.ReadCapture(pixels, w, h, pitch);
         SavePngRgb(args.out, w, h, pixels.data(), pitch);
-        const GpuTimings g = renderer.AverageTimings();
         Log("shot %d t=%.2f %ux%u -> %s (%s)", args.shot, args.time, w, h, Narrow(args.out).c_str(), director.Status().c_str());
-        Log("GPU ms (avg of %d frames): shadow %.3f, scene %.3f, sky %.3f, post %.3f, total %.3f; CPU submit %.3f ms/frame",
-            args.warmup, g.shadowMs, g.sceneMs, g.skyMs, g.postMs, g.totalMs, args.warmup > 1 ? cpuSum * 1000.0 / (args.warmup - 1) : 0.0);
+        LogRenderTimings(renderer.AverageTimings());
+        Log("CPU frame submission %.3f ms/frame (includes Director update, slot waits and Present)",
+            cpuSum * 1000.0 / (args.warmup - warmupFrames));
         return 0;
     }
 
@@ -295,18 +319,17 @@ int Run(const fs::path& exeDir)
         ++titleFrames;
         if (titleTimer >= 0.5)
         {
-            const GpuTimings g = renderer.LastTimings();
             wchar_t extra[112];
-            swprintf_s(extra, L"  |  %.1f fps  |  GPU %.2f ms%s", titleFrames / titleTimer, g.totalMs, pad.Connected() ? L"  |  pad" : L"");
+            swprintf_s(extra, L"  |  %.1f fps  |  GPU %.2f ms%s", titleFrames / titleTimer,
+                       renderer.LastGpuMilliseconds(), pad.Connected() ? L"  |  pad" : L"");
             window.SetTitle(Widen(director.Status()) + extra);
             titleTimer = 0;
             titleFrames = 0;
         }
     }
-    const GpuTimings g = renderer.AverageTimings();
-    Log("exit after %llu frames; GPU ms avg: shadow %.3f, scene %.3f, sky %.3f, post %.3f, total %.3f",
-        static_cast<unsigned long long>(frameIndex), g.shadowMs, g.sceneMs, g.skyMs, g.postMs, g.totalMs);
     renderer.WaitIdle();
+    Log("exit after %llu frames", static_cast<unsigned long long>(frameIndex));
+    LogRenderTimings(renderer.AverageTimings());
     return 0;
 }
 

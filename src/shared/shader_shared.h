@@ -75,6 +75,7 @@ using uint = uint32_t;
 #define VF_LOGGIA       16u  // surface sits inside a recessed loggia
 #define VF_HERO         32u  // the Director's "one lit window" (lit when FrameConstants.heroWindowOn > 0)
 #define VF_NO_SNOW      64u  // never receives snow (undersides, glass, interiors)
+#define VF_GLASS_ENCLOSURE 128u // outer balcony pane; apartment lamp state belongs to the inner window
 
 // ---------------------------------------------------------------------------
 // Vertex (112 bytes). Pulled in the vertex shader from SLOT_VERTICES via SV_VertexID.

@@ -1,18 +1,30 @@
 # Stalwart: handoff
 
 The project is shared across three AI accounts. Read this first, then `docs/ARCHITECTURE.md`.
-Repo: https://github.com/johngottikarate/xbox-cli-demo (private, branch `main`). Clone it, then run `python -I tools/fetch_assets.py`.
+The default branch is `main`. [Project repository](https://github.com/johngottikarate/xbox-cli-demo)
+Reuse the local asset cache. If it is missing, ask the owner before running `python -I tools/fetch_assets.py`.
 Update it at the end of every session (what changed, what's verified, the restart point) and commit it.
 
-## Latest status (2026-12-16): base scene complete
+## Recovery checkpoint (2026-12-16)
 
-- **Integrated and verified:** a clean `build` (RelWithDebInfo, stubs OFF, no extra sources) compiles /W4-clean. `geomtest`, `directortest`, `aotest`, `scenerytest`, `treetest` and `propstest` all pass.
-- **Scene:** 822k vertices, 525k triangles, 25 lights, 8 markers. BuildScene plus the AO bake take 1.8 s; startup is 2.1 s. GPU is 1.54 ms a frame on an RTX 5070.
-- **Scenery** is split across `scenery.cpp` (site, ground, verges, curbs, paths, drains; it calls the other two), `scenery_trees.cpp` (14 bare trees, 2 pollarded) and `scenery_props.cpp` (lamps, playground, benches, garages, fence, mounds). The shared interface is `scenery_parts.h`. Reports are in `docs/agent-reports/`.
-- **Look tuning:** exposure 1.15, sky 0.16, colder fog. Panels use the cast-concrete scan at 2.71 m (the precast scan read as stone cladding). Rust metal is darkened. `garage_line_z = -40` puts the garages in the establishing shot.
-- **Known gaps:** birch bark can't be white (bark is one material); twigs look coarse up close; footprints are axis-aligned only; the grime band hard-codes roof heights; `geomtest.md` was never written (the tool works). The controller is still untested in windowed mode.
-- **Owner's direction:** add nothing until the base scene is confirmed. Then expand the **shaders** and grow this into a **physics sandbox**: a new `src/physics/` module driven by the Director's scene clock, with collision queries reusing the AO-bake BVH. Candidates are wind, tree sway, snow particles, swing chain, cloth, first-person walking, steam and loose objects. Write them from scratch, and ask the owner before downloading any library.
-- **Build type:** pass `-DCMAKE_BUILD_TYPE=RelWithDebInfo` explicitly; a fresh configure came out as Debug once.
+The GitHub baseline at `9984dd9` built and passed its six checked-in test tools. The interrupted session had already implemented the square, statue, facade life, courtyard life and detailed interiors in the local checkout. Those tracks are now integrated with the Windows scene. Find the recovery commit in `git log` by its subject, `Recover and verify the Stalwart scene tracks`. Fetch and compare branch tips when resuming from a second checkout.
+
+- **Scene state.** The Director's five-shot route includes the square and statue, glazed loggias, laundry, courtyard vehicles and props, and interior-mapped windows. The facade provides typed laundry attachments and the courtyard provides typed object placements and mesh spans. Refer to the [recovered scenery report](docs/agent-reports/resumed-scenery.md) for the visual references and implementation details.
+- **Windows validation.** The full scene builds in `build-resume` with MSVC `/W4`, DXC, `RelWithDebInfo`, `SW_DEV_STUBS=OFF` and an empty `SW_EXTRA_SOURCES`. `geomtest --no-preview` reports zero hard failures or warnings, and its self-test passes. `directortest` (92 checks), `aotest` (25), `scenerytest`, `treetest`, `propstest`, `squaretest` and `scenetracktest` (10) all pass.
+- **Captures.** Reviewed all five shots at 1280×720 at shot-local times 7, 5.5, 10.5, 5.5 and 8 seconds respectively. `rendertest.py` verified byte-identical PNGs at shot 2, 10.5 s, with two and five warm-up frames. This run's SHA-256 was `960c5c734f7ba4554e74a9ef47a1405f3c3d56a0fead006c338581e003b7523a`.
+- **Known gaps.** The physical controller still needs a windowed check. Xbox packaging and hardware are unverified. Existing visual limits include one bark material, coarse twigs at close range, axis-aligned footprints and fixed roof heights in the parapet grime shader.
+
+The establishing shot at 7.0 s used an RTX 5070 at 1280×720. The table averages four frames after dropping the first warm-up frame. CPU pass timings measure command recording. Total CPU frame submission was 0.821 ms per frame and includes Director work, waits and Present. The scene had 1,039,690 vertices, 725,243 triangles, 26 lights and 10 markers. BuildScene took 2.80 s including the AO bake.
+
+| Pass | CPU (ms) | GPU (ms) |
+|---|---:|---:|
+| Shadow | 0.011 | 0.180 |
+| Scene | 0.007 | 0.839 |
+| Sky | 0.001 | 0.022 |
+| Bloom at quarter resolution | 0.002 | 0.009 |
+| Bloom at 1/16 resolution | 0.001 | 0.002 |
+| Post | 0.002 | 0.072 |
+| Total | 0.024 | 1.125 |
 
 ## What this is
 
@@ -37,10 +49,14 @@ GPU RTX 5070 (FL 12_2, SM 6.6). The D3D12 debug layer is not installed (optional
 The Xbox CLI 0.8.1 is installed. It manages Partner Center, playtests and PlayFab, and does not build or render.
 Before using `xbox`, run `xbox --skill`. Ask the owner before any `xbox` command that changes something.
 
-```
-cmd /c ""C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat" && cmake -S . -B build -G Ninja && cmake --build build"
-build\stalwart.exe                                   # windowed; Director loop; controller or keyboard
-build\stalwart.exe --shot 2 --time 9 --out shot2.png # one frame to PNG, then exit
+Run these commands from an x64 Visual Studio Developer Command Prompt with CMake and Ninja on `PATH`.
+
+```text
+cmake -S . -B build-resume -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSW_DEV_STUBS=OFF -DSW_EXTRA_SOURCES=
+cmake --build build-resume
+build-resume\stalwart.exe
+build-resume\stalwart.exe --shot 2 --time 10.5 --out shot2.png --width 1280 --height 720 --warmup 5
+python -I tools/rendertest.py build-resume/stalwart.exe
 ```
 
 The exe is a GUI app, so cmd and PowerShell don't wait for it. Use `Start-Process -Wait -PassThru` or Git Bash to get its exit code.
@@ -53,24 +69,21 @@ and tell every track. Reports are in `docs/agent-reports/<track>.md`.
 
 | Track | Files | Status (2026-12-16) |
 |---|---|---|
-| engine | `src/engine/**` | **Done.** Window, D3D12, WIC/HDR loading, shadow, scene, sky and post passes, `--shot`, XInput pad (`input_pad.*`). Builds /W4-clean. About 1 ms GPU per frame on a stub scene. |
-| director | `src/director/**`, `tools/directortest.cpp` | **Done.** 70 s, 5-shot loop with its own scene clock, hero-window bulb, flicker channels, free-roam with mouse and controller. `directortest` passes 92/92. |
-| shading | `shaders/**` | **Done.** PBR, soft PCF sun, sky ambient × baked AO, age-driven weathering, snow and wet puddles, interior-mapped windows, height fog with point-light halos, bloom, filmic grade. All stages compile cleanly. Not yet tuned on real geometry. |
-| geometry (block) | `src/geometry/block_gen.*`, `mesh_builder.*`, `geo_util.h`, `scene_build.cpp` (BuildScene assembly) | **In progress** at this commit. |
-| scenery | `src/geometry/scenery.cpp`, `tools/scenerytest.cpp` (interface `scenery.h`) | **In progress / not started** at this commit. |
-| AO bake | `src/geometry/ao_bake.cpp`, `tools/aotest.cpp` (interface `ao_bake.h`) | **In progress / not started** at this commit. |
-| geometry test | `tools/geomtest.cpp` | **In progress / not started** at this commit. |
+| engine | `src/engine/**`, `tools/rendertest.py` | D3D12, WIC/HDR, PNG captures, XInput, CPU recording and GPU execution time for six render passes. |
+| director | `src/director/**`, `tools/directortest.cpp` | 70 s, five-shot loop with scene time, hero-window bulb, flicker channels and free roam. |
+| shading | `shaders/**` | PBR, PCF sun, baked ambient visibility, weathering, snow and wet surfaces, detailed interiors, fog, bloom and fixed-time grain. |
+| geometry | `src/geometry/block_gen.*`, `facade_life.*`, `scenery*.cpp`, `scene_build.cpp` | Block, facade, site, trees, props, square, statue and courtyard life. `scene_build.cpp` assembles the configured scene. |
+| AO bake | `src/geometry/ao_bake.*`, `tools/aotest.cpp` | BVH construction and static ambient visibility bake. |
+| scene tools | `tools/{geomtest,scenerytest,treetest,propstest,squaretest,scenetracktest}.cpp` | Geometry validation, BMP previews, and checks for the statue, facade laundry and courtyard metadata and determinism. |
 
 `-DSW_DEV_STUBS=ON` builds the engine with a stand-in scene and Director (`src/engine/dev_stubs.cpp`). Integration uses OFF.
 
 ## Restart point
 
-1. `git status` and `git log`: check which geometry files exist and whether `docs/agent-reports/{geometry,scenery,ao-bake,geomtest}.md` exist. A missing report means that track never finished.
-2. Finish the missing tracks against the fixed interfaces (`scenery.h`, `ao_bake.h`, `block_gen.h`, `mesh_builder.h`). `BuildScene` in `scene_build.cpp`: BuildBlock for each `[block.*]` (main first), then BuildScenery, then BakeAmbientVisibility (`rays = [weather] ao_rays`), then bounds.
-3. Integrate: configure `build` with stubs OFF and build all targets. Run `geomtest` (validation plus BMP previews), `directortest`, and `scenerytest`/`aotest` if present.
-4. Render all 5 shots (`--shot 0..4` at mid-shot times) and look at them. Tune exposure, sky, fog and material values in `data/scene.cfg` and the shader constants. Known shading assumption: the parapet grime band hard-codes roof heights of 26.4 m (main) and 34.8 m (far, split at z = 47.5).
-5. Test the controller in windowed mode. The owner's wired pad is detected on XInput slot 0. The right stick drifts about 1000 at rest, inside the dead zone.
-6. Commit and update this file.
+1. Locate the recovery commit and apply the recovery rules below if any work is still uncommitted. Use its verified scene and the completed NVIDIA study as the starting point.
+2. The remaining Windows baseline check is the physical controller in windowed mode. The owner's wired pad previously appeared on XInput slot 0, with right-stick drift inside the dead zone.
+3. Once the owner confirms the base scene, scope the first sandbox feature from the Ingenuity section. Start with an explicit `src/physics/` boundary driven by Director time. The existing AO BVH is a candidate for shared collision queries. The facade attachments and courtyard object placements are available for integration. Keep scene tuning in `data/scene.cfg` and give the new track a focused test, a deterministic replay check and a timing sample.
+4. Keep the Xbox CLI and GDK work on the console path below and record which console steps have actually been verified.
 
 ## Console path (from docs.xbox.com)
 
@@ -78,7 +91,34 @@ The console build needs ID@Xbox enrolment, the GDK with Xbox Extensions (GDKX; t
 the owner's retail Xbox activated as a dev kit (XRAD). Then swap XInput for GameInput inside `src/engine/` and keep the frame
 budget fit for Series S. Testers can be invited with `xbox playtest` once a package is uploaded with `makepkg`.
 
+## Craft standard
+
+- Give each system a focused test tool, like the existing block, tree, prop and Director tests.
+- Measure CPU and GPU milliseconds for each render pass and report timing changes with the scene, hardware and build configuration used.
+- Make fixed-time runs deterministic. The same scene time, configuration and build should reproduce the same frame on the same runtime setup. Record seeds and replay any inputs that affect the result.
+- Drive scene behavior and tuning from `data/scene.cfg`. Keep the engine, Director, geometry, shader and physics interfaces explicit so tracks can work independently.
+
+## Ingenuity — where the sandbox is headed
+
+Build effects that share scene data and produce visible consequences for one another. These are design directions for the sandbox.
+
+| Idea | How it grows out of Stalwart |
+|---|---|
+| The building comes apart the way it was built | The generator knows its prefab panels. Store panel joints and supports so cracks follow seams, panels can hang from surviving connections, and detached slabs remain recognizable. |
+| Snow that actually builds up | Let GPU flakes collide against a spatial representation of the scene. Record deposits and tracks in snow-depth data the shaders read, so ledges and the statue collect snow and cars displace it. Assess how to reuse the existing AO acceleration data before choosing the GPU collision path. |
+| One shared weather clock you can rewind | Drive wind, snow, wetness and building age from the Director's scene time. Record or checkpoint simulation state so a storm can be scrubbed and replayed reproducibly. |
+| Laundry that tears in the wind | The facade produces laundry geometry and attachment data. Use the same wind as the rest of the scene and let cloth constraints or attachments fail in strong gusts. |
+| Light that remembers | When a slab, car or other object moves, update the affected ambient visibility locally so contact shading follows the changed geometry. |
+
 ## Rules for every account
+
+### Recovering an interrupted session
+
+- Start with `git status --short --branch`, recent commits and the remote branch tip. Inspect staged changes, unstaged changes and untracked source files before changing branches or restarting a track. Compare the handoff with the files, build and test results.
+- Save a recoverable checkpoint of unfinished edits before a Git operation that could affect them. Include untracked source files. Ask the owner before discarding work, rewriting shared history or pushing changes.
+- Give each subagent a base commit, its own files and a concrete completion check. Keep shared interfaces under the coordinator. At a pause, each track records its changed files, verification results, known gaps and next command or exact restart point.
+- For independent work, keep the split used during recovery. Assign render and performance work, focused tests, and source or geometry review to separate subagents. The coordinator integrates and verifies the full scene, then updates this handoff.
+- Verify the integrated build with `SW_DEV_STUBS=OFF` and an empty `SW_EXTRA_SOURCES` before marking a track complete. Record the commit, build configuration, tests and renders actually checked. Keep preview output, credentials and NVIDIA research materials out of commits.
 
 - **References first, every time.** Before building anything visual (geometry, shaders, props, interiors, layout, lighting), look up real-world references online, such as photos and descriptions of Soviet microdistricts, panel blocks, courtyards and monuments. Base the work on them and paraphrase. Cite the sources (URL plus what each told you) in that track's `docs/agent-reports/*.md`. Put this as step 1 in every subagent brief too. The owner isn't an artist and wants a natural, real-world look, not something invented from scratch.
 - Original code, names, text and assets only. Never add NVIDIA study material, decompiled code or demo files.

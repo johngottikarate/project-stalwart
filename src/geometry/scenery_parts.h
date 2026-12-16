@@ -12,6 +12,8 @@
 #include "geometry/block_gen.h"
 #include "geometry/mesh_builder.h"
 #include "interfaces.h"
+#include <cstdint>
+#include <string>
 #include <vector>
 
 namespace sw::geo {
@@ -58,7 +60,17 @@ void PlanSquare(const Config& cfg, const std::vector<BlockInfo>& blocks, Scenery
 void BuildSquare(const Config& cfg, const ScenerySite& site, MeshBuilder& b, SceneGeometry& scene);
 // scenery_statue.cpp (statue agent): the monument and its plinth at site.squareCentre, marker "statue".
 void BuildStatue(const Config& cfg, const ScenerySite& site, MeshBuilder& b, SceneGeometry& scene);
-// scenery_life.cpp (courtyard-life agent): the lived-in clutter of the courtyard.
-void BuildCourtyardLife(const Config& cfg, const ScenerySite& site, MeshBuilder& b, SceneGeometry& scene);
+// scenery_life.cpp: geometry ranges and placement data for courtyard objects.
+struct CourtyardObject
+{
+    std::string name;
+    V3 position, halfExtent;
+    float yaw = 0; // degrees
+    uint32_t firstVertex = 0, vertexCount = 0;
+    uint32_t firstIndex = 0, indexCount = 0;
+    uint32_t flags = 0; // 1 = drive lane, 2 = movable, 4 = wall-mounted
+};
+void BuildCourtyardLife(const Config& cfg, const ScenerySite& site, MeshBuilder& b, SceneGeometry& scene,
+                        std::vector<CourtyardObject>* objects = nullptr);
 
 } // namespace sw::geo

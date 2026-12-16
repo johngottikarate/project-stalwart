@@ -95,7 +95,8 @@ float4 PSMain(PostVSOut i) : SV_Target
 
     // ---- encode + grain (in display space, triangular distribution, strongest in mids) ----
     float3 s = LinearToSRGB(c);
-    uint fi = uint(g.frameIndex);
+    // Advance grain on the same clock as the scene so pausing or seeking is reproducible.
+    uint fi = uint(floor(max(g.time, 0.0) * 60.0));
     int2 ip = int2(px);
     float n = Hash3i(int3(ip, int(fi))) + Hash3i(int3(ip + 7919, int(fi * 3u + 1u))) - 1.0;
     float ls = Luma(s);

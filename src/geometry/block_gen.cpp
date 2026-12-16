@@ -85,12 +85,19 @@ public:
         info.depth = D_;
         info.roofY = origin_.y + Htop_;
         info.parapetTopY = origin_.y + Htop_ + ph_;
+        info.floors = floors_;
+        info.floorHeight = fh_;
+        info.plinth = plinth_;
+        info.panelWidth = W_;
+        info.loggiaDepth = Ld_;
+        rec_ = &info;
 
         LongWall(court, info);
         LongWall(back, info);
         EndWall(left);
         EndWall(right);
         Roof({court, back, left, right});
+        rec_ = nullptr;
 
         // "block_center" for the main block is added by the scenery generator (scenery.h contract).
         if (!isMain_)
@@ -117,6 +124,8 @@ private:
     int heroSec_ = -1, heroFloor_ = -1, heroBay_ = -1;
     int flickerSec_ = 0;
     float entranceI_, stairI_;
+    BlockInfo* rec_ = nullptr; // facade-life records (data only)
+    int recCol_ = 0, recFloor_ = 0;
 
     // ------------------------------------------------------------------ helpers
     float H(uint64_t key, uint64_t salt) const { return Hash01(seed_, key, salt); }
@@ -147,6 +156,32 @@ private:
         b_.uvOrigin = {};
         b_.uOff = b_.vOff = 0;
         b_.maxCell = 0.75f;
+    }
+
+    // ---- facade-life records: data only, no geometry and no random draws ----
+    FacadeSlot* NewSlot(int kind, const Wall& w, float u0, float v0, float pw, float phh, const UVRect& o, float dPlane)
+    {
+        if (!rec_) return nullptr;
+        FacadeSlot s;
+        s.kind = kind;
+        s.wall = w.id;
+        s.column = recCol_;
+        s.floor = recFloor_;
+        s.panelOrigin = b_.xf.Point(At(w, u0, v0, dPlane));
+        s.right = Normalize(b_.xf.Dir(w.R));
+        s.normal = Normalize(b_.xf.Dir(w.N));
+        s.panelW = pw;
+        s.panelH = phh;
+        s.x0 = o.u0 - u0;
+        s.y0 = o.v0 - v0;
+        s.x1 = o.u1 - u0;
+        s.y1 = o.v1 - v0;
+        rec_->slots.push_back(s);
+        return &rec_->slots.back();
+    }
+    void RecordSolid(V3 a, V3 b)
+    {
+        if (rec_) rec_->solids.push_back({Min(a, b), Max(a, b)});
     }
 
     void BeginPanel(PanelMap& pm, const Wall& w, float u0, float v0, float pw, float phh, const UVRect* win, uint64_t key,
@@ -312,6 +347,14 @@ private:
         Sill(w, o, 0.0f);
         WindowJoinery(w, o, 0.12f, fl, key, 0);
         if (fl.hero) AddMarker("hero_window", At(w, 0.5f * (o.u0 + o.u1), 0.5f * (o.v0 + o.v1), 0.155f), w.N);
+        if (FacadeSlot* s = NewSlot(FacadeSlot::kWindow, w, u0, v0, W_, fh_, o, 0.0f))
+        {
+            s->frameD = 0.12f;
+            s->flatSeed = fl.seed;
+            s->lit = (fl.glassFlags & VF_GLASS_LIT) != 0;
+            s->curtain = (fl.glassFlags & VF_CURTAIN) != 0;
+            s->hero = fl.hero;
+        }
         ResetState();
     }
 
@@ -362,6 +405,46 @@ private:
         if (fl.hero) AddMarker("hero_window", At(w, 0.5f * (win.u0 + win.u1), 0.5f * (win.v0 + win.v1), Ld_ + 0.075f), w.N);
         b_.panel = &pm;
 
+        if (FacadeSlot* s = NewSlot(FacadeSlot::kLoggia, w, u0, v0, W_, fh_, op, 0.0f))
+        {
+            s->frameD = Ld_;
+            s->bx0 = win.u0 - u0;
+            s->by0 = win.v0 - v0;
+            s->bx1 = win.u1 - u0;
+            s->by1 = win.v1 - v0;
+            s->flatSeed = fl.seed;
+            s->lit = (fl.glassFlags & VF_GLASS_LIT) != 0;
+            s->curtain = (fl.glassFlags & VF_CURTAIN) != 0;
+            s->hero = fl.hero;
+            s->parapetY = parH;
+            s->parapetT = parT;
+            s->glazed = H(key, 30) < glazedChance_;
+            if (s->glazed)
+            {
+                float gd = 0.02f + H(key, 34) * 0.06f;
+                s->glazeD0 = gd - 0.004f;
+                s->glazeD1 = gd + 0.06f;
+            }
+            else
+            {
+                if (H(key, 41) < 0.35f)
+                {
+                    int rods = 3 + static_cast<int>(H(key, 42) * 2.0f);
+                    for (int r = 0; r < rods; ++r)
+                        if (0.25f + 0.2f * static_cast<float>(r) <= Ld_ - 0.15f) ++s->rackRods;
+                    s->rackSag = 0.02f + H(key, 43) * 0.05f;
+                    s->rackY = op.v1 - 0.22f - v0;
+                }
+                s->downPipe = H(key, 44) < 0.2f;
+                s->crate = H(key, 45) < 0.3f;
+                if (s->crate)
+                {
+                    s->crateX0 = op.u0 + 0.05f + H(key, 46) * 1.4f - u0;
+                    s->crateTop = 0.35f + H(key, 47) * 0.3f;
+                }
+            }
+        }
+
         if (H(key, 30) < glazedChance_)
             GlazedLoggia(w, op, key, fl);
         else
@@ -390,7 +473,7 @@ private:
             float a = Clamp(uk - t * 0.5f, op.u0, op.u1 - t);
             Bar(w, a, op.v0 + t, a + t, op.v1 - t, gd - 0.004f, gd + fdp);
         }
-        uint32_t paneFlags = (fl.glassFlags & VF_CURTAIN) | VF_LOGGIA;
+        uint32_t paneFlags = (fl.glassFlags & VF_CURTAIN) | VF_LOGGIA | VF_GLASS_ENCLOSURE;
         for (int k = 0; k < nS; ++k)
         {
             float a = op.u0 + span * static_cast<float>(k) + t * 0.5f;
@@ -515,8 +598,14 @@ private:
             Pane(w, cu + 0.03f, win.v0 + ft, win.u1 - ft, tv, gd, VF_STAIRWELL, H(key, 61) < 0.12f);
             Pane(w, win.u0 + ft, tv + 0.05f, cu - 0.03f, win.v1 - ft, gd, VF_STAIRWELL, H(key, 62) < 0.08f);
             Pane(w, cu + 0.03f, tv + 0.05f, win.u1 - ft, win.v1 - ft, gd, VF_STAIRWELL, false);
+            recFloor_ = k;
+            if (FacadeSlot* slot = NewSlot(FacadeSlot::kStair, w, u0, sv0, W_, sv1 - sv0, win, -P))
+                slot->frameD = 0.1f;
             ResetState();
         }
+        RecordSolid(At(w, tu0, 0, -P), At(w, tu1, Ttop + 0.05f, 0));
+        RecordSolid(At(w, cu - 1.25f, 0, -P - 1.7f), At(w, cu + 1.25f, 0.45f, -P));
+        RecordSolid(At(w, cu - 1.4f, 2.5f, -P - 1.5f), At(w, cu + 1.4f, 2.78f, -P));
         // Tower sides and flashing cap.
         b_.material = MAT_CONCRETE;
         b_.seed = H(tkey, 8);
@@ -614,6 +703,7 @@ private:
             if (tower)
             {
                 skip[static_cast<size_t>(col)] = true;
+                recCol_ = col;
                 StairTower(w, sec, u0);
                 info.entranceX.push_back(-L_ * 0.5f + u0 + 0.5f * W_);
                 continue;
@@ -625,6 +715,8 @@ private:
                 float v0 = plinth_ + static_cast<float>(f) * fh_;
                 uint64_t key = HashU(static_cast<uint64_t>(w.id), static_cast<uint64_t>(c), static_cast<uint64_t>(f), 5);
                 Flat fl = FlatFor(w.id, sec, bay, f);
+                recCol_ = col;
+                recFloor_ = f;
                 if (loggia)
                     LoggiaCell(w, u0, v0, fl, key);
                 else
@@ -685,9 +777,11 @@ private:
             b_.material = MAT_RUST_METAL;
             b_.Box({sc - 1.68f, Htop_ + 2.4f, 0.82f}, {sc + 1.68f, Htop_ + 2.46f, 4.18f});
             b_.Box({sc - 0.45f, Htop_, 4.1f}, {sc + 0.45f, Htop_ + 1.9f, 4.14f}, F_NY | F_NZ);
+            RecordSolid({sc - 1.68f, Htop_, 0.82f}, {sc + 1.68f, Htop_ + 2.46f, 4.18f});
             // Roof drain.
             float xd = 0.5f * (sx0 + sx1) + rng.Range(-2.0f, 2.0f);
             b_.Box({xd - 0.18f, Htop_, D_ * 0.5f - 0.18f}, {xd + 0.18f, Htop_ + 0.04f, D_ * 0.5f + 0.18f}, F_NY);
+            RecordSolid({xd - 0.18f, Htop_, D_ * 0.5f - 0.18f}, {xd + 0.18f, Htop_ + 0.05f, D_ * 0.5f + 0.18f});
             b_.material = MAT_SEALANT;
             b_.Rect({xd - 0.09f, Htop_ + 0.041f, D_ * 0.5f - 0.09f}, {xd + 0.09f, Htop_ + 0.041f, D_ * 0.5f + 0.09f}, kUp);
             // Vent stacks.
@@ -704,6 +798,7 @@ private:
                 b_.material = MAT_RUST_METAL;
                 b_.Box({x - 0.32f, Htop_ + h + 0.1f, z - 0.32f}, {x + 0.32f, Htop_ + h + 0.14f, z + 0.32f});
                 b_.Pole({x, Htop_ + h, z}, {x, Htop_ + h + 0.1f, z}, 0.04f, 0.04f, 6, false, false);
+                RecordSolid({x - 0.32f, Htop_, z - 0.32f}, {x + 0.32f, Htop_ + h + 0.14f, z + 0.32f});
             }
             // Bent TV antennas.
             int na = rng.IRange(0, 2);
@@ -721,6 +816,7 @@ private:
                 b_.Pole(base + V3{0, 0.2f, 0}, top, 0.025f, 0.017f, 6, false, true);
                 int bars = rng.IRange(2, 4);
                 V3 mast = Normalize(top - base);
+                RecordSolid(Min(base, top) - V3{0.8f, 0, 0.8f}, Max(base, top) + V3{0.8f, 0.05f, 0.8f});
                 for (int k = 0; k < bars; ++k)
                 {
                     float t = 0.72f + 0.28f * static_cast<float>(k) / static_cast<float>(std::max(1, bars - 1));
