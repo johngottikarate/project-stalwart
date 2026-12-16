@@ -3,6 +3,8 @@
 // reveal-threshold weathering, snow, wetness, glass with interior mapping, emissive lamps,
 // and exponential height fog with point-light in-scattering.
 #include "interior.hlsli"
+#include "statue.hlsli"   // statue agent: ShadeStatue
+#include "life.hlsli"     // facade/courtyard-life agents: ShadeCloth
 
 struct VSOut
 {
@@ -120,6 +122,10 @@ float4 PSMain(VSOut i) : SV_Target
     {
         if (i.material == MAT_FRAME)
             ShadeFrame(pin, texAlb, albedo, rough, metal);
+        if (i.material == MAT_STATUE)
+            ShadeStatue(pin, texAlb, albedo, rough, metal, N);
+        if (i.material == MAT_CLOTH)
+            ShadeCloth(pin, albedo, rough);
 
         if (i.material == MAT_PANEL || i.material == MAT_CONCRETE)
         {

@@ -64,7 +64,8 @@ using uint = uint32_t;
 #define MAT_DIRT        10   // packed earth / dead grass verge
 #define MAT_STATUE      11   // weathered bronze monument (patina in shaders/statue.hlsli)
 #define MAT_PAVING      12   // square paving slabs and walkway slabs
-#define MAT_COUNT       13
+#define MAT_CLOTH       13   // laundry, rugs, tarps: colour picked per object from Vertex.seed (shaders/life.hlsli)
+#define MAT_COUNT       14
 
 // Vertex.flags bits
 #define VF_FACADE        1u  // panel-local weathering applies (panelPos/panelSize/windowRect valid)
