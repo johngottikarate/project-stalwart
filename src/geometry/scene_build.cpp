@@ -1,6 +1,7 @@
 // scene_build.cpp - sw::BuildScene: blocks, then courtyard scenery, then the baked ambient visibility.
 #include "geometry/ao_bake.h"
 #include "geometry/block_gen.h"
+#include "geometry/facade_life.h"
 #include "geometry/mesh_builder.h"
 #include "geometry/scenery.h"
 #include "interfaces.h"
@@ -29,6 +30,12 @@ SceneGeometry BuildScene(const Config& cfg)
         bool isMain = sections[i] == "block.main" || (i == 0 && !cfg.Has("block.main", "floors"));
         blocks.push_back(geo::BuildBlock(cfg, sections[i], isMain, b, scene));
     }
+    b.xf = geo::Xform{};
+    geo::BuildFacadeLife(cfg, blocks, b, scene);
+    b.xf = geo::Xform{};
+    b.panel = nullptr;
+    b.facade = false;
+    b.flags = 0;
     const size_t blockVerts = scene.mesh.vertices.size(), blockTris = scene.mesh.indices.size() / 3;
 
     geo::BuildScenery(cfg, blocks, b, scene);

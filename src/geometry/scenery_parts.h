@@ -6,6 +6,8 @@
 //   scenery_trees.cpp  (trees agent):  BuildTrees
 //   scenery_props.cpp  (props agent):  BuildProps - lamps + PointLights, playground + "playground" marker,
 //                                      benches, garage row / fence, mounds
+//   scenery_square.cpp, scenery_statue.cpp, scenery_life.cpp: see the declarations below.
+// BuildScenery order: ComputeSite (+PlanSquare) -> ground -> BuildSquare -> BuildStatue -> trees -> props -> life.
 #pragma once
 #include "geometry/block_gen.h"
 #include "geometry/mesh_builder.h"
@@ -32,9 +34,15 @@ struct ScenerySite
     std::vector<V3> entrances;        // world position of each entrance door (courtyard side, at ground)
     V3 playground;                    // [scenery] playground
     float groundY = 0;                // ground height (always 0 for now)
+
+    // Neighbourhood square and footpath network (filled by PlanSquare, at the end of ComputeSite).
+    Area square;                      // paved square; zero size if none
+    V3 squareCentre;                  // the statue stands here
+    struct Walkway { std::vector<V3> pts; float width = 1.6f; bool worn = false; };  // worn = trodden earth shortcut
+    std::vector<Walkway> walkways;    // centre polylines on the ground (y = 0)
 };
 
-// True if p (x, z) lies inside any footprint or path, grown by margin metres.
+// True if p (x, z) lies inside any footprint, path, the square or a walkway, grown by margin metres.
 bool SiteBlocked(const ScenerySite& site, float x, float z, float margin);
 
 // scenery.cpp
@@ -43,5 +51,14 @@ ScenerySite ComputeSite(const Config& cfg, const std::vector<BlockInfo>& blocks)
 void BuildTrees(const Config& cfg, const ScenerySite& site, MeshBuilder& b, SceneGeometry& scene);
 // scenery_props.cpp: lamps (+ lights, exactly one flickerChannel = 1), playground (+ marker), benches, edge row, mounds.
 void BuildProps(const Config& cfg, const ScenerySite& site, MeshBuilder& b, SceneGeometry& scene);
+
+// scenery_square.cpp (square agent): PlanSquare runs at the end of ComputeSite (layout only, no geometry);
+// BuildSquare builds the paving, walkways, flower beds, square benches and the "square" marker.
+void PlanSquare(const Config& cfg, const std::vector<BlockInfo>& blocks, ScenerySite& site);
+void BuildSquare(const Config& cfg, const ScenerySite& site, MeshBuilder& b, SceneGeometry& scene);
+// scenery_statue.cpp (statue agent): the monument and its plinth at site.squareCentre, marker "statue".
+void BuildStatue(const Config& cfg, const ScenerySite& site, MeshBuilder& b, SceneGeometry& scene);
+// scenery_life.cpp (courtyard-life agent): the lived-in clutter of the courtyard.
+void BuildCourtyardLife(const Config& cfg, const ScenerySite& site, MeshBuilder& b, SceneGeometry& scene);
 
 } // namespace sw::geo

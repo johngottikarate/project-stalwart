@@ -62,7 +62,9 @@ using uint = uint32_t;
 #define MAT_BARK         8   // bare trees
 #define MAT_LAMP         9   // emissive lamp head / bulb
 #define MAT_DIRT        10   // packed earth / dead grass verge
-#define MAT_COUNT       11
+#define MAT_STATUE      11   // weathered bronze monument (patina in shaders/statue.hlsli)
+#define MAT_PAVING      12   // square paving slabs and walkway slabs
+#define MAT_COUNT       13
 
 // Vertex.flags bits
 #define VF_FACADE        1u  // panel-local weathering applies (panelPos/panelSize/windowRect valid)

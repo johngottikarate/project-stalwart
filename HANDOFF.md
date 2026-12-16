@@ -74,6 +74,7 @@ budget fit for Series S. Testers can be invited with `xbox playtest` once a pack
 
 ## Rules for every account
 
+- **References first, every time.** Before building anything visual (geometry, shaders, props, interiors, layout, lighting), look up real-world references online, such as photos and descriptions of Soviet microdistricts, panel blocks, courtyards and monuments. Base the work on them and paraphrase. Cite the sources (URL plus what each told you) in that track's `docs/agent-reports/*.md`. Put this as step 1 in every subagent brief too. The owner isn't an artist and wants a natural, real-world look, not something invented from scratch.
 - Original code, names, text and assets only. Never add NVIDIA study material, decompiled code or demo files.
 - Ask the owner before downloads, installs, deletions, pushes, or `xbox` commands that change anything.
 - Python helpers: standard library only, run with `python -I`.

@@ -9,6 +9,7 @@
 // by curbs (or the wall) that hide their 7 cm step.
 // Height: +-2 cm value noise, sunken patches 2.5-4.5 cm deep, and a dip under each drain grate, all faded
 // to zero within 1.5 m of a facade.
+#include <algorithm>
 #include "geometry/scenery.h"
 #include "geometry/scenery_parts.h"
 #include <cstdio>
@@ -532,6 +533,17 @@ bool SiteBlocked(const ScenerySite& site, float x, float z, float margin)
         if (InArea(f.area, x, z, margin)) return true;
     for (const Area& p : site.paths)
         if (InArea(p, x, z, margin)) return true;
+    if (site.square.x1 > site.square.x0 && InArea(site.square, x, z, margin)) return true;
+    for (const ScenerySite::Walkway& w : site.walkways)
+        for (size_t i = 1; i < w.pts.size(); ++i)
+        {
+            const float ax = w.pts[i - 1].x, az = w.pts[i - 1].z, dx = w.pts[i].x - ax, dz = w.pts[i].z - az;
+            const float l2 = dx * dx + dz * dz;
+            const float t = l2 > 1e-6f ? std::clamp(((x - ax) * dx + (z - az) * dz) / l2, 0.0f, 1.0f) : 0.0f;
+            const float ex = x - (ax + t * dx), ez = z - (az + t * dz);
+            const float r = 0.5f * w.width + margin;
+            if (ex * ex + ez * ez < r * r) return true;
+        }
     return false;
 }
 
@@ -578,6 +590,7 @@ ScenerySite ComputeSite(const Config& cfg, const std::vector<BlockInfo>& blocks)
     for (size_t i = 0; i + 3 < kc.size(); i += 4)
         site.paths.push_back({std::min(kc[i], kc[i + 2]), std::min(kc[i + 1], kc[i + 3]), std::max(kc[i], kc[i + 2]),
                               std::max(kc[i + 1], kc[i + 3])});
+    PlanSquare(cfg, blocks, site);
     return site;
 }
 
@@ -610,9 +623,19 @@ void BuildScenery(const Config& cfg, const std::vector<BlockInfo>& blocks, MeshB
         scene.markers.push_back(mk);
     }
 
-    b.xf = Xform{};
-    b.flags = 0;
-    b.maxCell = 0.75f;
+    auto resetBuilder = [&b] {
+        b.xf = Xform{};
+        b.flags = 0;
+        b.panel = nullptr;
+        b.facade = false;
+        b.uOff = b.vOff = 0;
+        b.maxCell = 0.75f;
+    };
+    resetBuilder();
+    BuildSquare(cfg, site, b, scene);
+    resetBuilder();
+    BuildStatue(cfg, site, b, scene);
+    resetBuilder();
     BuildTrees(cfg, site, b, scene);
     b.xf = Xform{};
     b.flags = 0;
@@ -621,6 +644,8 @@ void BuildScenery(const Config& cfg, const std::vector<BlockInfo>& blocks, MeshB
     b.uOff = b.vOff = 0;
     b.maxCell = 0.75f;
     BuildProps(cfg, site, b, scene);
+    resetBuilder();
+    BuildCourtyardLife(cfg, site, b, scene);
 
     // extra.x = height above ground; the ground sits at y = 0.
     for (size_t i = v0; i < scene.mesh.vertices.size(); ++i)
