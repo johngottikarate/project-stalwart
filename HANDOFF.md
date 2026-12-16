@@ -5,6 +5,21 @@ The default branch is `main`. [Project repository](https://github.com/johngottik
 Reuse the local asset cache. If it is missing, ask the owner before running `python -I tools/fetch_assets.py`.
 Update it at the end of every session (what changed, what's verified, the restart point) and commit it.
 
+## Start here — owner review after playing 1a96707
+
+**Visual design is unapproved. Research and rebuild interiors and street layout first.** The owner found the scene impractical at player distance. In the kitchen close-up (Screenshot 2026-12-16 131740.png), jars and a plant read as cutouts, cabinet fronts look drawn on the wall and the ceiling glow hides the light source. The owner wants actual furnished 3D spaces behind the glass. Passing tests and distant cinematic shots establish a technical baseline only.
+
+Split the next session across three subagents. The coordinator owns shared interfaces, scene configuration, integration and handoff updates. Start each design track with real plans and photographs. Record location, era, source links, dimensions, uncertainties and the decisions each reference changes in the track report. Pick a consistent building series and occupation period. Distinguish original construction from later renovations.
+
+1. **Apartment research and geometry.** Find a matching nine-storey panel-block plan and occupied kitchen photographs. Draw a dimensioned flat keyed to existing window bays and stair cores. Start with one kitchen and adjacent room. Model wall thickness, reveals, sill, floor, ceiling, doorway, radiator, plumbing, stove, counters, cabinet depth and operable clearances. Leave room to open the refrigerator and pull out a chair. Give objects real support, thickness, materials, contact shadows and a visible light fixture. Keep household choices coherent across adjacent windows. The existing per-window room selection in `shaders/interior.hlsli` and planar `SillClutter` in `shaders/interior_detail.hlsli` explain the close-up problem. Reserve shader approximations for distant views and verify transitions.
+2. **Street and courtyard research.** Compare a district plan, aerial view and eye-level winter photos. Draw the street section and trace a resident from the public sidewalk to each entrance, plus a car and a refuse vehicle from the street through their turns and back out. Check widths, parking, crossings, curb transitions, grades, drains, bin access, play areas and lamp placement. Use foot traffic, runoff and snow clearing to place worn paths, puddles and snow banks. Build one complete street-to-door route first.
+3. **Independent validation.** Check plan dimensions, collisions, door swings, walking routes and vehicle clearances. Capture the same kitchen head-on, from both sides and during lateral movement. Objects must occlude each other correctly across panes. Inspect the street at walking height from curb to stairwell. Save matched before/after views and CPU/GPU costs. Review these examples with the owner before repeating them across the district.
+
+### Research already started
+
+- The [Zimmerli museum exhibition](https://zimmerli.rutgers.edu/node/331) groups a wood-framed upholstered chair, low table and television. Use the seating group to establish viewing distance and a clear route past the table. The [Mustamäe drawing](https://arhitektuurimuuseum.ee/eng/collection-diary/five-storey-apartment-building-in-mustamae-tallinn/) documents a five-storey precedent. The nine-storey kitchen plan still needs verification.
+- The [Soviet planning standard, §§9.54–9.56](https://e-ecolog.ru/docs/9W9v9L6XMGBuXe6EUHXiD) distinguishes through routes, loops and dead ends. For a historical dead-end option up to 150 m, sketch a shared drive at least 3.5 m wide ending in a 12 × 12 m turning area. Test the swept path with parked cars and winter snow piles. Confirm the route type before applying those dimensions.
+
 ## Recovery checkpoint (2026-12-16)
 
 The GitHub baseline at `9984dd9` built and passed its six checked-in test tools. The interrupted session had already implemented the square, statue, facade life, courtyard life and detailed interiors in the local checkout. Those tracks are now integrated with the Windows scene. Find the recovery commit in `git log` by its subject, `Recover and verify the Stalwart scene tracks`. Fetch and compare branch tips when resuming from a second checkout.
@@ -81,7 +96,7 @@ and tell every track. Reports are in `docs/agent-reports/<track>.md`.
 ## Restart point
 
 1. Locate the recovery commit and apply the recovery rules below if any work is still uncommitted. Use its verified scene and the completed NVIDIA study as the starting point.
-2. The remaining Windows baseline check is the physical controller in windowed mode. The owner's wired pad previously appeared on XInput slot 0, with right-stick drift inside the dead zone.
+2. Follow the owner review at the top first. Windows detected the pad on XInput slot 0. Full control testing remains open and can run alongside the design review.
 3. Once the owner confirms the base scene, scope the first sandbox feature from the Ingenuity section. Start with an explicit `src/physics/` boundary driven by Director time. The existing AO BVH is a candidate for shared collision queries. The facade attachments and courtyard object placements are available for integration. Keep scene tuning in `data/scene.cfg` and give the new track a focused test, a deterministic replay check and a timing sample.
 4. Keep the Xbox CLI and GDK work on the console path below and record which console steps have actually been verified.
 
