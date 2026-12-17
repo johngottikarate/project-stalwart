@@ -1,0 +1,146 @@
+# Street track report: one street-to-entrance route
+
+Status: **done** (street subagent, resumed 19:35 CST). The route builds, streettest passes 84/84, and layoutcheck has no street, porch or vehicle failure except three containment rows that the validator cannot express for outdoor objects (§7).
+
+## 1. Sources and how each changed the design
+
+| # | Source | What it told us | Uncertainty | Decision it changes |
+|---|---|---|---|---|
+| S1 | SNiP 2.07.01-89* "Urban planning. Planning and development of urban and rural settlements" (Gosstroy USSR 16 May 1989 No. 78, reprint 1994), full text at [meganorm.ru](https://meganorm.ru/Data2/1/4294854/4294854799.htm) | p. 2.9*: single-lane drives get passing places 6 m wide and 15 m long at least every 75 m; drives along facades with entrances are 5.5 m wide; two-lane drives serve buildings of 5+ storeys. Dead ends are at most 150 m and end in a turning area. Sidewalks are raised 15 cm above the drive; crossings are at one level with a ramp of 1.5 m (secondary drives) or 3 m. Table 8*: main drive 2 lanes of 2.75 m with a 1.0 m sidewalk, secondary drive 1 lane of 3.5 m. p. 6.22*: curb radii 5 m on local streets, 6–8 m in constrained conditions. Table 2: play areas 12 m from windows, rest areas 10 m, household areas 20 m; refuse container pads at least 20 m from play, rest and sports areas. Appendix 1 item 2*: the edge of a fire-access drive is 5–8 m from the wall for buildings up to 10 storeys, with no fences or tree rows in that strip. Table 10: open parking for up to 10 cars at least 10 m from dwellings. | The 1994 reprint carries 1990–93 amendments, so the 1970s–80s originals (SNiP II-60-75*) may differ slightly. The turning-area size is not printed in the excerpt that was read. | Drive 5.5 m wide (two lanes) at the facade with the entrances. Near curb 5.0 m from the facade (fire access). Sidewalks raised 0.15 m. The accessible crossing uses 6 m ramps with 0.6 m landings (see §3: 3.5 m ramps measured 5.9 % on the mesh). Curb fillets at the mouth have a 6 m radius. Dead end under 150 m (125 m). |
+| S2 | Secondary summaries of the same norm (search results quoting p. 3.29 of a regional code and a commentary) | Dead ends end in turning areas at least **12 × 12 m**; the same size applies at refuse pads where vehicles must turn. | Secondary sources only. The 15 × 15 m figure for refuse trucks in the HANDOFF was not confirmed. | The turning area is 18 × 16 m, which exceeds both figures. Its size was derived from the truck's swept three-point turn (see §3). |
+| S3 | SanPiN 42-128-4690-88 "Sanitary rules for the upkeep of populated areas" (Ministry of Health USSR, 5 Aug 1988), text at [dnaop.com](https://dnaop.com/html/57301/doc-%D0%A1%D0%9F_4690-88) | p. 2.2.3: container pads are **at least 20 m and at most 100 m** from dwellings, children's institutions, sports grounds and rest areas, and hold no more than 5 containers. p. 2.1.3: the pad needs an impervious surface and convenient vehicle access, ideally screened by greenery. | Only part 1 of 3 of the text was read. | The bin pad sits beside the turning area, 25+ m from the nearest window and 72 m from entrance_2, with 4 containers. It is a concrete pad flush with the asphalt (dropped curb), with the enclosure built by courtyard life. |
+| S4 | GOST 6665-91 "Concrete and reinforced concrete curbs", at [dnaop.com](https://dnaop.com/html/65991/doc-%D0%93%D0%9E%D0%A1%D0%A2_6665-91) and [meganorm.ru](https://meganorm.ru/mega_doc/norm/gost_gosudarstvennyj-standart/5/gost_6665-91_mezhgosudarstvennyy_standart_kamni_betonnye_i.html) | BR 100.30.15 (1.0 m long, 0.30 m high, 0.15 m thick) separates courtyard drives from sidewalks and lawns. BV 100.30.15 is used at driveway entries. A smaller garden curb (BR 100.20.8) edges lawns. | Exposure above the gutter is taken from S1 (15 cm), not from GOST. | Road curbs are 1.0 × 0.30 × 0.15 m stones, exposed 0.15 m. Garden curbs are 0.20 × 0.08 m, 2 cm above the sidewalk. |
+| S5 | Kolesa.ru, history of Soviet refuse trucks ([link](https://www.kolesa.ru/article/te-chto-grokhochut-po-utram-istoriya-sovetskikh-musorovozov)) | 1970s–80s courtyard trucks were GAZ-53A based: the M-30A container carrier (eight 750 l containers, crane reach 2.7 m) and the 53M rear-loading body truck, later the KO-413 (GAZ-53-14) with a side manipulator. | No turning radius given. | The design vehicle is a GAZ-53 based body truck. Containers are the 0.75 m³ steel type. |
+| S6 | GAZ-53 dimensions: [Wikipedia](https://en.wikipedia.org/wiki/GAZ-53) and [legion.wplus.net](https://legion.wplus.net/guide/army/tr/gaz53.shtml) | GAZ-53A is 6.395 m long and 2.38 m wide, with a 3.70 m wheelbase and a 2.22 m cab height. | The turning radius is **not found**. The commonly quoted figure of about 8 m (outer front wheel) is unverified. | The truck needs a centreline radius of at least 7.2 m (8 m outer wheel minus half the track). The swept band is 3.4 m (body 2.4 m plus about 0.9 m of off-tracking at R 8 with a 3.7 m wheelbase). The clear height is 3.5 m. |
+| S7 | VAZ-2101 dimensions: [ru.wikipedia](https://ru.wikipedia.org/wiki/ВАЗ-2101) | 4.073 × 1.611 × 1.382 m, 2.424 m wheelbase. | No turning circle found. The auto.ru specification page returned a CAPTCHA and was not used. | The car needs a centreline radius of at least 4.8 m (about 5.5 m outer). The swept band is 2.2 m. Bays are 2.5 × 5.0 m. |
+| S8 | Lighting catalogue texts found by search (RKU/ZhKU luminaires); [dnaop excerpt](https://dnaop.com/html/33038_2.html) | RKU luminaires take mercury DRL lamps (125–400 W) and ZhKU take sodium lamps (70–250 W). Both were used for streets with medium or low traffic and for courtyards. Microdistrict streets are lit from poles or cables. | No norm for pole spacing or height was found. The 35 m spacing and 9 m height are an assumption. | Street lamps are cobra heads on tapered concrete poles in the lawn strip, 35 m apart, with cold DRL light. The courtyard keeps its sodium lamps. |
+| S9 | Sewer and road norms found by search: [normacs discussion of SP 35.13330 p. 5.76](https://www.normacs.info/profiles/11864); DSTU-N B V.2.5-61 | Water-receiving surfaces have at least 20‰ cross-fall. The minimum gutter grade is 5‰ (4‰ under reconstruction). Inlets go at low points, every 50–80 (up to 100) m depending on grade. | These are modern successors to the Soviet texts, so the numbers are indicative only. | Street cross-fall is 2% to both gutters. The drive has 1.5% one-way cross-fall, which is below the norm, as is common on old courtyard drives. Its gutter has a 6 cm sag between inlets about 26 m apart (about 5‰). Inlets sit exactly at the profile's low points, and the test checks this. |
+| S10 | Accessibility (search result quoting a lecture on SNiP 35-01-2001) | Pram and wheelchair paths have a longitudinal slope of 5–50‰ and a cross slope of 15–25‰. A drop at a crossing is at most 0.015 m (SP 59.13330, from memory). | Post-Soviet code. The 0.015 m figure is unverified. | The accessible route stays at or below 5% and has no lip higher than 2 cm. Dropped curbs stand 0.015 m above the gutter. |
+| S11 | [Wikipedia: Mikrorayon](https://en.wikipedia.org/wiki/Mikrorayon) | Through streets bound microdistricts and do not cross them. Entrances to a microdistrict are at most 300 m apart. | General. | The public street runs along the site edge, and the courtyard is served by a dead-end drive only. |
+| S12 | [gw2ru: a typical Soviet courtyard](https://www.gw2ru.com/lifestyle/234631-typical-soviet-courtyard) | Benches by the entrances, a carpet-beating frame and laundry area kept apart from children, and cars repaired in the yard. | Social description only. | A bench and a litter urn stand at the porch. Existing courtyard life is kept. |
+| S13 | Retrofit pram-ramp makers: [pandus-msk.ru, pram ramps](https://www.pandus-msk.ru/shop/pandusy/pandus-dlya-detskikh-kolyasok/) and its [universal ramp sheet](https://www.pandus-msk.ru/upload/public_files/%D0%A3%D0%BD%D0%B8%D0%B2%D0%B5%D1%80%D1%81%D0%B0%D0%BB%D1%8C%D0%BD%D1%8B%D0%B9%20%D0%BF%D0%B0%D0%BD%D0%B4%D1%83%D1%81.pdf) (seen as search excerpts) | Stair pram rails are two steel channels about 200 mm wide (allowing for twin pram wheels), 300 mm apart ("the minimum for comfortable movement with a pram"), about 700 mm overall. | Commercial and modern. No date for when they appeared. | The two channels are 200 mm wide, 300 mm apart and 700 mm overall, laid flanges up as wheel troughs. |
+| S14 | [bouw.ru: requirements for pram ramps](https://bouw.ru/article/trebovaniya-k-pandusu-dlya-detskih-kolyasok) (cites GOST R 51261 and SNiP 35-01-2001) | Channels about 20 cm wide; tie strips up to 5 × 40 mm; at least 50 mm clear of walls and railings; fixed ramps at entrance steps, installed on residents' written application to the management company. A real ramp is at most 8 % with risers of at most 15 cm. | Post-2001 rules. Installation through the management company implies the 1990s–2000s retrofit; the date is not stated. | Pram rails, not a ramp: the 0.26 m rise would need a 3.2 m ramp at 8 %, which the period porch never had. The rails have 40 × 5 mm tie strips, the canopy posts were moved off the steps so the rails keep 55 mm clear, and the accessible (level) route ends at the foot of the rails. |
+
+From general knowledge (not sourced online, so treat it as an assumption): nine-storey panel blocks drain their roofs through **internal downpipes** to the storm sewer, so the facade has no downpipes or splash blocks. Porches on 1970s–80s blocks are a cast landing with two or three risers and a cantilevered or post-supported slab canopy. Pram rails and an intercom on a steel door were added in the 1990s–2000s.
+
+Searches that failed: aerial photographs and plans of a specific microdistrict (the deepbaltic article was unreachable), a porch construction drawing (series II-49 / 111-121) and the Magnitogorsk canopy design code (403). Those details are inferred and recorded as uncertain.
+
+## 2. Street section and route plan (world metres; main block facade z = 0, x −36..36, courtyard side −Z)
+
+Courtyard frontage, measured outward from the facade:
+
+| Out (m) | Element | Height |
+|---|---|---|
+| 0 – 3.35 | front lawn (raised verge, MAT_DIRT); porches sit on it | +0.07 |
+| 3.35 – 3.43 | garden curb BR 100.20.8 | sidewalk + 0.02 |
+| 3.35 – 4.85 | frontage sidewalk, asphalt, 1.5 m | drive datum + 0.15 |
+| 4.85 – 5.00 | road curb BR 100.30.15 | gutter + 0.15 |
+| 5.00 – 10.50 | courtyard drive, 5.5 m, 2 lanes, 1.5% fall to the far gutter | +0.03 → −0.05 (+ sag) |
+| 10.50 – 15.50 | perpendicular parking pockets A (x 15.0–23: end bay A0 3.0 m, then 2 × 2.5 m) and B (x 28–35.5, 3 × 2.5 m), 5 m deep | rising 1% away |
+| 10.65 – 12.15 | snow bank behind the far curb (gaps at walkways, pockets, inlets, camera corridors) | 0.45 – 0.75 high |
+
+Public street (runs along z, centreline x = 58):
+
+| x (m) | Element |
+|---|---|
+| 48.0 – 50.25 | lawn |
+| 50.25 – 52.5 | west sidewalk, 2.25 m, garden curbs both sides |
+| 52.5 – 54.35 | lawn strip: concrete lamp poles every 35 m, snow bank |
+| 54.35 – 54.5 | road curb |
+| 54.5 – 61.5 | carriageway, 2 × 3.5 m, crowned, 2% to both gutters, inlet pairs every 45 m at the low points |
+| 61.5 – 61.65 | road curb |
+| 61.65 – 63.9 | east sidewalk |
+| > 63.9 | lawn, low shovelled bank |
+
+Plan sketch (not to scale):
+
+```
+ z
+ ^          x=-74   -56                     -36  facade  7.5  36        48.5  54.5 58 61.5
+ |                                               [ main block, entrances 0 1 2 3 ]
+ 0  ........[bin pad]|..........................front lawn....[porch 2]...........\  |    |
+-3.35        |      | sidewalk ==============================================#=====\=#   |  street
+-5.0   TURN  |  curb ----------------------------------------------------------)  ¦    |
+       AREA  |      |  courtyard drive 5.5 m  (truck ->, car ->)  inlets o     )  ¦    |
+-10.5  18x16 |  curb -----------------------[pocket A][pocket B]--------------)  ¦    |
+-15.75 ______|                               bays 2.5x5          [lawn car]  /#===/#   |
+                                                                       south fillet R6 |
+   route: street W sidewalk (from z=-45) -> dropped-curb crossing of the mouth -> frontage
+          sidewalk west -> porch path at x=7.5 -> 2 risers -> landing 0.45 -> door
+```
+
+Dimensions of the route to entrance_2 (x = 7.5):
+
+- The pedestrian walks 34 m north along the west sidewalk (x = 51.4). They cross the 7 m drive mouth at the sidewalk line, where dropped curbs stand 0.015 m above the gutter. Each dropped-curb line is laid square to the walking line, with a 0.6 m flat landing either side and a 6 m parallel ramp (about 2.6 %, at most 3.7 % on the mesh). Then they walk 44 m west along the frontage sidewalk at z = −3.95, and 0.6 m north up the porch path.
+- The porch has 2 risers of about 0.13 m and a 0.35 m tread. The landing is 1.5 × 2.6 m at the door sill (0.45 m). The canopy is 2.9 m wide, projects to 2.05 m and has its underside at 2.65 m, carried by two steel posts on their own footings just outside the steps. Beside the porch are the entrance light, a bench, a concrete litter urn and an intercom. Pram rails added in the 2000s run up the right side of the steps (S13, S14).
+- The car enters northbound in the east lane and turns left (R 5.5) into the inbound lane, z = −6.4. It drives west and turns left (R 5.0) nose-in to bay A0.
+- The refuse truck comes southbound in the west lane. It turns right around the north fillet (centreline R 7.95, inner edge 6.25 m from the fillet centre against the curb at 6.0) and drives west along z = −6.95 to the turning area. There it makes a three-point turn: forward left R 7.4, reverse R 7.4. It loads from the pad and leaves east, then turns left (R 9) northbound.
+- Fire access is the full drive, curb to curb, 5.0–10.5 m from the facade.
+
+## 3. What was built
+
+Files: `src/geometry/street.h`, `street_plan.cpp` (plan, analytic heights, layout records), `street_build.cpp` (geometry, lights), the street integration in `scenery.cpp`, bays and the bin pad in `scenery_life.cpp`, additive fields in `scenery_parts.h`, `shaders/street_mat.hlsli` (painted metal, snow kinds), `tools/streettest.cpp` with `[test.streettest]`, and in `data/scene.cfg` the sections `[street]`, `[view.street_*]` and `street_porch = 2` in `[block.main]`.
+
+The plan and its geometry follow §2: 1,834 curb stones (54 dropped, 104 settled), sidewalks, 19 storm inlets at the gutter low points, 8 concrete lamp poles (4 lit DRL), 30 snow stores, puddles, asphalt patches, the bin pad, the turning area, 7 bays, and the porch with its canopy, light, intercom, bench, urn and pram rails. The street adds 93,077 vertices and 58,259 triangles.
+
+Changes in this session (resumed at 19:35) that fix the layoutcheck findings:
+
+| Finding | Cause | Fix |
+|---|---|---|
+| Walk route blocked at s ≈ 88.85 m, 0.75 m step at (7.50, 1.20, 0.00) | The route ended on the facade plane (z = 0). block_gen's plinth face is an upward ledge at y = 1.2 m between z −0.01 and 0.04, and it runs across the stair-tower door recess (geometry-track defect, §6). | The route ends on the threshold 8 cm in front of the facade plane (`[street] route_door_out`). |
+| Accessible longitudinal slope 5.9 %, cross slope 2.8 % | The 3.5 m ramp falls 0.155 m (4.4 %), plus the sidewalk's own grade. The dropped-curb core followed the diagonal fillet curb, which tilted the ramp sideways. | Each core is laid square to the walking line through the curb face at the sidewalk centre, with 0.6 m landings (`crossing_landing`) and 6 m ramps (`crossing_ramp`). Measured on the mesh: 3.7 % longitudinal, 2.3 % cross. |
+| Car swept width 2.20 m (turns need 2.28–2.64 m) | The band ignored off-tracking. | The car band is 2.7 m (1.611 + 0.63 off-tracking at R 5 + 2 × 0.2, `car_swept_width`). To let that band clear the pocket's west curb, pocket A is 8 m long and its end bay A0 is 3.0 m wide; end stalls beside a curb are commonly widened. |
+| Refuse truck 3.4 m (turns need 3.58–3.69 m) | Same cause. | The band is 3.8 m on the turning records (`truck_swept_width`). The exit is split: `refuse_truck_out` (drive and left turn at 3.8 m, arc ending 0.1 m inside the east curb) and `refuse_truck_out_north` (straight in the northbound lane at 3.0 m, `truck_straight_width`), because a 3.8 m band does not fit a 3.5 m lane on a straight. |
+| porch_bench and porch_litter_bin "unsupported" | The boxes stood at y = 0, under the raised front lawn (+0.07), so the support rays started below the ground. | BuildStreet seats furniture boxes on the ground grid. The box heights now match the geometry (bench 0.94 m, urn 0.59 m). |
+| porch_bench, porch_litter_bin and porch_landing_clearance "outside every room" | layoutcheck has no outdoor notion (§7). | Not fixable from the street files. The records are kept as they are (`furniture`, `clearance`), so support and clearance still check them. |
+| QA S-4: no ramp or pram rails | Rails existed but were sized by guess. | The rails are resized to S13/S14 (2 × 200 mm channels, 300 mm gap, tie strips). The canopy posts moved onto footings outside the steps (55 mm clear of the rails). The accessible route ends at the rail foot. A true ramp is not period-correct (S14). |
+
+`[view.street_bins]` was aimed away from the pad. It now looks west at the pad from the turning area.
+
+## 4. Verification (build-street, RelWithDebInfo, SW_DEV_STUBS=OFF, MSVC /W4)
+
+- Build: 0 warnings in the street files. A temporary diagnostic using `getenv` raised C4996 and was removed before the final build.
+- `python -I tools/run_tests.py build-street`: 9 of 11 pass. streettest 84/84, scenerytest, propstest, treetest, squaretest, aotest, scenetracktest, directortest and interiortest all pass.
+  - geomtest fails only on `light_invalid`: lights 20 and 21 at y ≈ 20 (the interior flat) use flicker channel 4.0. That belongs to the interior track.
+  - layoutcheck fails only on the 3 `box.containment` rows for the outdoor porch boxes (§7). Every other row passes or warns: support, clearance, path.envelope, path.steps, path.slope and path.turning are all `ok` over 9 paths and 119 boxes, and the self-test passes.
+  - Walk route: risers of 129 and 128 mm. Two warnings say "segment shorter than 1 cm"; they are the vertical riser segments and are intended.
+- `python -I tools/ci/check_pr.py --track street --head WORKTREE`: 39 problems, all ownership flags on other tracks' uncommitted files in the shared tree (interior, qa, coordinator, `[render]`, `[view.qa_*]`, `[view.interior_*]`). No street-owned file or section is flagged.
+- Captures, 1280×720 with 5 warm-up frames, all in `review/street/`:
+  - Views: `view_{sidewalk,entry,parking,bins,porch,overview,entrance_approach}.png`.
+  - Director shots: `shot0..4.png` at shot-local times 7, 5.5, 10.5, 5.5 and 8 s.
+  - All were looked at. Porch: pram rails on the right of the steps, posts beside the steps, bench and urn on the lawn. Sidewalk and entry: raised sidewalk, curbs, lawn strip with banks and DRL lamps. Parking: nose-in pocket with the drive beyond. Overview: the street, mouth fillets and frontage. The five shots are unchanged in framing and nothing breaks them.
+
+## 5. Timing (RTX 5070, 1280×720, build-street, 4 sampled frames)
+
+| Capture | Shadow GPU | Scene GPU | Transparent GPU | All passes GPU |
+|---|---:|---:|---:|---:|
+| view entrance_approach (baseline before the street: scene 0.629, total 0.907) | 0.255 | 0.684 | 0.000 | 1.032 |
+| shot 0, 7 s | 0.209 | 1.012 | 0.013 | 1.344 |
+| shot 1, 5.5 s | 0.211 | 0.512 | 0.000 | 0.843 |
+| shot 2, 10.5 s | 0.216 | 0.693 | 0.034 | 1.029 |
+| shot 3, 5.5 s | 0.383 | 0.690 | 0.000 | 1.161 |
+| shot 4, 8 s | 0.214 | 0.916 | 0.017 | 1.258 |
+
+The whole scene has 1,195,739 vertices, 840,580 triangles and 32 lights (interior included); BuildScene takes 3.2–3.9 s. Every shot is below the QA budget of 2.2 ms.
+
+## 6. Known gaps
+
+- **Door recess (geometry track, `block_gen.cpp` StairTower):** the plinth face crosses the entrance door recess as a concrete wall up to 1.2 m. It is clearly visible in `view_porch.png`: the lower part of the doorway is solid. streettest already reports it as a warning, and the walk route stops 8 cm short of it.
+- The accessible route ends at the foot of the pram rails. No level route reaches the door, which is period-correct (S14).
+- The asphalt texture shows white dashed lines on the courtyard drive (`view_entry.png`). Soviet courtyard drives were unmarked. This belongs to the shading or textures track.
+- The bin enclosure is unlit and reads only as a dark mass at dusk (`view_bins.png`).
+- Courtyard-life cars are low-poly boxes at walking height (scenery track).
+- The turning radii of the GAZ-53A and VAZ-2101 are still derived, not sourced (S6, S7).
+
+## 7. Contract requests (coordinator)
+
+1. **Outdoor boxes in layoutcheck.** layoutcheck has no outdoor flag. Every `furniture`, `appliance`, `fixture` and `clearance` box is checked for containment against the union of `room` boxes once any room exists, and outdoor furniture fits none of the site kinds (`parking_bay`, `bin_area`, `snow_store`, `play_area`). The smallest data-only fix is in QA's `data/realism_limits.cfg`: change `[containment] exempt` to `exempt = door_frame, door_leaf, door_hinges, door_handle, window_board, sill_board, windowsill, porch_`. Support (now passing) and clearance checks still apply to these boxes. I tested this on a scratch copy of the limits file (`layoutcheck --limits <copy>`): layoutcheck then passes, with 0 failing checks over 119 boxes and 9 paths. Alternatives: an `outdoor_` name prefix, or a new kind in `interfaces.h`.
+2. **block_gen plinth face across the door recess** (geometry track), as in §6.
+3. **Interior lights 20 and 21** use flicker channel 4.0, which geomtest rejects (interior track).
+
+## Restart point
+
+Done. Nothing is half-edited. If more work is needed:
+- After the coordinator adds `porch_` to `[containment] exempt`, run `./build-street/layoutcheck.exe`. It should pass with no street rows failing.
+- After the geometry track fixes the recess, set `[street] route_door_out = -0.05` so the walk reaches the door leaf, then rerun streettest and layoutcheck.
+- Rebuild with `cmd //c "tools\\build.cmd build-street"` and verify with `python -I tools/run_tests.py build-street`.

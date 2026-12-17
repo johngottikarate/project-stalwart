@@ -13,10 +13,14 @@
 #include "geometry/mesh_builder.h"
 #include "interfaces.h"
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace sw::geo {
+
+struct StreetPlan; // street.h (street track)
 
 struct Area { float x0 = 0, z0 = 0, x1 = 0, z1 = 0; };   // axis-aligned rectangle on the ground, x0 < x1, z0 < z1
 
@@ -42,6 +46,16 @@ struct ScenerySite
     V3 squareCentre;                  // the statue stands here
     struct Walkway { std::vector<V3> pts; float width = 1.6f; bool worn = false; };  // worn = trodden earth shortcut
     std::vector<Walkway> walkways;    // centre polylines on the ground (y = 0)
+
+    // Street track (street.h, additive). Null / empty when [street] enabled = 0.
+    std::shared_ptr<const StreetPlan> street; // engineered drive, street, sidewalks, porch and their design heights
+    struct ParkingBay { std::string name; V3 centre; float yawDeg = 0; float halfLen = 2.5f, halfWid = 1.25f; };
+    std::vector<ParkingBay> parking;  // marked bays (yawDeg: Frame yaw of a car parked nose-in); courtyard life parks here
+    struct BinPad { V3 centre; float yawDeg = 0; bool valid = false; }; // open side (local +Z) faces the truck
+    BinPad binPad;                    // refuse container pad; courtyard life builds the enclosure on it
+    // Ground surface height at (x, z) once the ground is built (BuildScenery sets it before the street, props
+    // and life run); empty before that, and callers then assume the old flat ground.
+    std::function<float(float, float)> groundAt;
 };
 
 // True if p (x, z) lies inside any footprint, path, the square or a walkway, grown by margin metres.
