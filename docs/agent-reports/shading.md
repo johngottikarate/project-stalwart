@@ -130,3 +130,37 @@ DXC 10.0.26100.0 with exactly the CMake flags (`-nologo -T vs_6_6|ps_6_6 -E VSMa
 - **Reuse:** one value, `g.age`, drives all six weathering effects in `weathering.hlsli` through per-location reveal thresholds. Raising it grows stains in correlated patches, and lowering it reverses them exactly, so any system that moves `age` (the Director's age clock, the `[`/`]` keys, a future rewindable weather clock) re-weathers the whole estate consistently. The closed-form height-fog optical depth and lamp-halo integral in `sky_fog.hlsli` serve both the scene and sky passes.
 - **Shortcut:** ordinary windows show interior-mapped rooms (`interior.hlsli`), not geometry. That is the owner's "drawings on windows": it breaks up close and at grazing angles. The hero flat therefore became real geometry (`VF_REAL_INTERIOR`), and the other hundreds of windows stay mapped, on purpose, for the frame budget. Point lights are unshadowed, except the one lamp slot, so a light whose range crosses a wall can light the ground outside.
 - **How did they:** lamp halos in fog are exact single scattering, `(atan((a1−s0)/h) − atan((a0−s0)/h))/h` per light inside its range sphere, with no ray marching. With 26 lights the whole scene pass, halos and the three point-light loops included, measured 0.84 ms at 1280×720 on the RTX 5070 (HANDOFF baseline).
+
+## References
+
+Added afterwards by the research-scene agent (2026-12-17). The materials were tuned without cited
+sources; these are the references they were checked against. Findings are not fixes: the shading track or
+the coordinator decides.
+
+**How the build's albedo was measured.** A material's base colour is `texture × tint` (`scene.hlsl` line 123).
+I decoded each PolyHaven diffuse map with a stdlib script, converted sRGB to linear and averaged every 4th
+pixel, then multiplied by the `[material.*]` tint. Means, linear RGB: `concrete_wall_008` (0.268, 0.237, 0.160),
+`asphalt_02` (0.117, 0.114, 0.102), `rusty_metal_02` (0.414, 0.289, 0.137). These are dry values before the
+weathering, wetness and per-pixel variation multipliers, which only darken further on average.
+
+| Source | What it told us | Confidence |
+|---|---|---|
+| US EPA, *Reducing Urban Heat Islands: Compendium of Strategies — Cool Pavements* (2012), section 1.2 and figure 4: https://19january2017snapshot.epa.gov/sites/production/files/2014-06/documents/coolpavescompendium.pdf | Conventional asphalt and concrete pavements reflect 5-40 % of sunlight. Asphalt starts near 5 % and lightens to 15-20 % as the binder oxidises and aggregate is exposed (about 20 % after seven years). Concrete starts near 35-40 % and darkens with traffic soiling. | High: a government compendium built on LBNL measurements. Solar reflectance includes near-infrared, so visible albedo differs a little. |
+| Sébastien Lagarde, "Feeding a physically based shading model" (2011): https://seblagarde.wordpress.com/2011/08/17/feeding-a-physical-based-lighting-mode/ | Linear albedo table: fresh asphalt 0.04, worn asphalt 0.12, bare soil 0.17, new concrete 0.55, fresh snow 0.80-0.90, charcoal 0.04. Diffuse should stay within sRGB 50-240 (about 0.03-0.87 linear). Glass F0 0.04; dielectrics 0.02-0.05. | High: a standard real-time rendering reference (its table comes from published albedo measurements). |
+| Physically Based material database (Anton Palmqvist): https://api.physicallybased.info/materials | Concrete base colour 0.51 linear, roughness 0.5. Snow 0.85, IOR 1.31. Glass IOR 1.52. Iron (bare metal under rust) specular colour (0.61, 0.54, 0.42). | Medium-high: curated, each entry cites its measurements. |
+| English Wikipedia, "Albedo", snow section and sample table: https://en.wikipedia.org/wiki/Albedo | Snow albedo runs from about 0.9 when fresh to about 0.4 when melting and as low as 0.2 when dirty (Hall & Martinec 1985). | Medium: secondary, cites the primary source. |
+| Juola, Hovi & Rautiainen, *Silva Fennica* article 10331 (2020), multiangular hyperspectral measurements of stem bark of silver birch, Scots pine and Norway spruce: https://www.silvafennica.fi/article/10331 | Measured stem bark: silver birch mean reflectance 0.22-0.55 over 415-925 nm, distinctly higher than Scots pine and Norway spruce (down to 0.07 in the visible). | High: peer-reviewed measurements. |
+| Russian Wikipedia, series P-44: https://ru.wikipedia.org/wiki/П-44 | Ceiling height 2.64 m in a 2.8 m-storey panel block (used for the interior-mapping room box). | Medium. |
+
+### Checked against the build
+- **Glass matches.** Rough 0.06 and a black dielectric reflection fit glass F0 0.04 (Lagarde) and IOR 1.52 (Physically Based).
+- **Old snow in the weathering pass matches.** `ApplySnow` blends clean (0.62-0.65) and dirty (0.27-0.33) snow, mostly around 0.45: inside the 0.2-0.4 dirty/melting to 0.9 fresh range, right for old courtyard snow.
+- **Mismatch: panel concrete is about half as bright as real concrete, and too yellow.** `[material.panel]` gives (0.177, 0.159, 0.109), luminance about 0.16, blue/red 0.62. Real concrete is about 0.35-0.40 when new (EPA), 0.51-0.55 for new concrete in rendering tables, and soiled concrete stays above about 0.2. Real concrete is near grey; the warm cast comes from the `concrete_wall_008` scan, which the grey tint does not neutralise. Seam damp, streaks and loggia darkening then darken it further. `[material.concrete]` (0.135) and `[material.paving]` (0.12) have the same problem.
+- **Mismatch: asphalt is too dark for old asphalt.** `[material.asphalt]` is about 0.086 dry. Decades-old courtyard asphalt should be about 0.12 (worn, Lagarde) to 0.15-0.20 (aged, EPA). Wetness is applied on top in the shader, so the dry base should be the aged value.
+- **Mismatch: bark is 5-10 times too dark for birch.** `[material.bark]` multiplies the concrete scan by (0.16, 0.14, 0.12), about 0.034, and trees use no per-object albedo override. Half the courtyard trees are birches (`scenery_trees.cpp`), whose bark measures 0.22-0.55. Even dark pine and spruce bark is about 0.07. Bark also borrows the concrete texture (`tex = 1`).
+- **Mismatch: roof and dirt are below physical range.** `[material.roof]` is about 0.021, under charcoal (0.04) and under Lagarde's 0.03 floor. `[material.dirt]` is about 0.034 against 0.17 for bare soil (damp soil is darker, but not five times).
+- **Mismatch: street snow banks are fresh-snow white.** `[material.snow]` tint 0.80-0.86 is fresh snow, while the weathering snow beside it is old and grey-brown (0.27-0.65). Ploughed banks in late winter are usually the dirtiest snow in the scene.
+- **Mismatch: statue bronze is metallic and unweathered.** `[material.statue]` metal 0.7 with `statue.hlsli` still empty. Old outdoor bronze is covered by a non-metallic brown-black and green patina (see the scenery report's References).
+- **Mismatch (minor): interior room box.** `ROOM_W/H/D` about 3.2 x 2.7 x 4.5 m. The ceiling of a 2.8 m-storey panel block is about 2.64 m (P-44; 2.5 m in 1-464), and the room is wider than the 3.0 m bay it sits behind.
+- **Inconsistency in this report:** the text mentions a 1.59 m precast scan, but `[material.panel]` uses texture set 1 (`concrete_wall_008`, tile 2.71 m). Set 0 (`precast_concrete_wall`) is not used by any material.
+- **Not verified:** rust (`rusty_metal_02` × tint, about (0.21, 0.14, 0.06)) and sealant (0.05). I found no measured source for weathered rust or bitumen mastic albedo.
