@@ -9,9 +9,18 @@
 // by curbs (or the wall) that hide their 7 cm step.
 // Height: +-2 cm value noise, sunken patches 2.5-4.5 cm deep, and a dip under each drain grate, all faded
 // to zero within 1.5 m of a facade.
+//
+// Street track ([street] enabled = 1, street.h): the main block's frontage, its drive, the public street and
+// their sidewalks come from the StreetPlan. The ground is then lawn (MAT_DIRT, snow in the shader) except on
+// the engineered carriageways (MAT_ASPHALT at the plan's design heights) and the other blocks' old lanes.
+// The lawn meets a carriageway at exactly its height within 0.4 m (the curb stones stand on that seam), rises
+// by [street] lawn_lift behind the curbs, and blends back to the old height field 0.8 - 2.5 m away. Under
+// sidewalks and cast slabs the lawn is kept 3 cm below their tops. The main block's old curbs, slab paths and
+// drains are replaced by the street geometry (street_build.cpp).
 #include <algorithm>
 #include "geometry/scenery.h"
 #include "geometry/scenery_parts.h"
+#include "geometry/street.h"
 #include <cstdio>
 #include <unordered_map>
 
@@ -110,7 +119,22 @@ public:
         float2 ps = cfg.Vec2("scenery", "playground_size", {14, 10});
         play_ = {site.playground.x - ps.x * 0.5f, site.playground.z - ps.y * 0.5f, site.playground.x + ps.x * 0.5f,
                  site.playground.z + ps.y * 0.5f};
+        if (site.street && site.street->enabled)
+        {
+            st_ = site.street.get();
+            lawnLift_ = cfg.Num("street", "lawn_lift", st_->lawnLift);
+            // The other blocks keep their old asphalt drive lanes (the same rectangle ComputeSite uses).
+            for (size_t i = 1; i < blocks.size(); ++i)
+            {
+                const BlockInfo& bl = blocks[i];
+                const float hl = bl.length * 0.5f, vw = p_.vergeWidth;
+                otherLanes_.push_back(LocalArea(bl.xf, -hl - 6.0f, hl + 6.0f, -(vw + 6.5f), -(vw + 0.6f)));
+            }
+        }
     }
+
+    // Ground surface height at (x, z) (the class there decides lawn, verge or asphalt).
+    float SurfaceY(float x, float z) const { return Height(x, z, Classify(x, z)); }
 
     void Run()
     {
@@ -133,6 +157,9 @@ private:
     Area ext_, play_;
     std::vector<Dip> dips_;
     std::vector<V3> drainPos_; // world centre; y holds the yaw (radians)
+    const StreetPlan* st_ = nullptr;   // street track plan (null: the old open asphalt courtyard)
+    float lawnLift_ = 0.05f;
+    std::vector<Area> otherLanes_;     // street mode: the other blocks' asphalt lanes
 
     // ------------------------------------------------------------------ layout
     void Layout()
@@ -150,7 +177,8 @@ private:
         const int nDrains = cfg_.Int("scenery", "drains", 3);
         for (int i = 0; i < nDrains; ++i)
         {
-            const BlockInfo& bl = blocks_[static_cast<size_t>(i) % blocks_.size()];
+            const size_t bi = static_cast<size_t>(i) % blocks_.size();
+            const BlockInfo& bl = blocks_[bi];
             float lx = -bl.length * 0.25f + bl.length * 0.5f * rng.Uniform();
             for (int tries = 0; tries < 20; ++tries)
             {
@@ -159,6 +187,7 @@ private:
                 if (!nearEntrance) break;
                 lx = -bl.length * 0.45f + bl.length * 0.9f * rng.Uniform();
             }
+            if (st_ && bi == 0) continue;   // the street plan puts inlets at the drive's low points
             V3 c = bl.xf.Point({lx, 0, -(p_.vergeWidth + 0.45f)});
             float yaw = std::atan2(bl.xf.Dir({1, 0, 0}).z, bl.xf.Dir({1, 0, 0}).x);
             drainPos_.push_back({c.x, yaw, c.z});
@@ -188,6 +217,7 @@ private:
 
     float Height(float x, float z, int cls) const
     {
+        if (st_) return StreetHeight(x, z, cls);
         float h = BaseHeight(x, z);
         if (cls == G_VERGE) h += p_.vergeRaise + 0.012f * ValueNoise(x / 1.7f, z / 1.7f, seed_ ^ 13u);
         return h;
@@ -197,9 +227,58 @@ private:
     {
         for (const Area& v : site_.verges)
             if (InArea(v, x, z)) return G_VERGE;
+        if (st_)
+        {
+            if (st_->IsHard(x, z)) return G_ASPHALT;
+            for (const Area& l : otherLanes_)
+                if (InArea(l, x, z)) return G_ASPHALT;
+            return G_DIRT;
+        }
         if (InArea(play_, x, z)) return G_DIRT;
         if (!InArea(site_.courtyard, x, z)) return G_DIRT;
         return G_ASPHALT;
+    }
+
+    // ---- street mode heights
+    // Engineered carriageway: the design surface (with its settled dips) plus 3 mm of unevenness.
+    float HardY(float x, float z) const
+    {
+        constexpr float kAsphaltNoise = 0.003f;
+        return st_->DriveY(x, z) + kAsphaltNoise * ValueNoise(x / 0.9f, z / 0.9f, seed_ ^ 21u);
+    }
+    // Lawn and verge under a sidewalk or cast slab stay this far below its top (the slab walls hide the step).
+    float UnderSlabs(float x, float z, float h) const
+    {
+        constexpr float kBelow = 0.03f, kGrow = 0.06f;
+        for (const StreetPlan::Sidewalk& sw : st_->sidewalks)
+        {
+            if (!InArea(sw.rect, x, z, kGrow)) continue;
+            if (sw.clip)
+            {
+                const float dx = x - sw.clipC.x, dz = z - sw.clipC.z, r = sw.clipR + kGrow;
+                if (dx * dx + dz * dz > r * r) continue;
+            }
+            h = std::min(h, st_->SidewalkY(x, z) - kBelow);
+        }
+        for (const StreetPlan::Slab& sl : st_->slabs)
+            if (InArea(sl.rect, x, z, kGrow)) h = std::min(h, st_->SlabTop(sl, z) - kBelow);
+        return h;
+    }
+    float StreetHeight(float x, float z, int cls) const
+    {
+        if (cls == G_ASPHALT) return st_->HardDist(x, z) < 1.0f ? HardY(x, z) : BaseHeight(x, z);
+        float old = BaseHeight(x, z);
+        if (cls == G_VERGE) old += p_.vergeRaise + 0.012f * ValueNoise(x / 1.7f, z / 1.7f, seed_ ^ 13u);
+        const float d = st_->HardDist(x, z);
+        float h = old;
+        if (d < 2.5f)
+        {
+            constexpr float kSeam = 0.4f, kLift = 0.8f, kBlend0 = 0.8f, kBlend1 = 2.5f;
+            const float nearY = HardY(x, z) + lawnLift_ * Smooth((d - kSeam) / (kLift - kSeam));
+            const float w = 1.0f - Smooth((d - kBlend0) / (kBlend1 - kBlend0));
+            h = d <= kSeam ? HardY(x, z) : LerpF(old, nearY, w);
+        }
+        return UnderSlabs(x, z, h);
     }
 
     // ------------------------------------------------------------------ grid
@@ -257,6 +336,26 @@ private:
         for (const Area& v : site_.verges) AddArea(v, rx, rz);
         fx.push_back({play_.x0 - 6, play_.x1 + 6});
         fz.push_back({play_.z0 - 6, play_.z1 + 6});
+        if (st_)
+        {
+            // Every carriageway, sidewalk and slab edge is a grid line (material borders and curb lines exact);
+            // 1 m cells over the street, the drive band and the turning area; 0.5 m over the mouth fillets.
+            for (const Area& a : st_->hardAreas) AddArea(a, rx, rz);
+            for (const Area& l : otherLanes_) AddArea(l, rx, rz);
+            for (const StreetPlan::Surface& sf : st_->surfaces)
+                (sf.axis == 1 ? rx : rz).push_back(sf.highLat);   // the crown / the high edge
+            const StreetPlan::Surface& drive = st_->surfaces[0];
+            const StreetPlan::Surface& ta = st_->surfaces[1];
+            fx.push_back({st_->streetX - 14.0f, st_->streetX + 8.0f});
+            fx.push_back({ta.area.x0 - 6.0f, ta.area.x1 + 6.0f});
+            fz.push_back({ta.area.z0 - 4.0f, std::max(ta.area.z1, drive.area.z1) + 6.0f});
+            constexpr float kFilletCell = 0.5f;
+            for (const StreetPlan::Fillet& f : st_->fillets)
+            {
+                for (float x = f.box.x0; x <= f.box.x1 + 1e-3f; x += kFilletCell) rx.push_back(x);
+                for (float z = f.box.z0; z <= f.box.z1 + 1e-3f; z += kFilletCell) rz.push_back(z);
+            }
+        }
         const std::vector<float> lx = Lines(ext_.x0, ext_.x1, rx, fx, p_.fineCell, p_.coarseCell);
         const std::vector<float> lz = Lines(ext_.z0, ext_.z1, rz, fz, p_.fineCell, p_.coarseCell);
         const size_t nx = lx.size(), nz = lz.size();
@@ -424,15 +523,20 @@ private:
     {
         Rng rng(seed_ ^ 0xc0bull);
         const float vw = p_.vergeWidth;
-        for (const BlockInfo& bl : blocks_)
+        for (size_t bi = 0; bi < blocks_.size(); ++bi)
         {
+            const BlockInfo& bl = blocks_[bi];
             const float hl = bl.length * 0.5f, D = bl.depth;
             std::vector<std::pair<float, float>> gaps;
             for (float ex : bl.entranceX) gaps.push_back({ex - HalfPath() - 0.1f, ex + HalfPath() + 0.1f});
             // Courtyard side: long run plus two returns to the wall; back side the same, no gaps.
-            CurbRun(bl, rng, {-hl - 0.075f, 0, -vw}, {hl + 0.075f, 0, -vw}, {0, 0, -1}, gaps);
-            CurbRun(bl, rng, {-hl - 0.075f, 0, -vw + 0.075f}, {-hl - 0.075f, 0, 0.0f}, {-1, 0, 0}, {});
-            CurbRun(bl, rng, {hl + 0.075f, 0, -vw + 0.075f}, {hl + 0.075f, 0, 0.0f}, {1, 0, 0}, {});
+            // (Street mode: the main block's courtyard side is the street plan's frontage.)
+            if (!(st_ && bi == 0))
+            {
+                CurbRun(bl, rng, {-hl - 0.075f, 0, -vw}, {hl + 0.075f, 0, -vw}, {0, 0, -1}, gaps);
+                CurbRun(bl, rng, {-hl - 0.075f, 0, -vw + 0.075f}, {-hl - 0.075f, 0, 0.0f}, {-1, 0, 0}, {});
+                CurbRun(bl, rng, {hl + 0.075f, 0, -vw + 0.075f}, {hl + 0.075f, 0, 0.0f}, {1, 0, 0}, {});
+            }
             CurbRun(bl, rng, {-hl - 0.075f, 0, D + vw}, {hl + 0.075f, 0, D + vw}, {0, 0, 1}, {});
             CurbRun(bl, rng, {-hl - 0.075f, 0, D}, {-hl - 0.075f, 0, D + vw - 0.075f}, {-1, 0, 0}, {});
             CurbRun(bl, rng, {hl + 0.075f, 0, D}, {hl + 0.075f, 0, D + vw - 0.075f}, {1, 0, 0}, {});
@@ -484,9 +588,11 @@ private:
     {
         Rng rng(seed_ ^ 0x9a7full);
         const float vw = p_.vergeWidth;
-        for (const BlockInfo& bl : blocks_)
-            for (float ex : bl.entranceX)
+        for (size_t bi = 0; bi < blocks_.size(); ++bi)
+            for (float ex : blocks_[bi].entranceX)
             {
+                if (st_ && bi == 0) continue;   // street mode: cast paths from the street plan
+                const BlockInfo& bl = blocks_[bi];
                 SlabRun(bl, rng, ex, -p_.stepsFront, -vw + 0.08f, p_.vergeRaise + 0.035f);
                 SlabRun(bl, rng, ex, -vw - 0.08f, -vw - p_.pathReach, 0.035f);
             }
@@ -556,8 +662,12 @@ ScenerySite ComputeSite(const Config& cfg, const std::vector<BlockInfo>& blocks)
     site.groundY = 0;
 
     Area all{1e30f, 1e30f, -1e30f, -1e30f};
+    // Street mode: the main block's front verge, entrance paths and drive lane come from the street plan.
+    const bool street = cfg.Int("street", "enabled", 1) != 0 && !blocks.empty();
+    size_t mainVerge = 0, mainPathsBegin = 0, mainPathsEnd = 0;
     for (const BlockInfo& bl : blocks)
     {
+        const bool isMain = &bl == &blocks[0];
         const float hl = bl.length * 0.5f, D = bl.depth, vw = p.vergeWidth;
         Footprint f;
         f.area = LocalArea(bl.xf, -hl, hl, 0, D);
@@ -566,15 +676,18 @@ ScenerySite ComputeSite(const Config& cfg, const std::vector<BlockInfo>& blocks)
         site.footprints.push_back(f);
         all = {std::min(all.x0, f.area.x0), std::min(all.z0, f.area.z0), std::max(all.x1, f.area.x1), std::max(all.z1, f.area.z1)};
 
+        if (isMain) mainVerge = site.verges.size();
         site.verges.push_back(LocalArea(bl.xf, -hl, hl, -vw, 0));
         site.verges.push_back(LocalArea(bl.xf, -hl, hl, D, D + vw));
+        if (isMain) mainPathsBegin = site.paths.size();
         for (float ex : bl.entranceX)
         {
             site.entrances.push_back(bl.xf.Point({ex, 0, 0.08f}));
             site.paths.push_back(LocalArea(bl.xf, ex - 0.5f * p.pathWidth, ex + 0.5f * p.pathWidth, -(vw + p.pathReach), 0));
         }
+        if (isMain) mainPathsEnd = site.paths.size();
         // The courtyard drive lane in front of each block (asphalt; keeps trees and props off it).
-        site.paths.push_back(LocalArea(bl.xf, -hl - 6.0f, hl + 6.0f, -(vw + 6.5f), -(vw + 0.6f)));
+        if (!(street && isMain)) site.paths.push_back(LocalArea(bl.xf, -hl - 6.0f, hl + 6.0f, -(vw + 6.5f), -(vw + 0.6f)));
     }
     if (blocks.empty()) all = {-30, -30, 30, 30};
 
@@ -584,6 +697,29 @@ ScenerySite ComputeSite(const Config& cfg, const std::vector<BlockInfo>& blocks)
     if (cfg.Has("scenery", "courtyard_center")) centre = cfg.Vec2("scenery", "courtyard_center", centre);
     site.courtyard = {centre.x - size.x * 0.5f, centre.y - size.y * 0.5f, centre.x + size.x * 0.5f, centre.y + size.y * 0.5f};
 
+    // The street plan (street.h): needs the ground extent, adds its hard areas before the camera corridors.
+    std::shared_ptr<StreetPlan> plan;
+    if (street)
+    {
+        const Area ground{site.courtyard.x0 - p.groundMargin, site.courtyard.z0 - p.groundMargin, site.courtyard.x1 + p.groundMargin,
+                          site.courtyard.z1 + p.groundMargin};
+        plan = PlanStreet(cfg, blocks, ground);
+        if (plan->enabled)
+        {
+            site.verges[mainVerge] = plan->frontLawn;
+            const BlockInfo& bl = blocks[0];
+            const float out = bl.xf.t.z - plan->frontLawn.z0;   // facade -> frontage sidewalk
+            for (size_t i = mainPathsBegin; i < mainPathsEnd; ++i)
+            {
+                const float ex = bl.entranceX[i - mainPathsBegin];
+                site.paths[i] = LocalArea(bl.xf, ex - 0.5f * p.pathWidth, ex + 0.5f * p.pathWidth, -out, 0);
+            }
+            for (const Area& a : plan->hardAreas) site.paths.push_back(a);
+        }
+        else
+            plan.reset();
+    }
+
     // Camera corridors from [scenery] keep_clear (x0, z0, x1, z1 per rectangle): treated like paths so trees
     // and props stay out of the Director's shots.
     std::vector<float> kc = cfg.List("scenery", "keep_clear");
@@ -591,6 +727,32 @@ ScenerySite ComputeSite(const Config& cfg, const std::vector<BlockInfo>& blocks)
         site.paths.push_back({std::min(kc[i], kc[i + 2]), std::min(kc[i + 1], kc[i + 3]), std::max(kc[i], kc[i + 2]),
                               std::max(kc[i + 1], kc[i + 3])});
     PlanSquare(cfg, blocks, site);
+    if (plan)
+    {
+        FinishStreetPlan(cfg, blocks, site, *plan);
+        // Snow stores keep trees, props and life off too (inserted before the keep_clear corridors).
+        const size_t corridors = kc.size() / 4;
+        std::vector<Area> stores;
+        for (const StreetPlan::Pile& pl : plan->snow)
+        {
+            const float r = 0.5f * pl.width;
+            stores.push_back({std::min(pl.a.x, pl.b.x) - r, std::min(pl.a.z, pl.b.z) - r, std::max(pl.a.x, pl.b.x) + r,
+                              std::max(pl.a.z, pl.b.z) + r});
+        }
+        site.paths.insert(site.paths.end() - static_cast<std::ptrdiff_t>(std::min(corridors, site.paths.size())), stores.begin(),
+                          stores.end());
+        // Courtyard life parks in the marked bays (the first bay is kept free: the car route ends there) and
+        // builds the bin enclosure on the pad.
+        for (size_t i = 1; i < plan->bays.size(); ++i)
+        {
+            const StreetPlan::Bay& bay = plan->bays[i];
+            site.parking.push_back({bay.name, bay.c, bay.yawDeg, bay.halfLen, bay.halfWid});
+        }
+        site.binPad.valid = plan->binPad.valid;
+        site.binPad.centre = plan->binPad.c;
+        site.binPad.yawDeg = plan->binPad.yawDeg;
+        site.street = plan;
+    }
     return site;
 }
 
@@ -605,11 +767,12 @@ void BuildScenery(const Config& cfg, const std::vector<BlockInfo>& blocks, MeshB
     b.maxCell = 0.75f;
     const size_t v0 = scene.mesh.vertices.size();
 
-    const ScenerySite site = ComputeSite(cfg, blocks);
+    ScenerySite site = ComputeSite(cfg, blocks);
 
     Ground g(cfg, blocks, site, b);
     g.Run();
     const size_t groundVerts = scene.mesh.vertices.size() - v0;
+    site.groundAt = [&g](float x, float z) { return g.SurfaceY(x, z); };
 
     if (!blocks.empty())
     {
@@ -631,6 +794,9 @@ void BuildScenery(const Config& cfg, const std::vector<BlockInfo>& blocks, MeshB
         b.uOff = b.vOff = 0;
         b.maxCell = 0.75f;
     };
+    resetBuilder();
+    // The street before everything else on the ground, so props and life see its curbs, porch and snow.
+    BuildStreet(cfg, site, b, scene, site.groundAt);
     resetBuilder();
     BuildSquare(cfg, site, b, scene);
     resetBuilder();

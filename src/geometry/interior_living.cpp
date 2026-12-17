@@ -1,0 +1,388 @@
+// interior_living.cpp - the living room behind the loggia (rooms[1]).
+//
+// Plan (block-local; see docs/agent-reports/interior.md): balcony door and window in the loggia wall
+// (z = z0), the hall door in the corridor wall (z = z1) near the kitchen wall. A sofa-bed along the
+// kitchen wall (x = x0) under a wall carpet; the wall unit ("stenka") along the far wall (x = x1) with a
+// wardrobe, a TV niche under a glass crockery case, and open book shelves; a wooden-armed armchair by
+// the window; a rug; radiator and riser under the window; floor-length drapes and a net curtain;
+// a three-arm chandelier with glass tulips.
+#include "geometry/interior_rooms.h"
+#include <cmath>
+#include <string>
+
+namespace sw::geo::interior {
+
+namespace {
+constexpr int kRadiatorSections = 7;
+constexpr float kRadiatorBottom = 0.12f;
+constexpr float kHeatPipeR = 0.0135f;
+constexpr float kChandelierDrop = 0.45f;
+
+// Sofa-bed ("sofa-book"), seat 420 mm
+constexpr float kSofaDepth = 0.86f, kSofaLen = 2.00f, kSofaSeatH = 0.43f, kSofaArmH = 0.58f, kSofaBackTop = 0.88f;
+// Wall unit: 450 mm deep, 2.10 m high, three 800 mm modules
+constexpr float kUnitDepth = 0.45f, kUnitH = 2.10f, kUnitModule = 0.80f, kPanel = 0.018f, kUnitPlinth = 0.06f;
+constexpr float kUnitLowerTop = 0.75f, kVitrineBottom = 1.30f, kShelfTopC = 1.60f;
+// Armchair (wooden arms on splayed legs, upholstered seat and back)
+constexpr float kChairW = 0.58f, kChairD = 0.54f, kChairSeatH = 0.40f, kChairArmH = 0.55f;
+
+constexpr float kGap = 0.003f;
+constexpr float kRiserFromWindow = 0.26f; // heating riser beside the window, behind the drape
+constexpr float kRodStandoff = 0.20f;   // floor-length curtains hang clear of the radiator and its pipes
+constexpr float kTulleStandoff = 0.165f; // inner rod of the two-row rod: the net curtain hangs between glass and drapes
+
+// Replace the metre uv of [from, end) with uv normalised over a carpet's extent.
+void CarpetUv(Kit& k, size_t from, const FlatPlan& plan, int axisU, float u0, float u1, int axisV, float v0, float v1)
+{
+    std::vector<Vertex>& vs = k.builder().mesh().vertices;
+    for (size_t i = from; i < vs.size(); ++i)
+    {
+        const V3 p = plan.xf.InvPoint({vs[i].pos.x, vs[i].pos.y, vs[i].pos.z});
+        vs[i].uv = {Clamp((p[axisU] - u0) / (u1 - u0), 0.0f, 1.0f), Clamp((p[axisV] - v0) / (v1 - v0), 0.0f, 1.0f)};
+    }
+}
+} // namespace
+
+RoomResult BuildLiving(Kit& k, const FlatPlan& plan, const Config& cfg)
+{
+    const Room& R = plan.rooms[1];
+    const float x0 = R.inner.mn.x, x1 = R.inner.mx.x, z0 = R.inner.mn.z, z1 = R.inner.mx.z;
+    const float F = R.inner.mn.y, C = R.inner.mx.y;
+    const Opening& bdoor = plan.openings[2];
+    const Opening& win = plan.openings[3];
+    const Opening& hall = plan.openings[4];
+    const uint64_t seed = HashU(plan.seed, 2);
+    const float baseCell = k.CellSize();
+
+    const Look paper = MakeLook(MAT_WALLPAPER, Colour(cfg, "living_wallpaper", {0.52f, 0.40f, 0.34f}), 0, kPaperStripe);
+    const Look ceiling = MakeLook(MAT_PLASTER, Colour(cfg, "ceiling", {0.74f, 0.73f, 0.69f}), 0, kPlasterWhitewash);
+    const Look floor = MakeLook(MAT_FLOORING, Colour(cfg, "living_floor", {0.36f, 0.22f, 0.11f}), 0, kFloorParquet);
+    const Look reveal = MakeLook(MAT_PLASTER, Colour(cfg, "reveal", {0.70f, 0.70f, 0.66f}), 0, kPlasterOilPaint);
+    const Look skirting = MakeLook(MAT_WOOD, Colour(cfg, "skirting", {0.22f, 0.12f, 0.06f}), 0.4f, kWoodPainted);
+    const Look board = MakeLook(MAT_WOOD, Colour(cfg, "window_board", {0.72f, 0.71f, 0.67f}), 0.35f, kWoodPainted);
+    const Look radPaint = MakeLook(MAT_ENAMEL, Colour(cfg, "radiator", {0.70f, 0.70f, 0.66f}), 0.45f);
+    const Look doorPaint = MakeLook(MAT_WOOD, Colour(cfg, "door_paint", {0.74f, 0.73f, 0.68f}), 0.4f, kWoodPainted);
+    const Look alu = MakeLook(MAT_METAL, {0.80f, 0.80f, 0.78f}, 0.35f);
+    const Look brass = MakeLook(MAT_METAL, {0.70f, 0.52f, 0.25f}, 0.35f);
+    const Look lacquer = MakeLook(MAT_WOOD, Colour(cfg, "stenka", {0.17f, 0.085f, 0.04f}), 0.25f, kWoodLacquer);
+    const Look lacquerIn = MakeLook(MAT_WOOD, Colour(cfg, "stenka", {0.17f, 0.085f, 0.04f}) * 1.2f, 0.5f, kWoodVeneer);
+    const Look sofaWood = MakeLook(MAT_WOOD, {0.22f, 0.12f, 0.06f}, 0.35f, kWoodVeneer);
+    const Look sofaFabric = MakeLook(MAT_FABRIC, Colour(cfg, "sofa", {0.30f, 0.17f, 0.10f}), 0, kFabricBoucle);
+    const Look pillow = MakeLook(MAT_FABRIC, Colour(cfg, "pillow", {0.45f, 0.36f, 0.14f}), 0, kFabricCheck);
+    const Look chairFabric = MakeLook(MAT_FABRIC, Colour(cfg, "armchair", {0.17f, 0.24f, 0.13f}), 0, kFabricBoucle);
+    const Look carpet = MakeLook(MAT_FABRIC, Colour(cfg, "wall_carpet", {0.32f, 0.05f, 0.04f}), 0, kFabricCarpet);
+    const Look rug = MakeLook(MAT_FABRIC, Colour(cfg, "rug", {0.10f, 0.09f, 0.16f}), 0, kFabricCarpet);
+    const Look drape = MakeLook(MAT_FABRIC, Colour(cfg, "living_curtain", {0.30f, 0.24f, 0.12f}), 0, kFabricPlain);
+    const Look tulle = MakeLook(MAT_GLASSWARE, Colour(cfg, "tulle", {0.80f, 0.80f, 0.77f}), kGlasswareTulle);
+    const Look rod = MakeLook(MAT_WOOD, {0.30f, 0.18f, 0.09f}, 0.4f, kWoodVeneer);
+    const Look tvBody = MakeLook(MAT_PLASTIC, {0.12f, 0.07f, 0.04f}, 0.35f);
+    const Look tvScreen = MakeLook(MAT_PLASTIC, {0.015f, 0.018f, 0.017f}, 0.06f);
+    const Look bakelite = MakeLook(MAT_PLASTIC, {0.05f, 0.04f, 0.035f}, 0.3f);
+    const Look porcelain = MakeLook(MAT_ENAMEL, {0.80f, 0.79f, 0.75f}, 0.15f);
+    const Look cobalt = MakeLook(MAT_ENAMEL, {0.08f, 0.12f, 0.40f}, 0.15f);
+    const Look crystal = MakeLook(MAT_GLASSWARE, {0.92f, 0.94f, 0.95f}, 0.02f);
+    const Look glassDoor = MakeLook(MAT_GLASSWARE, {0.88f, 0.92f, 0.90f}, kGlasswareClear);
+    const Look chandMetal = MakeLook(MAT_METAL, {0.72f, 0.56f, 0.30f}, 0.3f);
+    const Look tulipGlass = MakeLook(MAT_GLASSWARE, {0.95f, 0.90f, 0.78f}, 0.12f);
+
+    // ---- shell, hall door, threshold
+    BuildShell(k, plan, 1, {paper, ceiling, floor, reveal, skirting});
+    {
+        DoorSpec ds;
+        ds.name = "living_door";
+        ds.x0 = hall.box.mn.x;
+        ds.x1 = hall.box.mx.x;
+        ds.y0 = F;
+        ds.height = hall.box.mx.y - F;
+        ds.zFace = z1;
+        ds.thick = plan.bearingWall;   // the doorway is cut in the longitudinal bearing wall
+        ds.roomDir = -1;
+        ds.hingeAtX1 = false;
+        ds.leaf = doorPaint;
+        ds.frame = doorPaint;
+        ds.handle = alu;
+        ds.glass = doorPaint;
+        InteriorDoor(k, ds);
+        const float leafW = ds.x1 - ds.x0 - 0.06f;
+        k.Clearance("living_door_swing", {ds.x0 + 0.03f, F + 0.02f, z1 - leafW}, {ds.x0 + 0.03f + leafW, F + 2.0f, z1 - 0.06f});
+    }
+    {   // the balcony door (block joinery) swings into the room about its x0 jamb
+        const float w = bdoor.box.mx.x - bdoor.box.mn.x - 0.12f;
+        k.Clearance("living_balcony_door_swing", {bdoor.box.mn.x + 0.06f, F + 0.03f, z0 + 0.01f},
+                    {bdoor.box.mn.x + 0.06f + w, F + 2.0f, z0 + w});
+    }
+
+    // ---- window board, radiator, heating riser
+    WindowBoard(k, "living_window_board", win.box.mn.x, win.box.mx.x, win.box.mn.y, win.revealFrom - 0.01f, z0, board);
+    const Box3 rad =
+        Radiator(k, "living_radiator", 0.5f * (win.box.mn.x + win.box.mx.x), F + kRadiatorBottom, z0, kRadiatorSections, radPaint);
+    {
+        const float rx = win.box.mx.x + kRiserFromWindow, rz = z0 + 0.07f, hz = 0.5f * (rad.mn.z + rad.mx.z);
+        k.Begin("living_heating_pipes", "fixture");
+        k.Use(radPaint);
+        k.Tube({{rx, F, rz}, {rx, C, rz}}, kHeatPipeR, 8);
+        for (float y : {rad.mn.y + 0.045f, rad.mx.y - 0.045f})
+            k.Tube({{rx, y, rz}, {rx - 0.04f, y, hz}, {rad.mx.x - 0.01f, y, hz}}, kHeatPipeR, 8);
+        k.End();
+    }
+
+    // ---- sofa-bed under the wall carpet
+    {
+        const float sx0 = x0 + 0.02f, sx1 = x0 + kSofaDepth + 0.02f;
+        const float sz0 = z0 + 1.13f, sz1 = sz0 + kSofaLen;
+        k.Begin("living_sofa", "furniture");
+        k.Use(sofaWood);
+        k.UvAt({sx0, F, sz0});
+        k.Box({sx0, F, sz0}, {sx1, F + kSofaArmH, sz0 + 0.06f});
+        k.Box({sx0, F, sz1 - 0.06f}, {sx1, F + kSofaArmH, sz1});
+        k.Use(sofaFabric);
+        k.UvAt({sx0, F, sz0});
+        k.Box({sx0 + 0.03f, F + 0.07f, sz0 + 0.06f}, {sx1 - 0.03f, F + 0.25f, sz1 - 0.06f}, F_NZ | F_PZ);
+        k.Box({sx0 + 0.22f, F + 0.25f, sz0 + 0.06f}, {sx1 - 0.01f, F + kSofaSeatH, sz1 - 0.06f}, F_NZ | F_PZ | F_NY);
+        const float tilt = 8.0f * (kPi / 180.0f);
+        const V3 ay{-std::sin(tilt), std::cos(tilt), 0}, ax{std::cos(tilt), std::sin(tilt), 0};
+        const float bh = 0.5f * (kSofaBackTop - 0.25f) / std::cos(tilt) - 0.01f;
+        k.OBox({sx0 + 0.13f, F + 0.25f + bh * std::cos(tilt), 0.5f * (sz0 + sz1)}, ax, ay, {0, 0, 1}, {0.095f, bh, 0.5f * kSofaLen - 0.06f},
+               F_NZ | F_PZ);
+        k.Use(pillow);
+        for (int i = 0; i < 2; ++i)
+        {
+            const float pz = sz0 + 0.35f + 1.2f * static_cast<float>(i);
+            const float a = (20.0f + 10.0f * static_cast<float>(i)) * (kPi / 180.0f);
+            const V3 py{-std::sin(a), std::cos(a), 0}, px{std::cos(a), std::sin(a), 0};
+            k.OBox({sx0 + 0.32f, F + kSofaSeatH + 0.19f, pz}, px, py, {0, 0, 1}, {0.06f, 0.19f, 0.19f});
+        }
+        k.End();
+        // wall carpet: knotted-pile pattern on normalised uv
+        k.Begin("living_wall_carpet", "fixture");
+        const size_t cs = k.VertexCount();
+        const float cz0 = sz0 + 0.10f, cz1 = sz1 - 0.10f, cy0 = F + 0.92f, cy1 = cy0 + 1.40f;
+        k.Use(carpet);
+        k.Box({x0, cy0, cz0}, {x0 + 0.012f, cy1, cz1}, F_NX);
+        CarpetUv(k, cs, plan, 2, cz0, cz1, 1, cy0, cy1);
+        k.End();
+    }
+
+    // ---- rug in the middle of the floor
+    {
+        k.Begin("living_rug", "furniture");
+        const size_t rs = k.VertexCount();
+        const float rx0 = x0 + 0.93f, rx1 = rx0 + 1.30f, rz0 = z0 + 1.18f, rz1 = rz0 + 1.80f;
+        k.Use(rug);
+        k.Box({rx0, F, rz0}, {rx1, F + 0.006f, rz1}, F_NY);
+        CarpetUv(k, rs, plan, 0, rx0, rx1, 2, rz0, rz1);
+        k.End();
+    }
+
+    // ---- wall unit (stenka) along the far wall
+    const float ux0 = x1 - kUnitDepth, ufront = ux0 + kPanel, ua = z0 + 0.93f;
+    const float ub = ua + kUnitModule, uc = ub + kUnitModule, ud = uc + kUnitModule;
+    const float yTop = F + kUnitH;
+    {
+        k.Begin("living_stenka", "furniture");
+        k.Use(lacquer);
+        k.UvAt({ux0, F, ua});
+        k.Box({ufront + 0.02f, F, ua + kPanel}, {x1, F + kUnitPlinth, ud - kPanel}, F_PX);
+        k.Box({ufront, F, ua}, {x1, yTop - kPanel, ua + kPanel}, F_PX);
+        k.Box({ufront, F, ud - kPanel}, {x1, yTop - kPanel, ud}, F_PX);
+        k.Box({ufront, yTop - kPanel, ua}, {x1, yTop, ud}, F_PX);
+        for (float zd : {ub, uc}) k.Box({ufront, F + kUnitPlinth, zd - 0.5f * kPanel}, {x1 - 0.015f, yTop - kPanel, zd + 0.5f * kPanel});
+        k.Use(lacquerIn);
+        k.Box({x1 - 0.015f, F + kUnitPlinth, ua + kPanel}, {x1, yTop - kPanel, ud - kPanel}, F_PX | F_NZ | F_PZ);
+        // horizontal panels: bottoms, the TV shelf, the vitrine floor and shelves, module C shelves
+        auto shelf = [&](float za, float zb, float y) {
+            k.Box({ufront, y - 0.5f * kPanel, za + 0.5f * kPanel}, {x1 - 0.015f, y + 0.5f * kPanel, zb - 0.5f * kPanel}, F_NZ | F_PZ | F_PX);
+        };
+        k.Use(lacquer);
+        for (float za : {ua + 0.5f * kPanel, ub, uc}) shelf(za, za + kUnitModule - (za == ua + 0.5f * kPanel ? 0.5f * kPanel : 0.0f), F + kUnitPlinth + 0.5f * kPanel);
+        shelf(ub, uc, F + kUnitLowerTop);
+        shelf(ub, uc, F + kVitrineBottom);
+        shelf(uc, ud - 0.5f * kPanel, F + kUnitLowerTop);
+        shelf(uc, ud - 0.5f * kPanel, F + 1.17f);
+        shelf(uc, ud - 0.5f * kPanel, F + kShelfTopC);
+        k.Use(lacquerIn);
+        for (float y : {F + 1.56f, F + 1.82f}) shelf(ub, uc, y);
+        // fronts: wardrobe doors (A), lower doors (B), drawers (C), top doors (C)
+        auto door = [&](float za, float zb, float ya, float yb, int handleSide) {
+            k.Use(lacquer);
+            k.Box({ufront - kPanel, ya + kGap, za + kGap}, {ufront, yb - kGap, zb - kGap}, F_PX);
+            k.Use(brass);
+            const float hz = handleSide < 0 ? za + 0.04f : (handleSide > 0 ? zb - 0.04f : 0.5f * (za + zb));
+            const float hy = handleSide == 0 ? yb - 0.06f : std::min(0.5f * (ya + yb), F + 1.1f);
+            if (handleSide == 0)
+                k.Tube({{ufront - kPanel, hy, hz - 0.05f}, {ufront - kPanel - 0.022f, hy, hz - 0.05f}, {ufront - kPanel - 0.022f, hy, hz + 0.05f},
+                        {ufront - kPanel, hy, hz + 0.05f}},
+                       0.005f, 6);
+            else
+                k.Tube({{ufront - kPanel, hy - 0.08f, hz}, {ufront - kPanel - 0.022f, hy - 0.08f, hz}, {ufront - kPanel - 0.022f, hy + 0.08f, hz},
+                        {ufront - kPanel, hy + 0.08f, hz}},
+                       0.005f, 6);
+        };
+        const float zam = 0.5f * (ua + ub), zbm = 0.5f * (ub + uc), zcm = 0.5f * (uc + ud);
+        door(ua, zam, F + kUnitPlinth, yTop - kPanel, 1);
+        door(zam, ub, F + kUnitPlinth, yTop - kPanel, -1);
+        door(ub, zbm, F + kUnitPlinth, F + kUnitLowerTop, 1);
+        door(zbm, uc, F + kUnitPlinth, F + kUnitLowerTop, -1);
+        const float dh = (kUnitLowerTop - kUnitPlinth) / 3.0f;
+        for (int i = 0; i < 3; ++i)
+            door(uc, ud, F + kUnitPlinth + dh * static_cast<float>(i), F + kUnitPlinth + dh * static_cast<float>(i + 1), 0);
+        door(uc, zcm, F + kShelfTopC, yTop - kPanel, 1);
+        door(zcm, ud, F + kShelfTopC, yTop - kPanel, -1);
+        // glazed vitrine doors: lacquered frames, glass emitted after the crockery below
+        k.Use(lacquer);
+        for (int d = 0; d < 2; ++d)
+        {
+            const float za = d == 0 ? ub : zbm, zb = d == 0 ? zbm : uc, ya = F + kVitrineBottom, yb = yTop - kPanel;
+            const float fw = 0.035f;
+            k.Box({ufront - kPanel, ya + kGap, za + kGap}, {ufront, ya + fw, zb - kGap}, F_PX);
+            k.Box({ufront - kPanel, yb - fw, za + kGap}, {ufront, yb - kGap, zb - kGap}, F_PX);
+            k.Box({ufront - kPanel, ya + fw, za + kGap}, {ufront, yb - fw, za + fw}, F_PX);
+            k.Box({ufront - kPanel, ya + fw, zb - fw}, {ufront, yb - fw, zb - kGap}, F_PX);
+        }
+        k.End();
+    }
+
+    // TV in the niche
+    {
+        const float tz0 = ub + 0.12f, tz1 = tz0 + 0.56f, ty0 = F + kUnitLowerTop + 0.5f * kPanel, ty1 = ty0 + 0.44f;
+        const float tx0 = ufront + 0.035f, tx1 = x1 - 0.02f;
+        k.Begin("living_tv", "appliance");
+        k.Use(tvBody);
+        k.Box({tx0, ty0, tz0}, {tx1, ty1, tz1});
+        k.Use(tvScreen);
+        k.Box({tx0 - 0.006f, ty0 + 0.05f, tz0 + 0.03f}, {tx0, ty1 - 0.05f, tz1 - 0.12f}, F_PX);
+        k.Use(MakeLook(MAT_PLASTIC, {0.35f, 0.33f, 0.30f}, 0.4f));
+        k.Box({tx0 - 0.004f, ty0 + 0.05f, tz1 - 0.11f}, {tx0, ty1 - 0.05f, tz1 - 0.02f}, F_PX);
+        k.Use(bakelite);
+        for (int i = 0; i < 3; ++i)
+            k.Lathe({tx0 - 0.004f, ty1 - 0.10f - 0.07f * static_cast<float>(i), tz1 - 0.065f}, {-1, 0, 0}, {0, 1, 0},
+                    {{0.014f, 0}, {0.014f, 0.015f}, {0, 0.017f}}, 10);
+        k.End();
+    }
+
+    // Crockery and crystal in the vitrine (opaque first, glass after), then the vitrine glass.
+    {
+        k.Begin("living_crockery", "furniture");
+        const float yS[3] = {F + kVitrineBottom + 0.5f * kPanel, F + 1.56f + 0.5f * kPanel, F + 1.82f + 0.5f * kPanel};
+        const float t = 15.0f * (kPi / 180.0f);
+        const V3 plateAxis{-std::cos(t), std::sin(t), 0}, plateUp{std::sin(t), std::cos(t), 0};
+        for (int p = 0; p < 3; ++p)
+        {
+            const float pr = 0.105f;
+            const V3 c = V3{x1 - 0.06f, yS[0] + pr * std::cos(t) - 0.002f, ub + 0.16f + 0.24f * static_cast<float>(p)} - plateUp * 0.0f;
+            k.Use(p == 1 ? cobalt : porcelain);
+            k.Lathe(c, plateAxis, plateUp, {{0, 0}, {0.06f, 0}, {pr, 0.016f}, {pr, 0.02f}, {0.058f, 0.007f}, {0, 0.007f}}, 24);
+        }
+        k.End();
+        for (int i = 0; i < 3; ++i)
+            Cup(k, "living_cup_" + std::to_string(i + 1), {ufront + 0.18f, yS[1], ub + 0.16f + 0.24f * static_cast<float>(i)},
+                i == 1 ? cobalt : porcelain, 180.0f);
+        k.Begin("living_crystal", "furniture");
+        k.Use(crystal);
+        k.Lathe({ufront + 0.20f, yS[2], ub + 0.40f},
+                {{0, 0}, {0.05f, 0}, {0.05f, 0.012f}, {0.02f, 0.03f}, {0.03f, 0.08f}, {0.055f, 0.20f}, {0.052f, 0.20f}, {0.027f, 0.08f},
+                 {0.017f, 0.032f}, {0, 0.032f}},
+                24);
+        for (int i = 0; i < 4; ++i)
+            k.Lathe({ufront + 0.17f, yS[2], ub + 0.12f + 0.07f * static_cast<float>(i) + (i > 1 ? 0.42f : 0.0f)},
+                    {{0, 0}, {0.026f, 0}, {0.03f, 0.09f}, {0.028f, 0.09f}, {0.024f, 0.004f}, {0, 0.004f}}, 16);
+        k.End();
+        k.Begin("living_vitrine_glass", "fixture");
+        k.Use(glassDoor);
+        for (int d = 0; d < 2; ++d)
+        {
+            const float za = d == 0 ? ub : 0.5f * (ub + uc), zb = d == 0 ? 0.5f * (ub + uc) : uc;
+            k.Rect({ufront - 0.5f * kPanel, F + kVitrineBottom + 0.035f, za + 0.035f},
+                   {ufront - 0.5f * kPanel, yTop - kPanel - 0.035f, zb - 0.035f}, {-1, 0, 0});
+        }
+        k.End();
+    }
+
+    // Books on the open shelves of module C.
+    {
+        int shelfNo = 0;
+        static const V3 kSpines[] = {{0.30f, 0.06f, 0.05f}, {0.08f, 0.14f, 0.22f}, {0.12f, 0.18f, 0.09f}, {0.40f, 0.30f, 0.14f},
+                                     {0.20f, 0.08f, 0.06f}, {0.55f, 0.50f, 0.40f}, {0.06f, 0.06f, 0.06f}, {0.25f, 0.20f, 0.30f}};
+        Rng rng(HashU(seed, 51));
+        for (float yb : {F + kUnitLowerTop + 0.5f * kPanel, F + 1.17f + 0.5f * kPanel})
+        {
+            k.Begin(shelfNo++ == 0 ? "living_books_low" : "living_books_high", "furniture");
+            float z = uc + 0.5f * kPanel + 0.01f;
+            const float zEnd = ud - kPanel - 0.02f - (yb > F + 1.0f ? 0.18f : 0.0f);
+            while (z < zEnd)
+            {
+                const float w = rng.Range(0.018f, 0.05f), h = rng.Range(0.17f, 0.30f), d = rng.Range(0.13f, 0.21f);
+                if (z + w > zEnd) break;
+                if (yb + h > (yb > F + 1.0f ? F + kShelfTopC : F + 1.17f) - 0.5f * kPanel - 0.01f) continue;
+                Look l = MakeLook(MAT_PLASTIC, kSpines[rng.IRange(0, 7)] * rng.Range(0.8f, 1.1f), 0.6f);
+                k.Use(l);
+                k.Box({ufront + 0.02f, yb, z}, {ufront + 0.02f + d, yb + h, z + w});
+                z += w + (rng.Chance(0.1f) ? rng.Range(0.002f, 0.01f) : 0.0005f);
+            }
+            k.End();
+        }
+        // a porcelain figurine on the upper shelf beside the books
+        k.Begin("living_figurine", "furniture");
+        k.Use(porcelain);
+        k.Lathe({ufront + 0.20f, F + 1.17f + 0.5f * kPanel, ud - kPanel - 0.10f},
+                {{0, 0}, {0.04f, 0}, {0.04f, 0.015f}, {0.025f, 0.03f}, {0.03f, 0.10f}, {0.018f, 0.14f}, {0.025f, 0.16f}, {0, 0.19f}}, 16);
+        k.End();
+    }
+
+    // ---- armchair by the window (facing the room)
+    {
+        const float ax1 = ux0 - 0.02f, ax0 = ax1 - kChairD, az0 = z0 + 0.30f, az1 = az0 + kChairW;
+        k.Begin("living_armchair", "furniture");
+        k.Use(sofaWood);
+        for (int i = 0; i < 4; ++i)
+        {
+            const float lx = (i & 1) ? ax1 - 0.05f : ax0 + 0.05f, lz = (i & 2) ? az1 - 0.05f : az0 + 0.05f;
+            const float sx = (i & 1) ? 0.02f : -0.02f, szz = (i & 2) ? 0.02f : -0.02f;
+            k.Tube({{lx + sx, F, lz + szz}, {lx, F + 0.23f, lz}}, 0.016f, 8, true);
+        }
+        k.Box({ax0 + 0.03f, F + 0.22f, az0 + 0.03f}, {ax1 - 0.03f, F + 0.27f, az1 - 0.03f});
+        for (float zs : {az0, az1 - 0.05f})
+        {
+            k.Box({ax0, F + kChairArmH - 0.03f, zs}, {ax1, F + kChairArmH, zs + 0.05f});
+            k.Box({ax0 + 0.02f, F + 0.27f, zs + 0.005f}, {ax0 + 0.06f, F + kChairArmH - 0.03f, zs + 0.045f}, F_NY | F_PY);
+            k.Box({ax1 - 0.06f, F + 0.27f, zs + 0.005f}, {ax1 - 0.02f, F + kChairArmH - 0.03f, zs + 0.045f}, F_NY | F_PY);
+        }
+        k.Use(chairFabric);
+        k.UvAt({ax0, F, az0});
+        k.Box({ax0 + 0.03f, F + 0.27f, az0 + 0.05f}, {ax1 - 0.03f, F + kChairSeatH, az1 - 0.05f}, F_NY | F_NZ | F_PZ);
+        const float t = 12.0f * (kPi / 180.0f);
+        const V3 by{std::sin(t), std::cos(t), 0}, bx{std::cos(t), -std::sin(t), 0};
+        k.OBox({ax1 - 0.10f, F + 0.66f, 0.5f * (az0 + az1)}, bx, by, {0, 0, 1}, {0.045f, 0.25f, 0.5f * kChairW - 0.06f}, F_NZ | F_PZ);
+        k.End();
+    }
+
+    // ---- chandelier
+    RoomResult res;
+    res.lampDrop = cfg.Num("interior", "living_lamp_drop", kChandelierDrop);
+    k.Cell(0.5f);
+    res.lamp = Chandelier(k, "living_chandelier", {0.5f * (x0 + x1), C, 0.5f * (z0 + z1)}, res.lampDrop, chandMetal, tulipGlass,
+                          HashU(seed, 61));
+    k.Cell(baseCell);
+
+    // ---- curtains: rod over the door and window, drapes at both ends, net curtain over part of the window
+    const float rodY = F + 2.42f;
+    const float rodX0 = x0 + 0.05f, rodX1 = win.box.mx.x + 0.45f;
+    CurtainRod(k, "living_curtain_rod", rodX0, rodX1, rodY, z0, rod, kRodStandoff, kTulleStandoff);
+    const float hang = rodY - 0.011f;
+    k.Begin("living_curtain_left", "fixture");
+    Drape(k, rodX0 + 0.04f, bdoor.box.mn.x - 0.02f, hang, F + 0.02f, z0 + kRodStandoff + 0.005f, 0.6f, 0.09f, drape, HashU(seed, 71));
+    k.End();
+    k.Begin("living_curtain_right", "fixture");
+    Drape(k, win.box.mx.x - 0.16f, rodX1 - 0.02f, hang, F + 0.02f, z0 + kRodStandoff + 0.005f, 0.6f, 0.09f, drape, HashU(seed, 72));
+    k.End();
+    k.Begin("living_tulle", "fixture");
+    Drape(k, win.box.mx.x - 0.71f, win.box.mx.x - 0.18f, rodY - 0.008f, F + 0.90f, z0 + kTulleStandoff, 0.9f, 0.05f, tulle,
+          HashU(seed, 73));
+    k.End();
+
+    // ---- walking route from the hall door to the balcony door
+    k.Clearance("living_route", {x0 + kSofaDepth + 0.05f, F + 0.02f, rad.mx.z + 0.03f}, {x0 + kSofaDepth + 0.95f, F + 1.95f, z1 - 0.06f});
+    return res;
+}
+
+} // namespace sw::geo::interior

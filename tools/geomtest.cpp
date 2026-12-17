@@ -446,7 +446,8 @@ void Validate(const SceneGeometry& g, const Expect& e, Report& r)
     {
         const PointLight& l = g.lights[i];
         if (!Finite(l.pos) || !Finite(l.color) || !Finite(l.range) || !Finite(l.intensity) || !Finite(l.flickerChannel) ||
-            !(l.range > 0) || l.intensity < 0 || l.color.x < 0 || l.color.y < 0 || l.color.z < 0 || l.flickerChannel >= 4.0f)
+            !(l.range > 0) || l.intensity < 0 || l.color.x < 0 || l.color.y < 0 || l.color.z < 0 ||
+            l.flickerChannel > static_cast<float>(LIGHT_CHANNEL_HERO))  // 0..3 flicker signals, 4 = hero window
             r.Fail("light_invalid", "light %zu pos %s range %.2f intensity %.2f colour %s flicker %.1f", i, FmtP(l.pos).c_str(),
                    l.range, l.intensity, FmtP(l.color).c_str(), l.flickerChannel);
         ch0 |= l.flickerChannel == 0.0f;
@@ -581,7 +582,7 @@ void PrintStats(const SceneGeometry& g)
                     l.flickerChannel < 0 ? "steady" : Fmt("ch %.0f", l.flickerChannel).c_str());
     }
     int byCh[5] = {};
-    for (const PointLight& l : g.lights) ++byCh[l.flickerChannel < 0 ? 4 : std::clamp(static_cast<int>(l.flickerChannel), 0, 3)];
+    for (const PointLight& l : g.lights) ++byCh[l.flickerChannel < 0 ? 4 : std::clamp(static_cast<int>(l.flickerChannel), 0, 3)];  // hero (4) counts with 3
     std::printf("  steady %d, ch0 %d, ch1 %d, ch2 %d, ch3 %d\n", byCh[4], byCh[0], byCh[1], byCh[2], byCh[3]);
 
     std::printf("\nMarkers: %zu\n", g.markers.size());

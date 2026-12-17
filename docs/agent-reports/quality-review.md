@@ -1,0 +1,264 @@
+# Quality and realism review (track: qa)
+
+Status: **INTERIM, 2026-12-16, about 19:30.** The interior and street build tracks are still working in the same
+tree. Everything said here about their work describes the files on disk at the time of review, not finished work.
+
+- **Interior:** I built and measured a snapshot: HEAD plus the interior files and `data/scene.cfg`, copied at 19:08 into a
+  scratch export of HEAD.
+- **Street:** I reviewed it from source and its report only. The shared tree did not compile during this session:
+  `src/geometry/street_plan.cpp(197)`, where `StreetPlan::Drop` is both a member function and a nested struct.
+- **Baseline:** the earlier capture set was taken at cd936a2. Its render hash matched HANDOFF (`960c5c73...`).
+
+## 1. What this track delivers
+
+| Path | What it is |
+|---|---|
+| `docs/standards/realism-reference.md` | Yardsticks R-01..R-62 with sources (SNiP, GOST, the II-49/P-44 series, NKBA, vehicle specs), uncertainty, decisions and gaps |
+| `data/realism_limits.cfg` | The same limits as machine-readable INI, read by `layoutcheck` and the review scripts |
+| `tools/layoutcheck.cpp` | Checks the semantic layout records (`layoutBoxes`, `layoutPaths`) against the scene's real triangles. Registered in `tools/tests.cfg` as `[test.layoutcheck]` (ci = 1) |
+| `tools/review/swreview.py` | Shared helpers: INI reader, engine runner, log parser, PNG reader and writer, camera projection |
+| `tools/review/captures.py` | Fixed capture sets: views, director shots, a lateral parallax sweep, a walk to the entrance, determinism |
+| `tools/review/perf.py` | Per-pass CPU and GPU timings, the median of N runs, compared against a baseline |
+| `tools/review/pixelcheck.py` | Image statistics, plus a parallax sweep that tells a flat card from real depth behind the hero window |
+| `tools/review/probes.cfg` | Hand-placed probe paths, for routes the build tracks have not yet recorded |
+| `tools/review/baseline_perf_2026-12-16_rtx5070.json` | Tracked copy of the perf baseline (`review/` is gitignored) |
+| `data/scene.cfg` `[view.qa_*]` | Six review cameras: hero grazing (now from the right, since the stair tower blocks the left), hero from the ground, inside the hero window, entrance door, porch side, curb walk |
+| `review/qa/**` (gitignored, local only) | Test logs, scene exports, `baseline-2026-12-16/` and `interim-interior-1908/` capture sets, `baseline_perf.json` |
+
+### 1.1 layoutcheck
+
+```
+layoutcheck [--cfg data/scene.cfg] [--limits data/realism_limits.cfg] [--json out.json] [--export scene.json]
+            [--probes tools/review/probes.cfg] [--verbose] [--timing] [--with-selftest]
+layoutcheck --selftest
+```
+
+The exit code is the number of failing rows (100 means a usage error). The tool calls `BuildScene` with its stdout
+muted, builds its own deterministic BVH over all opaque and transparent triangles, then runs these checks:
+
+| Row | Checks |
+|---|---|
+| box.sanity | Finite values and known kinds. A box that is flat in exactly one axis (a pane) is a warning. |
+| box.dimensions | The `[dim.*]` ranges, matched by kind and name substrings: ceiling, room area and depth, worktop, appliances, radiator, door leaf, sill board, clearance depths, parking bay, play and bin areas. |
+| box.containment | Objects and clearances lie inside a room. Objects set in a wall opening (`[containment] exempt`) are skipped. A window board's reveal counts as room (`host`, `host_rise`). |
+| box.overlap | Oriented-box penetration between furniture and appliances. Pairs in `[overlap] allow` may overlap: things standing on or stored in another object. |
+| box.clearance | Clearance volumes (walk zones, door and appliance swings, chair pull-out) contain no triangle. |
+| box.support | Floor objects stand on an up-facing surface, wall items touch a wall and ceiling items a ceiling. On failure it reports how far the nearest surface below is. |
+| path.sanity, path.width | Width and clear height for each path kind. For vehicles, `width` is the swept envelope as `interfaces.h` defines it. |
+| path.envelope | A box swept along the path, `width` × clear height above the sampled ground, stays free of triangles. |
+| path.steps, path.slope | Riser heights, running slope over 1 m, and cross slope. |
+| path.turning | Fillet radius against the vehicle's minimum radius, and swept width including off-tracking. |
+| site.distances | Play area, bin area and parking against windows and entrances (SNiP 2.07.01-89, SanPiN 42-128-4690-88). |
+| site.lighting | Walk paths against outdoor lamps. Warnings only. |
+| scene.config | Floor height, curb height, path widths and courtyard size in `scene.cfg`. |
+
+`--with-selftest` is the CI form. It first runs the synthetic scene with planted faults: floating shelf, overlapping
+units, stove outside its room, blocked fridge door, sharp car corner, 0.3 m riser, 10 % ramp. Each mismatch counts
+as a failure, so the detectors cannot rot silently. Its last line, which `run_tests.py` prints, states the case
+plainly. With no records yet:
+`layoutcheck: pass (0 failing checks; 0 boxes, 0 paths; nothing to check yet; selftest passed)`.
+
+### 1.2 Captures, perf and pixels (standard library, `python -I`)
+
+- `python -I tools/review/captures.py --label NAME [--build DIR] [--sets views,shots,lateral,walk,determinism] [--reanalyse]`
+  writes `review/qa/NAME/`: PNGs, the log of each run, `timings.json`, `pixel.json`, `scene_export.json` and an
+  `index.html` contact sheet.
+- `python -I tools/review/perf.py [--build DIR] [--out f.json] [--save-baseline]` renders five fixed shots, five
+  runs each at warmup 30, and prints the median, minimum and maximum per pass. It exits 1 when a pass is more than
+  15 % and 0.05 ms slower than the baseline. Without `review/qa/baseline_perf.json` it compares with the tracked
+  RTX 5070 copy.
+- `python -I tools/review/pixelcheck.py sweep review/qa/NAME/lateral/sweep.json` rectifies the hero glass in nine
+  side-stepped frames and estimates the depth layers behind it. It exits 1 on a flat card or a clipped image.
+
+## 2. Test results
+
+| Tree | Result |
+|---|---|
+| Shared working tree, `tools\build.cmd build-qa` | **Does not compile**: 21 errors in `street_plan.cpp` (street track, mid-edit), log in `review/qa/tests/build_shared.txt`. `layoutcheck.cpp` itself compiles. |
+| HEAD + qa files only (scratch export), `build.cmd build-ci` | 0 warnings. `python -I tools/run_tests.py build-ci`: **9/9 passed** (geomtest, aotest, scenetracktest, directortest, scenerytest, propstest, treetest, squaretest, layoutcheck). layoutcheck: "pass (0 failing checks; 0 boxes, 0 paths; nothing to check yet; selftest passed)" |
+| HEAD + interior snapshot 19:08 + qa | Build has 0 warnings. `layoutcheck --with-selftest`: **FAIL, 5 rows, 76 boxes, 0 paths, selftest passed**. With `[interior] enabled = 0` it passes with "nothing to check yet". |
+| Baseline (cd936a2, earlier today) | All tests pass. rendertest identical (SHA 960c5c734f7b...). The real-scene layoutcheck has nothing to check. With `--probes`, 4 rows fail (section 4.2). |
+| `python -I tools/ci/check_pr.py --track qa --head WORKTREE` | rc 1, 41 problems. All but one concern other tracks' uncommitted files or their `scene.cfg` and `tests.cfg` sections. The one that concerns my own change is a **false positive in check_pr**: appending `[test.layoutcheck]` after a blank line counts as a change to the section above it (section 6, C-1). I confirmed it against the base `tests.cfg`. My `[view.qa_*]` block no longer trips it; I removed my comment line above the first header. Log: `review/qa/tests/check_pr_qa.txt`. |
+
+## 3. Measurements
+
+Hardware: NVIDIA GeForce RTX 5070. Resolution 1280 × 720. Perf numbers are the median of 5 runs at warmup 30;
+GPU times in ms.
+
+| Shot | Baseline total GPU | Interior snapshot total GPU | Change | Notes |
+|---|---:|---:|---:|---|
+| shot 0 @ 7 s | 1.190 | 1.184 | −0.006 | |
+| shot 2 @ 10.5 s | 0.973 | 0.932 | −0.041 | transparent pass +0.016 |
+| hero_closeup | 0.831 | **1.205** | **+0.374** | scene +0.243, transparent +0.127 |
+| entrance_approach | 1.007 | 0.984 | −0.023 | |
+| qa_hero_from_ground | 0.822 | 0.933 | +0.111 | |
+
+The hero_closeup increase is the expected cost of real rooms and is well inside the 2.2 ms warning level.
+`perf.py` flags it as a regression, so re-baseline (`--save-baseline`) when the interior is accepted.
+
+| Scene | Baseline | Interior snapshot |
+|---|---:|---:|
+| Vertices | 1,039,690 | 1,092,737 |
+| Opaque triangles | 725,243 | 760,665 |
+| Transparent triangles | 0 | 8,496 |
+| Lights | 26 | 28 |
+| Markers | 10 | 12 |
+| BuildScene | 2.7 s | 3.0 s |
+
+Files: `review/qa/baseline_perf.json` and `review/qa/interim-interior-1908/perf.json`.
+
+**Determinism:** hero_closeup and lateral_00 are byte-identical across warmups, in both sets.
+
+**Hero window parallax**, from `pixelcheck sweep`. "Nearest" is the nearest depth layer, "second" the next one
+behind it, and MAD is measured at zero shift. All depths are behind the glass.
+
+| Band | Baseline nearest | Baseline second | Baseline MAD | Interior nearest | Interior second | Interior MAD |
+|---|---|---|---:|---|---|---:|
+| Bottom | 0.08–0.13 m | 0.6 m, 1.6–4.3 m | 10–24 | 0.17 m | 2.2 m | 35 |
+| Middle | 0.08–0.13 m | 0.6 m, 1.6–4.3 m | 10–24 | 0.22 m | 2.0 m | 35 |
+| Top | 0.08–0.13 m | 0.6 m, 1.6–4.3 m | 10–24 | 0.04 m | 1.6 m | 10 |
+
+In the baseline every band was dominated by the curtain plane at 0.10 m. In the snapshot the lower and middle bands
+show the sill objects and the room about 2 m back. This is real depth, not a card.
+
+## 4. Findings
+
+Severity:
+
+- **S1:** breaks believability at the hero distance, or is physically impossible.
+- **S2:** clearly wrong to an attentive viewer.
+- **S3:** polish, or a record or metadata problem.
+
+### 4.1 Interior (interim, snapshot 19:08; the interior track is still working)
+
+What improved: a real kitchen and living room now stand behind bays 3 and 4. They contain a fridge, stove, sink
+unit, cupboards, a table with oilcloth, a radiator with risers, jars and pot plants on a real sill board, a
+glazed door, curtains and tulle. There are 76 layout records.
+
+- **Kitchen:** 2.86 × 2.95 m = 8.4 m², ceiling 2.64 m (R-01, R-03 pass).
+- **Fixed from the baseline:** the hero window now shows a kitchen; the hero flat avoids the stair bay; the sill
+  clutter is geometry, not a decal.
+- **Captures:** `review/qa/interim-interior-1908/` (`views/qa_hero_inside.png`, `views/hero_closeup.png`).
+- **layoutcheck log:** `review/qa/interim-interior-1908/checks/lc_interior.txt`.
+
+| # | Sev | Finding | Evidence | Fix |
+|---|---|---|---|---|
+| I-1 | **S1** | **The hero window no longer reads as lit from the courtyard.** From below you see the kitchen ceiling, which is black (I-3). The window turned from warm amber to grey-blue. | `qa_hero_from_ground`, panes (614–664, 342–368): mean RGB (116, 97, 80), luma 99.8 → (79, 73, 71), luma 73.8. Side-by-side crop (before \| after): `review/qa/interim-interior-1908/checks/hero_from_ground_before_after.png`. | Light the upper room: a translucent or open-top shade (up-light), a bounce fill for the interior, or a baked irradiance term. Recheck this view; the director's focal point must read from the ground. |
+| I-2 | S2 | **Aloe leaves pass through the glass.** The aloe's box reaches z = 0.12, and leaf triangles (`plastic`) lie at z 0.115–0.15, on the street side of the glass plane at z ≈ 0.155. The geranium reaches 0.15. | layoutcheck box.containment; probe slabs over x 10.44–10.72: `plastic x12` at z 0.115–0.135 | Clamp the plants' leaf spread in z to the board's front edge minus 1 cm (`PotPlantAloe` squashes but does not clamp). Pot centre `sz = z0 − 0.05` is too close to the glass. |
+| I-3 | S2 | **The upper room is black, with a hard curved terminator.** The shaded pendant gets no bounce light, so the ceiling and upper walls stay unlit and a sharp arc runs across the walls. This reads as CG, not as a lit kitchen. | `views/qa_hero_inside.png`, `views/hero_closeup.png` | The same remedy as I-1. A real room under a 60–100 W shaded bulb still has a dim ceiling from floor and wall bounce. |
+| I-4 | S2 | **The living room is 2.86 × 4.41 m = 12.6 m².** That is below R-05 (≥ 16 m² for the common room of a 2+ room flat in SNiP 2.08.01-89 §2.4; II-49 plans show 18–19 m²). | box.dimensions, `living_room` | Make it the bedroom (8–16 m², and then a stenka plus sofa-bed is still period-plausible), or deepen or widen it toward 16 m². |
+| I-5 | S3 | **Window boards rest on nothing.** There is no up-facing surface within 1 m below their centre, because the panel under the reveal is hollow. It shows only as a slit between frame and board. | box.support, `kitchen_window_board`, `living_window_board` | Close the reveal bottom under the board, or seat the board on the panel's sill face. |
+| I-6 | S3 | The stool pull-out zone is only 0.38 × 0.36 m. A seated person needs at least 0.6 m from the table edge (R-21). There is 1.63 m free between the counter front (x 9.67) and the table (x 11.30). | box.dimensions, `kitchen_stool_pullout` | Make the clearance 0.6–0.75 m deep from the table edge. |
+| I-7 | S3 | Two records clash with their own objects. `kitchen_fridge_swing` starts 3 cm inside the fridge box and catches its own handle (22 metal triangles near (9.72, 19.21, 2.68)). `living_route` runs over the radiator (enamel near (13.86, 18.68, 1.66)). | box.clearance | Start the swing at the fridge front (box max x). End the route at the radiator face, z ≥ 1.70. |
+| I-8 | S3 | `living_books` and `living_figurine` interpenetrate by 7 cm. | box.overlap | Move the figurine onto a free shelf length. |
+| I-9 | S3 | The curtains read as rigid card: identical, regular pleats with sharp folds. The tulle is a set of thin vertical lines. | `qa_hero_inside.png` | Vary pleat width and depth, sag the hem, add a soft edge. Give the tulle a visible weave or opacity. |
+| I-10 | S3 | The flat pairing elsewhere is still per-wall (`block_gen` FlatFor pairs bays (4,5)). Bay 5's mapped "flat" therefore includes the modelled living room, and the back facade disagrees with the courtyard facade. | `block_gen.cpp` FlatFor | Derive the mapped flats from a per-section plan that both facades share, with the stair and then flats either side. |
+| I-11 | info | Kitchen door route 0.81 m wide, below the comfortable 0.85 m (warning). Planar `living_vitrine_glass` (correct). | layoutcheck warnings | None needed. |
+| I-12 | info | Indoor shading: the lamp's static shadow cube works (plant shadows fall on the outer tin sill). Contact shading comes from the short-range interior AO bake. | captures | Keep it. |
+
+Withdrawn from the earlier list: the hollow shell (true now only outside the hero flat); the random room type
+(the hero is a kitchen); the shader room size (the hero is modelled); the planar sill clutter (now real objects).
+
+### 4.2 Street (interim; source review only, not built)
+
+On paper the street track's plan (`src/geometry/street.h`, `docs/agent-reports/street.md`) addresses the main
+baseline problems:
+
+- a public street at x = 58;
+- a 5.5 m two-lane drive 5.0–10.5 m from the facade, which fits SNiP 2.07.01-89's fire-access strip of 5–8 m;
+- a 1.5 m sidewalk raised 0.15 m;
+- dropped curbs at 0.015 m;
+- 2.5 × 5 m bays 10.5 m or more from the facade (Table 10: ≥ 10 m);
+- a bin pad 25 m or more from windows and 72 m from entrance_2 (SanPiN: 20–100 m);
+- an 18 × 16 m turning area, ploughed banks and inlets at the gutter lows;
+- a porch with landing, steps, canopy, light, bench, bin and intercom;
+- walk, accessible, car, refuse_truck and fire_access records.
+
+| # | Sev | Finding | Evidence | Fix |
+|---|---|---|---|---|
+| S-1 | S1 (process) | The tree does not build while the street track is mid-edit, so nothing else can be verified in the shared tree. | `review/qa/tests/build_shared.txt` | Rename the `Drop` struct (`DropCurb`) or the query. Agents should keep the shared tree compiling between steps, or work in a worktree (section 6, C-9). |
+| S-2 | S2 (predicted) | **Car paths are too narrow on curves.** Their swept band is 2.2 m. At the 4.8–6 m radii they use, a VAZ-2101 (2.424 m wheelbase) off-tracks 0.5–0.65 m, so it needs about 2.6–2.7 m with 0.2 m margins. | `street_plan.cpp:841`; R-57; layoutcheck path.turning | Widen car paths on arcs, or record the band as 2.7 m. |
+| S-3 | S2 (predicted) | **Refuse-truck paths are too narrow on curves.** Their band is 3.4 m. At R 7.2–8 m a GAZ-53A (3.70 m wheelbase) off-tracks 0.9–1.0 m, so it needs about 3.7–3.8 m. | `street_plan.cpp:854-866`; R-58 | Widen the turn paths to 3.8 m, or justify zero margins. |
+| S-4 | S3 | The accessible route stops 5 cm before the porch riser. The door is reached only up two 0.15 m risers, with no ramp or pram rails. That is period-correct before SNiP 35-01-2001, but the facade is set in the 2000s. | `street_plan.cpp:826` | Add the 2000s pram rails (two channels) the street report mentions, or state the choice. |
+| S-5 | S1 (baseline, open until built) | The baseline courtyard is a 160 × 230 m asphalt field. The entrance is a rusty plate with no leaves, frame or intercom. The pram probe fails at the curb (53 mm jump at (7.5, 0.08, −3.05)) and at the porch. | `review/qa/tests/layoutcheck_probes.txt`; baseline captures | To be rechecked with `layoutcheck --probes tools/review/probes.cfg` and the street's own records once it builds. |
+| S-6 | S2 (baseline) | Props obstruct the walking line on the verge between entrances: 0.78 m objects at x −9.05 and −7.65, 0.68 m at x −4.0, cloth at (−6.01, 0.23, −2.16); cross slope 9.6 %. A car or kiosk blocks a drive at z −7 near x 30.5. | layoutcheck_probes | Recheck after the street lands. Probes are in `tools/review/probes.cfg`. |
+| S-7 | S3 (baseline) | A loose slab lies on the asphalt in front of the porch (`walk/walk_08.png`); a bare pole stands mid-asphalt (`walk_00.png`); the snow has camouflage-like blotches; a square lamp is mounted at 3.44 m. | baseline captures | Recheck after the street lands. |
+
+### 4.3 Rest
+
+| # | Sev | Finding | Evidence | Fix |
+|---|---|---|---|---|
+| G-1 | S3 | Moire on the corrugated garage texture at distance. | `baseline-2026-12-16/shots/shot0_t7.png`, left | Mip bias, or a lower-frequency normal map at distance. |
+| G-2 | info | The engine log keeps 4 sampled frames at the default warmup, which is too noisy for regression. | stalwart.log | Use `perf.py` (warmup 30, 5 runs). |
+| G-3 | S3 | The occupation period was inconsistent: PVC windows, dishes and AC units against 1980s interiors. | facade captures | Settled in my reference as "built 1965–1985, furnished in the 1970s–80s, occupied into the 2000s", which matches `interior_plan.h`. The coordinator should confirm it in HANDOFF. |
+| G-4 | S3 | `block_gen.cpp` has CRLF line endings in the working copy (git warns on diff). | `git diff` | Keep LF (the repo convention). |
+
+## 5. Requests to the coordinator
+
+1. **Fix check_pr's section attribution** (section 6, C-1). Until then, a qa-only PR that appends `[test.layoutcheck]`
+   in the file's normal style fails the owner check.
+2. **Document the yaw convention** in `interfaces.h`: `LayoutBox::yawDegrees` follows `Xform::RotY`, so local +X
+   maps to world (cos a, 0, −sin a). The interior track uses it this way (`Kit::LayoutRaw`) and layoutcheck
+   assumes it.
+3. **Make declared contacts part of the contract.** The interior track keeps its own list (`DeclaredContacts` in
+   `interior.cpp`) and layoutcheck keeps another (`[overlap] allow`). An optional `restsOn` / `inside` field on
+   `LayoutBox` would give one source of truth.
+4. **Expose the AO BVH** (`ao_bake.cpp`, anonymous namespace) through a small header, so that layoutcheck,
+   interiortest and AO share one ray caster.
+5. **Decide the interior lighting model** (I-1, I-3). It affects the director's hero framing and probably needs a
+   shader-hook or engine change: an interior fill, or a baked bounce.
+6. **Confirm the occupation period** in HANDOFF (G-3).
+7. **Ask the street track to keep the tree compiling** (S-1).
+8. Once the interior and street are accepted: re-baseline perf (`perf.py --save-baseline`) and the rendertest hash.
+
+## 6. Review of the CI rules (`docs/WORKFLOW.md`, `tools/ci/check_pr.py`, `.github/workflows/ci.yml`)
+
+Places where checks pass while quality drops, or fail for the wrong reason:
+
+| # | Gap | Effect | What to add |
+|---|---|---|---|
+| C-1 | **Wrong section attribution in `check_pr.changed_sections`.** Blank lines and comments before a `[header]` count as part of the previous section. | Appending a section with a separating blank line, or a comment above it, "changes" another track's section: false owner failures. Shown for `[test.squaretest]` and earlier for `[view.entrance_approach]`. The same flaw lets a track edit a comment that belongs to another track's section without being flagged as the owner. | Attach trailing blank and comment lines to the next header, or strip them before comparing. Add a unit test. |
+| C-2 | **No GPU work in CI.** No renders, no determinism hash (`rendertest.py` is not in `tests.cfg`) and no timings. | Every check here stays green while the hero window loses its glow from the ground (I-1) or the GPU time rises 45 % (section 3). CI cannot see what the owner complains about. | Require evidence in the PR body or track report, and have check_pr verify it exists: a `perf.py` result and capture folder newer than the code change, and the `layoutcheck` and `pixelcheck` summaries. Longer term, a self-hosted runner on the owner's PC for `captures.py`, `perf.py` and `rendertest.py`; that needs the owner's approval. |
+| C-3 | **No CPU-side scene fingerprint.** | A track can change another track's geometry through shared code (`block_gen.cpp` belongs to both geometry and interior) and every test passes. | A registered test that hashes `BuildScene` output per subsystem: vertex and index counts per material or flag group, and bounds. A change outside the PR's own track then needs an explicit update. |
+| C-4 | **Tests and their thresholds belong to the track that is being tested.** | A track can loosen its own test, or set `ci = 0`, in the same PR that degrades the scene. `why` is not enforced. | Flag a PR that changes both `src/...` and its own test thresholds or `ci`. Require `why` for `ci = 0`. Keep realism limits in the qa-owned `data/realism_limits.cfg` and have track tests read them. |
+| C-5 | **The report check only needs the file to change.** | A one-character edit to the report passes. | Check that the "Restart point" and "Verification" sections changed and name the test commands that ran. |
+| C-6 | **Vacuous passes.** `layoutcheck` passes with "nothing to check yet" when no records exist. | If a build track drops its records (or never adds them), the check stays green. | Once `[interior] enabled = 1` or `[street] enabled = 1`, require the matching records. I can add a `[require]` section (minimum boxes and paths per kind, by config switch) to `data/realism_limits.cfg` when the tracks land; that needs no contract change. |
+| C-7 | **The warning grep only matches `warning [A-Z]+\d+`.** | DXC (`warning: ...`) and CMake warnings slip through the zero-warnings rule. | Also match `warning:`. |
+| C-8 | **`review/` is gitignored and also counted as shared.** | Captures and baselines never reach git or the hand-over checkpoints. A PR's visual evidence cannot be audited, and a fresh session loses baselines. | Keep small evidence tracked: this track now keeps its probes and the perf baseline in `tools/review/`. Record key numbers in reports. Narrow `shared` to each track's own report. |
+| C-9 | **Local `--head WORKTREE` checks a shared tree.** | Every agent sees every other agent's files as its own problems, so the local check is noise until the end. A mid-edit compile error from one track blocks everyone's build and tests (seen today). | Let each track work in its own git worktree (`git worktree add`; the coordinator sets this up, since tracks must not change git state). Or add `--paths` to check_pr to limit the check to the track's own globs. |
+| C-10 | **The credit check is the trailer's presence only.** | Fine for its purpose. | None needed. |
+
+## 7. Restart point
+
+State: the report is written. Section 2 has the checks that ran. The working-tree edits in this track are:
+
+- new: `tools/layoutcheck.cpp`, `data/realism_limits.cfg`, `docs/standards/realism-reference.md`,
+  `tools/review/{swreview,captures,perf,pixelcheck}.py`, `tools/review/probes.cfg`,
+  `tools/review/baseline_perf_2026-12-16_rtx5070.json`;
+- appended `[test.layoutcheck]` to `tools/tests.cfg`;
+- appended `[view.qa_*]` to `data/scene.cfg`.
+
+Nothing is committed (no git changes by this track).
+
+Next, when the street track's files compile, run from the repo root in Git Bash:
+
+```
+cmd //c "tools\\build.cmd build-qa"
+python -I tools/run_tests.py build-qa
+cd build-qa && ./layoutcheck.exe --with-selftest --json ../review/qa/tests/layoutcheck.json > ../review/qa/tests/layoutcheck.txt; ./layoutcheck.exe --probes ../tools/review/probes.cfg > ../review/qa/tests/layoutcheck_probes.txt; cd ..
+python -I tools/review/captures.py --label integrated-<date>          # views, shots, lateral, walk, determinism
+python -I tools/review/pixelcheck.py sweep review/qa/integrated-<date>/lateral/sweep.json
+python -I tools/review/perf.py --out review/qa/integrated-<date>/perf.json
+python -I tools/ci/check_pr.py --track qa --head WORKTREE
+```
+
+Then:
+
+1. Recheck I-1 to I-8 against the interior track's final state.
+2. Check the street's records (paths are expected to fail turning: S-2, S-3).
+3. Walk the curb captures (`walk/`) against S-5 to S-7.
+4. Add `[require]` record minimums (C-6) once both tracks emit records.
+5. Update this report.
+
+If the shared tree is still broken, reproduce the scratch method: export HEAD (`git archive HEAD | tar -x -C <scratch>`),
+copy in the qa files (plus the interior files to test the interior), copy `assets/third_party`, and build there.

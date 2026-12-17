@@ -4,6 +4,7 @@
 // Every facade is described by a Wall: u runs to the right as seen from outside, v is height above
 // ground and d is depth behind the facade plane (positive into the building).
 #include "geometry/block_gen.h"
+#include "geometry/interior_plan.h"
 #include <algorithm>
 #include <cstdio>
 
@@ -64,6 +65,15 @@ public:
             heroBay_ = static_cast<int>(hero[2]);
         }
         for (float v : cfg.List(sec, "street_porch")) streetPorch_.push_back(static_cast<int>(v));
+        // The modelled flat ([interior], interior*.cpp): its panes are drawn as transparent glass over real rooms.
+        const interior::FlatPlan flat = interior::PlanFlat(cfg);
+        if (flat.enabled && flat.block == sec)
+        {
+            realSec_ = flat.section;
+            realFloor_ = flat.floor;
+            realBays_[0] = flat.kitchenBay;
+            realBays_[1] = flat.livingBay;
+        }
         entranceI_ = cfg.Num(sec, "entrance_light_intensity", 2.5f);
         stairI_ = cfg.Num(sec, "stair_light_intensity", 0.9f);
         nb_ = sections_ * bps_;
@@ -124,6 +134,7 @@ private:
     int stairBay_;
     uint64_t seed_;
     int heroSec_ = -1, heroFloor_ = -1, heroBay_ = -1;
+    int realSec_ = -1, realFloor_ = -1, realBays_[2] = {-1, -1}; // modelled flat (courtyard wall)
     int flickerSec_ = 0;
     float entranceI_, stairI_;
     std::vector<int> streetPorch_;  // sections whose steps, canopy and entrance light the street track builds
@@ -336,6 +347,8 @@ private:
         bool lit = !heroFlat && H(fk, 12) < litChance_;
         bool curtain = H(fk, 13) < curtainChance_;
         fl.glassFlags = (lit ? VF_GLASS_LIT : 0u) | (curtain ? VF_CURTAIN : 0u) | (fl.hero ? VF_HERO : 0u);
+        if (wallId == 0 && sec == realSec_ && floor == realFloor_ && (bay == realBays_[0] || bay == realBays_[1]))
+            fl.glassFlags = VF_REAL_INTERIOR | (fl.hero ? VF_HERO : 0u);
         return fl;
     }
 
@@ -477,7 +490,7 @@ private:
             float a = Clamp(uk - t * 0.5f, op.u0, op.u1 - t);
             Bar(w, a, op.v0 + t, a + t, op.v1 - t, gd - 0.004f, gd + fdp);
         }
-        uint32_t paneFlags = (fl.glassFlags & VF_CURTAIN) | VF_LOGGIA | VF_GLASS_ENCLOSURE;
+        uint32_t paneFlags = (fl.glassFlags & (VF_CURTAIN | VF_REAL_INTERIOR)) | VF_LOGGIA | VF_GLASS_ENCLOSURE;
         for (int k = 0; k < nS; ++k)
         {
             float a = op.u0 + span * static_cast<float>(k) + t * 0.5f;
@@ -661,7 +674,9 @@ private:
         }
     }
 
-    void Plinth(const Wall& w, float ext, const std::vector<float>& ventU)
+    // gaps: u ranges the band must leave open. The stair towers have their own ground-floor wall in front
+    // of the facade, and a band running behind them would close the recessed entrance doors.
+    void Plinth(const Wall& w, float ext, const std::vector<float>& ventU, const std::vector<std::pair<float, float>>& gaps = {})
     {
         ResetState();
         b_.material = MAT_CONCRETE;
@@ -676,8 +691,24 @@ private:
             vents.push_back(v);
             holes.push_back({At(w, v.u0, v.v0, pd), At(w, v.u1, v.v1, pd)});
         }
-        b_.Rect(At(w, ua, 0, pd), At(w, ub, plinth_, pd), w.N, holes);
-        b_.Rect(At(w, ua, plinth_, pd), At(w, ub, plinth_, 0), kUp);
+        std::vector<std::pair<float, float>> runs;  // the band between the gaps, left to right
+        float start = ua;
+        std::vector<std::pair<float, float>> sorted = gaps;
+        std::sort(sorted.begin(), sorted.end());
+        for (const auto& g : sorted)
+        {
+            if (g.first > start) runs.push_back({start, std::min(g.first, ub)});
+            start = std::max(start, g.second);
+        }
+        if (start < ub) runs.push_back({start, ub});
+        for (const auto& r : runs)
+        {
+            std::vector<Hole> runHoles;
+            for (size_t i = 0; i < vents.size(); ++i)
+                if (vents[i].u0 >= r.first && vents[i].u1 <= r.second) runHoles.push_back(holes[i]);
+            b_.Rect(At(w, r.first, 0, pd), At(w, r.second, plinth_, pd), w.N, runHoles);
+            b_.Rect(At(w, r.first, plinth_, pd), At(w, r.second, plinth_, 0), kUp);
+        }
         if (ext > 0)
         {
             b_.Rect(At(w, ua, 0, pd), At(w, ua, plinth_, 0), -w.R);
@@ -700,6 +731,7 @@ private:
     {
         std::vector<bool> skip(static_cast<size_t>(nb_), false);
         std::vector<float> vents;
+        std::vector<std::pair<float, float>> towerGaps;
         for (int c = 0; c < nb_; ++c)
         {
             int sec = c / bps_, bay = c % bps_;
@@ -711,6 +743,7 @@ private:
                 skip[static_cast<size_t>(col)] = true;
                 recCol_ = col;
                 StairTower(w, sec, u0);
+                towerGaps.push_back({u0, u0 + W_});
                 info.entranceX.push_back(-L_ * 0.5f + u0 + 0.5f * W_);
                 continue;
             }
@@ -731,7 +764,7 @@ private:
             BlankPanel(w, u0, Htop_, W_, ph_, HashU(static_cast<uint64_t>(w.id), static_cast<uint64_t>(c), 999));
         }
         Seams(w, nb_, W_, skip);
-        Plinth(w, 0.04f, vents);
+        Plinth(w, 0.04f, vents, towerGaps);
     }
 
     void EndWall(const Wall& w)

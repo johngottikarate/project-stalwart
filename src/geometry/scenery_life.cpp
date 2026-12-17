@@ -295,7 +295,11 @@ private:
             if (InA(v, x, z, 0)) return true;
         return false;
     }
-    float GroundY(float x, float z) const { return InVerge(x, z) ? 0.072f : 0.0f; }
+    float GroundY(float x, float z) const
+    {
+        if (site_.groundAt) return site_.groundAt(x, z);   // street track: the real ground surface
+        return InVerge(x, z) ? 0.072f : 0.0f;
+    }
 
     // Rectangle centred at c, yawed, half extents hx (local X) and hz (local Z), grown by clear.
     template <class Extra>
@@ -317,6 +321,22 @@ private:
                 if (InA(playArea_, p.x, p.z, 1.0f)) return false;
                 if (grid_.Get(p.x, p.z)) return false;
                 if (!extra(p)) return false;
+            }
+        return true;
+    }
+    // A marked parking bay or the bin pad (street track): inside the ground and free in the occupancy grid only.
+    bool FitsBay(V3 c, float yawDeg, float hx, float hz) const
+    {
+        const float ca = std::cos(yawDeg * kDeg), sa = std::sin(yawDeg * kDeg);
+        const V3 ax{ca, 0, -sa}, az{sa, 0, ca};
+        const int nx = std::max(1, static_cast<int>(std::ceil(2 * hx / 0.25f)));
+        const int nz = std::max(1, static_cast<int>(std::ceil(2 * hz / 0.25f)));
+        for (int j = 0; j <= nz; ++j)
+            for (int i = 0; i <= nx; ++i)
+            {
+                const V3 p = c + ax * (-hx + 2 * hx * static_cast<float>(i) / static_cast<float>(nx)) +
+                             az * (-hz + 2 * hz * static_cast<float>(j) / static_cast<float>(nz));
+                if (!InA(ground_, p.x, p.z, 0) || grid_.Get(p.x, p.z)) return false;
             }
         return true;
     }
@@ -763,6 +783,11 @@ private:
         const int want = std::clamp(cfg_.Int("life", "cars", 7), 0, 12);
         struct Slot { V3 c; float yaw; bool lane; int laneIdx; };
         std::vector<Slot> slots;
+        // Street track: the marked bays come first, nose-in, in order (site.parking).
+        std::vector<Slot> bays;
+        for (const ScenerySite::ParkingBay& pb : site_.parking)
+            bays.push_back({{pb.centre.x, GroundY(pb.centre.x, pb.centre.z), pb.centre.z},
+                            pb.yawDeg + rng_.Range(-3.0f, 3.0f), true, -1});
         for (size_t li = 0; li < lanes_.size(); ++li)
         {
             const Lane& l = lanes_[li];
@@ -793,6 +818,7 @@ private:
         }
         // Deterministic shuffle, then greedy placement.
         for (size_t i = slots.size(); i > 1; --i) std::swap(slots[i - 1], slots[static_cast<size_t>(rng_.NextU64() % i)]);
+        slots.insert(slots.begin(), bays.begin(), bays.end());
         struct Placed { Slot s; float len; bool hatch; };
         std::vector<Placed> placed;
         for (const Slot& s : slots)
@@ -800,7 +826,13 @@ private:
             if (static_cast<int>(placed.size()) >= want) break;
             bool hatch = rng_.Chance(0.4f);
             float len = hatch ? rng_.Range(3.6f, 3.8f) : rng_.Range(3.95f, 4.15f);
-            if (!Fits(s.c, s.yaw, 0.5f * len + 0.1f, 0.86f, 0.35f, true)) continue;
+            if (s.laneIdx < 0)
+            {
+                // A marked bay is a street-plan hard area: only the occupancy grid can refuse it.
+                if (!FitsBay(s.c, s.yaw, 0.5f * len + 0.1f, 0.86f)) continue;
+            }
+            else if (!Fits(s.c, s.yaw, 0.5f * len + 0.1f, 0.86f, 0.35f, true))
+                continue;
             // Keep space between neighbours so a person could walk between them.
             Stamp(s.c, s.yaw, 0.5f * len + 0.1f, 0.86f, 0.45f);
             placed.push_back({s, len, hatch});
@@ -922,8 +954,16 @@ private:
         const int n = std::clamp(cfg_.Int("life", "bins", 4), 3, 4);
         const float W = 0.5f * (static_cast<float>(n) * 1.4f + 0.5f), D = 1.15f;
         // Candidates: off the west and east ends of the main block's lane, then anywhere near it.
+        // Street track: exactly on the refuse container pad (site.binPad), back wall at the pad's back edge.
         std::vector<std::pair<V3, float>> cand;
-        if (!lanes_.empty())
+        const bool onPad = site_.binPad.valid;
+        if (onPad)
+        {
+            const float yaw = site_.binPad.yawDeg;
+            const V3 open{std::sin(yaw * kDeg), 0, std::cos(yaw * kDeg)};
+            cand.push_back({site_.binPad.centre - open * cfg_.Num("street", "bin_enclosure_setback", 0.4f), yaw});
+        }
+        else if (!lanes_.empty())
         {
             const Area& a = lanes_[0].area;
             for (int i = 0; i < 60; ++i)
@@ -938,10 +978,10 @@ private:
         }
         for (const auto& [c, yaw] : cand)
         {
-            if (!Fits(c, yaw, W + 0.1f, D + 0.1f, 0.3f)) continue;
+            if (!onPad && !Fits(c, yaw, W + 0.1f, D + 0.1f, 0.3f)) continue;
             // Open side (local +Z) needs ~2.5 m of free ground for the bin lorry and the spill.
             V3 front = c + V3{std::sin(yaw * kDeg), 0, std::cos(yaw * kDeg)} * (D + 1.4f);
-            if (!Fits(front, yaw, W, 1.0f, 0.1f)) continue;
+            if (onPad ? !FitsBay(c, yaw, W + 0.1f, D + 0.1f) : !Fits(front, yaw, W, 1.0f, 0.1f)) continue;
             Frame F = At(c, yaw);
             Begin("bin_enclosure", c, yaw, {W, 0.75f, D}, 0u);
             b_.material = MAT_CONCRETE;

@@ -34,6 +34,8 @@ def field_block(text, heading):
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):  # Windows consoles default to cp1252; notes use →, ², –
+        stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser()
     ap.add_argument("--brief", action="store_true")
     a = ap.parse_args()
