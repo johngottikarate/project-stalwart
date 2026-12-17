@@ -75,3 +75,9 @@ The lamps come from the props agent: 4 lamps, colour (1, 0.5, 0.15), range 22, *
 - Tree branches enter the main block. The trees agent should repel or clip branches at footprints; the trunks themselves are clear.
 - The verge step (7 cm) is hidden by curbs only. A missing curb stone would expose it, so broken stones are tilted or cracked, never removed.
 - Footprints are AABBs, which is exact only for blocks rotated by 0/90/180/270°.
+
+## Ingenuity
+
+- **Reuse:** `ComputeSite` and `SiteBlocked` give every placer one answer to "is this spot free": building footprints, verges, footpaths, drive lanes and the `keep_clear` camera corridors. Trees, props and the street all place through it, and a future physics or spawning system should too, rather than keep its own list of no-go zones.
+- **Shortcut:** footprints are axis-aligned boxes. That is exact only for blocks rotated by 0, 90, 180 or 270°, and breaks for any other angle. The 7 cm verge step is hidden only by curbs, so broken stones are tipped or cracked, never removed. A missing stone would expose the step.
+- **How did they:** the ground is watertight without stitching. Grid lines are forced through every footprint, verge, playground and asphalt edge, with 1 m cells within 15 m of buildings and 6 m elsewhere, so the 26,114-vertex ground meets every curb exactly. `scenerytest` checks winding, normals, tangents and extents over all of it.

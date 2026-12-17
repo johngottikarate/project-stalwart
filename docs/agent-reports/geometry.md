@@ -104,3 +104,9 @@ The harness writes orthographic front and detail elevations plus perspective ent
 
 ## Contract requests
 None needed. Suggestion only: an optional `const char*` debug name per light (or a parallel marker for each light) would help the Director target stairwell tubes. For now, lamps are exposed by the scenery agent's markers, if it adds them.
+
+## Ingenuity
+
+- **Reuse:** `MeshBuilder` (`Face` tensor grids with holes, `Tube`, `OBox`, `Rect`) is the toolkit every geometry track builds with. `BlockInfo` gives other tracks each block's transform, roof heights and `entranceX`. One `Vertex.seed` per flat lets shading and the interior agree on which windows belong to one home. Each bay × floor is its own panel with sealant joints: that is the record of how the building was assembled, which the physics track needs for HANDOFF's "the building comes apart the way it was built".
+- **Shortcut:** joinery bars use a coarse 1.6 m cell because ambient occlusion along thin bars barely changes. Avoided: T-junctions inside a coplanar face, because the tensor grid shares vertices across the whole face. Where it breaks: faces with different subdivisions still meet in plain T-junctions at right angles, and the panel insets leave a 1–2 mm notch at building corners.
+- **How did they:** two nine-storey blocks, 438,317 vertices and 303,174 triangles with panels, joinery, loggias and roofs, generate in 0.06 s. A validation pass over every vertex and triangle (unit normals, winding, tangent frames, NaNs, index range, degenerate triangles) finds 0 failures.

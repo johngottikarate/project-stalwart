@@ -85,6 +85,6 @@ The Windows integration build and all 12 registered tests passed. Three native t
 
 ## Ingenuity
 
-- **Reuse** — fullscreen transitions and ordinary window resizes use the same swapchain resize and resource lifetime code.
-- **Shortcut** — the monitor fills via a borderless window, so the display mode remains under the desktop compositor and Win32 can restore the original placement.
-- **How did they** — the room stays live as the camera output fills the monitor, then returns to the same desktop placement on the next press.
+- **Reuse:** F11 goes through the same `Renderer` resize path as an ordinary window resize, so size-dependent resources have a single lifetime and release point. The engine's capture mode (`--shot`/`--time`/`--view`/`--camera`/`--out`) and per-pass GPU timers (`kTimedRenderPasses`) are what `tools/rendertest.py`, `tools/review/captures.py` and `tools/review/perf.py` use. Every track's determinism hashes and timings rest on them.
+- **Shortcut:** F11 uses a borderless window instead of exclusive fullscreen, on purpose: Win32 restores the exact placement (maximized state included) and alt-tab is instant. It breaks when a weaker GPU (Series S) needs a lower display resolution. Borderless always renders at desktop size, 3840×2160 here, so it will need render scaling.
+- **How did they:** nothing yet in F11 itself. It is careful, ordinary Win32 work, checked by three transitions on a 3840×2160 monitor. Follow-up: dynamic render scaling, so 4K fullscreen keeps a console frame budget. The engine's real trick is startup: the 12 PNGs and the sky HDR decode on up to 8 threads while the device, the pipeline states and `BuildScene` are created, about 0.93 s in total.

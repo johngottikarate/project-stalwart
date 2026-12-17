@@ -133,3 +133,9 @@ Sample status: `Stalwart | shot 3/5 hero_window t=4.2s age=0.65`.
    TV-lit flats if any are added.
 4. **Shading:** multiply `VF_STAIRWELL` glazing emission by `flicker.x`. Optionally tint a seed-chosen subset of `VF_GLASS_LIT`
    windows cold blue × `flicker.z` (the TV). Drive `VF_HERO` by `heroWindowOn`.
+
+## Ingenuity
+
+- **Reuse:** everything visible is a pure function of `(shot, sceneTime, shotStart, loopStart)`, so `Director::Seek(shot, t)` reproduces any moment exactly. This scene-time clock is the one HANDOFF's "one shared weather clock you can rewind" needs: physics, snow and wind should read `Director::SceneTime()`, never wall time, so a storm can be scrubbed and replayed. The deterministic noise, flicker and bulb functions in `src/director/signals.h` can drive any other flickering or wavering source.
+- **Shortcut:** avoided wall-clock effects. Time is clamped (0..0.1 s per frame, NaN counts as 0) and only scene time drives what is seen, so pause, seek and replay are exact. Taken on purpose: the hand-held drift is analytic two-octave noise rather than a simulated camera rig, and free-roam has no collision apart from the y ≥ 0.3 ground clamp. That breaks the moment you fly into a wall; it is allowed.
+- **How did they:** `directortest` runs 92 checks. 25 seeks are compared bit for bit after the state is disturbed (analog input included) and against a fresh Director, and seek-then-play matches play-from-zero to 1e-3 m. The hero bulb stutters exactly twice and is steady by 0.7 s, every time.
