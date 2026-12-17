@@ -77,10 +77,10 @@
     },
     "qa": {
       "report": "docs/agent-reports/quality-review.md",
-      "paths": ["tools/layoutcheck.cpp", "tools/review/*", "data/realism_limits.cfg", "docs/standards/*"],
+      "paths": ["tools/layoutcheck.cpp", "tools/meshcheck.cpp", "tools/review/*", "data/realism_limits.cfg", "docs/standards/*"],
       "sections": {
         "data/scene.cfg": ["view.qa_*"],
-        "tools/tests.cfg": ["test.layoutcheck"]
+        "tools/tests.cfg": ["test.layoutcheck", "test.meshcheck"]
       }
     }
   }
