@@ -9,7 +9,8 @@ Checks:
   2. owner    every changed file, and every changed section of a sectioned INI file, belongs to that track
               or to the shared list (coordinator may change anything)
   3. report   a change outside the shared files updates the track's report (coordinator: HANDOFF.md), and a
-              track report answers the three ingenuity questions under '## Ingenuity' (docs/WORKFLOW.md)
+              track report answers the three ingenuity questions under '## Ingenuity' once each, with
+              evidence: a `code` name, where the shortcut breaks, a number or test (docs/WORKFLOW.md)
   4. tests    every tools/<name>.cpp has a [test.<name>] section in tools/tests.cfg, and vice versa
   5. credit   every commit names who wrote it: a Co-Authored-By:, AI-Agent: or Human-Only: trailer
   6. size     no added file over the size limit (assets and captures stay out of git)
@@ -72,18 +73,66 @@ def changed_sections(base_text, head_text):
 
 
 INGENUITY_QUESTIONS = ("reuse", "shortcut", "how did they")
+_LABEL = re.compile(r"^\s*(?:[-*]\s*)?\**\s*(reuse|shortcut|how did they)\b", re.I)
+# Proof: a number with a unit or count noun ("0.06 s", "84/84", "255 checks", "3.7 %"), or a named file, tool or test in `code`.
+_NUMBER = re.compile(r"\d[\d,.]*\s?(?:/\s?\d+|%|‰|×|ms|s|m|mm|cm|m²|m/s|fps|px|k|kb|mb|"
+                     r"checks?|tests?|parts?|joints?|pieces?|contacts?|triangles?|vertices|faces?|frames?|lights?|"
+                     r"seeks?|samples?|boxes|paths?|stones?|inlets?)(?![a-z])", re.I)
+_CODE = re.compile(r"`[^`\s][^`]*`")
+_BREAKS = re.compile(r"\b(?:break|breaks|broke|fail|fails|avoid|avoided|limit|limits|limited|instead of|"
+                     r"only (?:works|holds|exact)|not (?:modelled|modeled|covered|handled))\b", re.I)
+_NONE_YET = re.compile(r"\b(?:nothing(?: yet| here)?|not (?:yet )?(?:measured|tested|timed))\b", re.I)
+
+
+def ingenuity_answers(report_text):
+    """{question: [answer text, ...]} from the report's '## Ingenuity' section; None if there is no section.
+
+    An answer starts at a line that begins with its label (optionally bulleted or bold) and runs until the
+    next label or the end of the section, so an answer may wrap over several lines."""
+    m = re.search(r"(?ms)^##\s+Ingenuity\b[^\n]*\n(.*?)(?=^##\s|\Z)", report_text)
+    if not m:
+        return None
+    answers, current = {q: [] for q in INGENUITY_QUESTIONS}, None
+    for line in m.group(1).splitlines():
+        lm = _LABEL.match(line)
+        if lm:
+            current = lm.group(1).lower()
+            answers[current].append(line[lm.end():])
+        elif current and line.strip():
+            answers[current][-1] += " " + line.strip()
+    return answers
 
 
 def ingenuity_gaps(report_text):
-    """The ingenuity questions a track report leaves unanswered under its '## Ingenuity' heading.
+    """What the '## Ingenuity' section of a track report still lacks, as short reasons (empty when it passes).
 
-    Each question needs a non-empty line that names it: what data others can reuse, which shortcut was
-    avoided or taken and why, and what would make someone ask "how did they do that"."""
-    m = re.search(r"(?ms)^##\s+Ingenuity\b[^\n]*\n(.*?)(?=^##\s|\Z)", report_text)
-    if not m:
-        return list(INGENUITY_QUESTIONS)
-    body = [ln.lower() for ln in m.group(1).splitlines() if ln.strip()]
-    return [q for q in INGENUITY_QUESTIONS if not any(q in ln and len(ln.split()) >= 6 for ln in body)]
+    Each question is answered exactly once, in at least 12 words; a later pass rewrites the answer rather than
+    appending a second one. The answers must show their evidence (docs/WORKFLOW.md "How we build"):
+      reuse         names the reusable data or interface as `code` (a file, type, tool or key)
+      shortcut      says where the approach breaks, or which shortcut was avoided
+      how did they  proves it with a number or a named `test`, or says plainly "nothing yet" and names a follow-up"""
+    answers = ingenuity_answers(report_text)
+    if answers is None:
+        return ["no '## Ingenuity' section"]
+    gaps = []
+    for q in INGENUITY_QUESTIONS:
+        texts = answers[q]
+        if not texts:
+            gaps.append(f"'{q}' is not answered")
+            continue
+        if len(texts) > 1:
+            gaps.append(f"'{q}' is answered {len(texts)} times; merge them into one answer")
+        text = " ".join(texts)
+        if len(re.findall(r"\w+", text)) < 12:
+            gaps.append(f"'{q}' needs at least 12 words")
+        if q == "reuse" and not _CODE.search(text):
+            gaps.append("'reuse' must name the reusable file, type, tool or key in `code`")
+        if q == "shortcut" and not _BREAKS.search(text):
+            gaps.append("'shortcut' must say where it breaks, or which shortcut was avoided")
+        if q == "how did they" and not (_NUMBER.search(text) or _CODE.search(text)
+                                        or (_NONE_YET.search(text) and "follow-up" in text.lower())):
+            gaps.append("'how did they' needs proof (a number or a named `test`), or 'nothing yet' plus a follow-up")
+    return gaps
 
 
 def matches(path, patterns):
@@ -147,9 +196,8 @@ def main():
         if substantive and t.get("report") and t["report"] not in files:
             problems.append(f"report: update {t['report']} (what changed, verification, restart point)")
         elif substantive and t.get("report", "").startswith("docs/agent-reports/"):
-            missing = ingenuity_gaps(read_at(head_rev, t["report"]) or "")
-            if missing:
-                problems.append(f"report: {t['report']} needs a '## Ingenuity' section answering {missing} (docs/WORKFLOW.md)")
+            for gap in ingenuity_gaps(read_at(head_rev, t["report"]) or ""):
+                problems.append(f"ingenuity: {t['report']}: {gap} (docs/WORKFLOW.md \"How we build\")")
 
     # 4. tests
     reg = configparser.ConfigParser(inline_comment_prefixes=(";",), comment_prefixes=(";", "#"))

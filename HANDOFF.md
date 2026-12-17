@@ -25,6 +25,15 @@ The owner is happy with the current room detail and asked to make lighting the n
 
 Revisit the companion NVIDIA study's atmosphere, precomputed visibility, and split sharp/broad light responses. Apply the ideas through original Stalwart implementations. Use one light description to drive the bake, visible emitter, runtime direct light and fog contribution where practical. Review the two examples before rolling the look out to the district.
 
+## Earlier checkpoint (2026-12-17): ingenuity answers must carry evidence
+
+The owner asked to tighten the ingenuity check. A review found the culture uneven: QA's answers were strong, while engine's and interior's were form-filling (interior had appended a second set), and five track reports had no section.
+- **`tools/ci/check_pr.py`.** Each question is answered once, in at least 12 words. **Reuse** names the thing in `code`. **Shortcut** says where it breaks or what was avoided. **How did they** gives a number or a named `test`, or says "nothing yet" and names a follow-up.
+- **`tools/ci/check_pr_test.py`.** A new focused test, run by the CI `policy` job. It covers real form-filling answers that must fail, evidence-backed ones that must pass, the INI-section rule, and requires every track report in `docs/tracks.json` to pass.
+- **`docs/WORKFLOW.md`.** QA now grades every Ingenuity section it reviews (strong, adequate or form-filling) in a `## Ingenuity review` table, and the coordinator sends back form-filling sections before merging.
+- **Reports.** New sections in director, geometry, shading, scenery and street. Engine's and interior's were rewritten from their own measurements. Engine's "how did they" now says honestly "nothing yet" for F11 and names render scaling as the follow-up.
+- **Not yet done:** the first QA grading table, which comes with the next QA review. The older non-track reports (ao-bake, props, trees, resumed-scenery) are outside the rule.
+
 ## Earlier checkpoint (2026-12-16): fullscreen inspection
 
 Press **F11** to fill the current monitor, including the taskbar area. Press **F11** again to restore the previous window placement. This uses the existing renderer resize path. See the [engine report](docs/agent-reports/engine.md).

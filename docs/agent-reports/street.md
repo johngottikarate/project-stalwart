@@ -138,6 +138,12 @@ The whole scene has 1,195,739 vertices, 840,580 triangles and 32 lights (interio
 2. **block_gen plinth face across the door recess** (geometry track), as in §6.
 3. **Interior lights 20 and 21** use flicker channel 4.0, which geomtest rejects (interior track).
 
+## Ingenuity
+
+- **Reuse:** the route is data, not just meshes. `StreetPlan` (`street_plan.cpp`) answers the ground height at any point analytically, and the plan emits `layoutPaths` for the car, the refuse truck and the walk to `entrance_2`, with steps and slopes, plus `layoutBoxes` for the bays, bin pad, turning area and 30 `snow_store` piles. `layoutcheck` already reads them. The same paths are ready-made routes for courtyard-life cars (scenery track), a snowplough or traffic system, and the `snow_store` boxes say where a snow-accumulation system should pile cleared snow (physics/weather, HANDOFF "Snow that actually builds up").
+- **Shortcut:** avoided using the body or lane width as the vehicle path. The bands include off-tracking at the actual turn radius: 1.611 m + 0.63 m + 2 × 0.2 m = 2.7 m for the VAZ-2101 and 3.8 m for the GAZ-53 truck, which is what QA's failure exposed. Taken on purpose: the GAZ-53A and VAZ-2101 turning radii are derived, not sourced (S6, S7). The truck path breaks if the real outer radius is above about 8 m, because the band would then clip the north fillet. The 1.5 % drive cross-fall is below the norm, deliberately, as on real old courtyard drives.
+- **How did they:** the drainage is real geometry. The gutter sags 6 cm between inlets about 26 m apart (about 5 ‰), and the 19 storm inlets sit exactly at the profile's low points, which `streettest` checks (84/84). The accessible crossing measures 3.7 % along and 2.3 % across on the built mesh, not on paper.
+
 ## Restart point
 
 Done. Nothing is half-edited. If more work is needed:

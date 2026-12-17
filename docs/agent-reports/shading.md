@@ -124,3 +124,9 @@ DXC 10.0.26100.0 with exactly the CMake flags (`-nologo -T vs_6_6|ps_6_6 -E VSMa
    - Set `panelPos`, `panelSize` and `windowRect` on glass vertices too, so the room aligns with the opening.
    - Set `extra.x` on facade vertices, for rising damp.
    - Give `T`/`B` the same orientation the facade uses, so glass `+B` is up and `−N` points into the room.
+
+## Ingenuity
+
+- **Reuse:** one value, `g.age`, drives all six weathering effects in `weathering.hlsli` through per-location reveal thresholds. Raising it grows stains in correlated patches, and lowering it reverses them exactly, so any system that moves `age` (the Director's age clock, the `[`/`]` keys, a future rewindable weather clock) re-weathers the whole estate consistently. The closed-form height-fog optical depth and lamp-halo integral in `sky_fog.hlsli` serve both the scene and sky passes.
+- **Shortcut:** ordinary windows show interior-mapped rooms (`interior.hlsli`), not geometry. That is the owner's "drawings on windows": it breaks up close and at grazing angles. The hero flat therefore became real geometry (`VF_REAL_INTERIOR`), and the other hundreds of windows stay mapped, on purpose, for the frame budget. Point lights are unshadowed, except the one lamp slot, so a light whose range crosses a wall can light the ground outside.
+- **How did they:** lamp halos in fog are exact single scattering, `(atan((a1−s0)/h) − atan((a0−s0)/h))/h` per light inside its range sphere, with no ray marching. With 26 lights the whole scene pass, halos and the three point-light loops included, measured 0.84 ms at 1280×720 on the RTX 5070 (HANDOFF baseline).

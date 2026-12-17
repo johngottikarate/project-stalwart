@@ -27,6 +27,22 @@ Every track report has a `## Ingenuity` section that answers three questions, on
 - **Shortcut:** which shortcut did you avoid, or take on purpose, and why? Where does it break?
 - **How did they:** what here would make someone ask "how did they do that?" If nothing, say what would, as a follow-up idea.
 
+CI (`tools/ci/check_pr.py`, tested by `tools/ci/check_pr_test.py`) checks that the answers carry their evidence, not only that they exist:
+
+- Each question is answered **once**, in at least 12 words. A later pass rewrites the answer; it does not append a second one.
+- **Reuse** names the reusable thing in `code`: a file, type, tool or config key.
+- **Shortcut** says where the approach breaks, or which shortcut was avoided.
+- **How did they** proves it with a number or a named `test`. If there is nothing yet, it says so plainly ("nothing yet") and names a follow-up. An honest "nothing yet" is a good answer. A claim with no proof is not.
+- Every track report in `docs/tracks.json` must pass, whether or not its track is in the pull request (`check_pr_test.py`).
+
+A script can check for evidence but not judge quality, so **the qa track grades every Ingenuity section it reviews**, in a `## Ingenuity review` table in its report. Each row gives the track, a grade and one line of reason. The grades:
+
+- **strong:** reuse that another track can pick up, an honest limit, and a proven claim.
+- **adequate:** true and proven, but ordinary.
+- **form-filling:** the words are there, but the substance is not.
+
+The coordinator sends form-filling sections back before merging. Grades are about the work, not the prose: an honest "nothing yet" can be adequate, while a polished but unproven claim is form-filling.
+
 ## When usage runs out mid-task
 
 Any session can stop without warning. The next AI resumes from the `handoff/` folder (`handoff/README.md`), not from memory.
