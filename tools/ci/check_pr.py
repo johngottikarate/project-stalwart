@@ -14,6 +14,8 @@ Checks:
   4. tests    every tools/<name>.cpp has a [test.<name>] section in tools/tests.cfg, and vice versa
   5. credit   every commit names who wrote it: a Co-Authored-By:, AI-Agent: or Human-Only: trailer
   6. size     no added file over the size limit (assets and captures stay out of git)
+  7. sources  a visual track ('references': true in tracks.json) cites real-world research in its report:
+              a References / Sources / Research heading and at least 3 distinct links
 Exit code 0 when all pass. Standard library only.
 """
 import argparse
@@ -101,6 +103,18 @@ def ingenuity_answers(report_text):
         elif current and line.strip():
             answers[current][-1] += " " + line.strip()
     return answers
+
+
+MIN_SOURCES = 3
+
+
+def cited_sources(report_text):
+    """Distinct real-world links a report cites, or 0 when it has no research heading at all (a '##' or '###'
+    heading naming References, Sources or Research, e.g. '## 1. Research' or '### Armchair references').
+    Links may sit in any section: tracks cite where each source changed the design."""
+    if not re.search(r"(?mi)^#{2,3}\s+.*\b(references?|sources?|research)\b", report_text):
+        return 0
+    return len({u.rstrip(".,;:") for u in re.findall(r"https?://[^\s)>\]]+", report_text)})
 
 
 def ingenuity_gaps(report_text):
@@ -196,8 +210,16 @@ def main():
         if substantive and t.get("report") and t["report"] not in files:
             problems.append(f"report: update {t['report']} (what changed, verification, restart point)")
         elif substantive and t.get("report", "").startswith("docs/agent-reports/"):
-            for gap in ingenuity_gaps(read_at(head_rev, t["report"]) or ""):
+            report_text = read_at(head_rev, t["report"]) or ""
+            for gap in ingenuity_gaps(report_text):
                 problems.append(f"ingenuity: {t['report']}: {gap} (docs/WORKFLOW.md \"How we build\")")
+            # 7. sources: visual work rests on cited real-world research (HANDOFF "References first")
+            if t.get("references"):
+                n = cited_sources(report_text)
+                if n < MIN_SOURCES:
+                    problems.append(f"sources: {t['report']} cites {n} real-world source(s) (a References, Sources or Research "
+                                    f"heading and links); a visual track needs at least {MIN_SOURCES}, "
+                                    "each with what it told you (HANDOFF \"References first\")")
 
     # 4. tests
     reg = configparser.ConfigParser(inline_comment_prefixes=(";",), comment_prefixes=(";", "#"))

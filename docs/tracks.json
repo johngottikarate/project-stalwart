@@ -1,5 +1,5 @@
 {
-  "about": "Who owns what. Read by tools/ci/check_pr.py. A pull request declares one track in its title, e.g. '[interior] Model the kitchen'. Every changed file, and every changed section of an INI file listed under 'sections', must belong to that track or to 'shared'. The coordinator integrates and may change anything. A file may belong to several tracks. Paths are repo-relative with forward slashes; patterns use fnmatch ('*' also crosses '/').",
+  "about": "Who owns what. Read by tools/ci/check_pr.py. A pull request declares one track in its title, e.g. '[interior] Model the kitchen'. Every changed file, and every changed section of an INI file listed under 'sections', must belong to that track or to 'shared'. The coordinator integrates and may change anything. A file may belong to several tracks. 'references': true marks a track whose work is visual: its report must cite real-world sources (check 7 in check_pr.py). Paths are repo-relative with forward slashes; patterns use fnmatch ('*' also crosses '/').",
   "shared": {
     "paths": [
       "HANDOFF.md",
@@ -54,6 +54,7 @@
     },
     "shading": {
       "report": "docs/agent-reports/shading.md",
+      "references": true,
       "paths": [
         "shaders/bloom.hlsl",
         "shaders/post.hlsl",
@@ -84,6 +85,7 @@
     },
     "geometry": {
       "report": "docs/agent-reports/geometry.md",
+      "references": true,
       "paths": [
         "src/geometry/block_gen.*",
         "src/geometry/facade_life.*",
@@ -109,6 +111,7 @@
     },
     "interior": {
       "report": "docs/agent-reports/interior.md",
+      "references": true,
       "paths": [
         "src/geometry/interior.cpp",
         "src/geometry/interior_*",
@@ -142,6 +145,7 @@
     },
     "street": {
       "report": "docs/agent-reports/street.md",
+      "references": true,
       "paths": [
         "src/geometry/scenery.cpp",
         "src/geometry/scenery.h",
@@ -174,6 +178,7 @@
     },
     "scenery": {
       "report": "docs/agent-reports/scenery.md",
+      "references": true,
       "paths": [
         "src/geometry/scenery_trees.cpp",
         "src/geometry/scenery_square.cpp",
@@ -203,7 +208,8 @@
       ],
       "sections": {
         "data/scene.cfg": [
-          "view.qa_*"
+          "view.qa_*",
+          "view.gothic_*"
         ],
         "tools/tests.cfg": [
           "test.layoutcheck",
@@ -213,6 +219,7 @@
     },
     "bake": {
       "report": "docs/agent-reports/bake.md",
+      "references": true,
       "paths": [
         "src/geometry/ao_bake.*",
         "src/geometry/light_bake.*",
@@ -237,6 +244,7 @@
     },
     "post": {
       "report": "docs/agent-reports/post.md",
+      "references": true,
       "paths": [
         "shaders/post.hlsl",
         "shaders/bloom.hlsl",
@@ -260,10 +268,11 @@
           "test.posttest"
         ]
       },
-      "note": "Gothic lighting pass: HDR post (exposure, bloom chain, tone map, grade), fog scattering and lamp halos, debug views."
+      "note": "Gothic lighting pass: HDR post (exposure, bloom chain, tone map, grade), fog scattering and lamp halos, debug views. Lamp-cone in-scattering (LightInScatter, src/shared/post_fog.h) moved to the fog track."
     },
     "specular": {
       "report": "docs/agent-reports/specular.md",
+      "references": true,
       "paths": [
         "shaders/lighting.hlsli",
         "shaders/scene.hlsl",
@@ -273,23 +282,32 @@
         "shaders/street_mat.hlsli",
         "shaders/statue.hlsli",
         "shaders/life.hlsli",
-        "tools/review/*",
-        "tools/spectest.cpp",
-        "data/realism_limits.cfg"
+        "tools/spectest.cpp"
       ],
       "sections": {
         "data/scene.cfg": [
-          "material.*",
-          "view.qa_*",
-          "view.gothic_*",
-          "capture",
-          "perf"
+          "material.*"
         ],
         "tools/tests.cfg": [
           "test.spectest"
         ]
       },
-      "note": "Gothic lighting pass: material-specific specular response and the independent review (screenshot targets, timings, VRAM, determinism, free roam). In interior_mat.hlsli only the material and transparent functions; IndoorAmbient belongs to bake."
+      "note": "Gothic lighting pass: material-specific specular response (glass, painted metal, wet paving, glaze, fabric) and the chandelier's materials, after the bake track's light split. In interior_mat.hlsli only the material and transparent functions. The review (screenshot cameras, probes, VRAM, baselines) moved to the qa track."
+    },
+    "fog": {
+      "report": "docs/agent-reports/fog.md",
+      "references": true,
+      "paths": [
+        "shaders/sky_fog.hlsli",
+        "src/shared/post_fog.h",
+        "tools/fogtest.cpp"
+      ],
+      "sections": {
+        "tools/tests.cfg": [
+          "test.fogtest"
+        ]
+      },
+      "note": "Gothic lighting pass: lamp cones in fog (Photon study proposal 5, owner-approved). In sky_fog.hlsli only LightInScatter and its helpers; the rest of the file (ApplyFog, fog debug views, transmittance) belongs to post."
     }
   }
 }

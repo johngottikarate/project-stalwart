@@ -14,7 +14,7 @@ It never touches the working tree, the real index or a branch:
     (docs/tracks.json), each changed track's "Restart point" and the open task notes.
 
 Usage:
-  python -I tools/handoff/checkpoint.py [--agent NAME] [--min-interval SEC] [--keep N]
+  python -I tools/handoff/checkpoint.py [--agent NAME] [--track TRACK] [--min-interval SEC] [--keep N]
                                         [--hook] [--quiet]
 
 --min-interval skips the run if the last one was less than SEC seconds ago (for hooks
@@ -253,9 +253,32 @@ def write_state(agent, ref, commit, made, hook):
     os.replace(tmp, LIVE / "STATE.md")
 
 
+ACTIVE = LIVE / "active"
+
+
+def heartbeat(agent, track):
+    """Record that `agent` is working now: handoff/live/active/<agent>.txt (gitignored).
+
+    resume.py reads these so a session that takes over can tell whether another agent is still
+    editing the shared folder. Cheap, so it runs on every call, before the min-interval skip."""
+    if agent in ("resume", "manual"):
+        return
+    try:
+        ACTIVE.mkdir(parents=True, exist_ok=True)
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", agent)[:60]
+        now = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+        tmp = ACTIVE / f"{safe}.tmp"
+        tmp.write_text(f"agent: {agent}\ntrack: {track or '-'}\nlast: {now}\npid: {os.getppid()}\n", encoding="utf-8")
+        os.replace(tmp, ACTIVE / f"{safe}.txt")
+    except OSError:
+        pass
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--agent", default=os.environ.get("STALWART_AGENT", "manual"))
+    ap.add_argument("--track", default=os.environ.get("STALWART_TRACK", ""),
+                    help="the track this agent works on (shown by resume.py)")
     ap.add_argument("--min-interval", type=float, default=0)
     ap.add_argument("--keep", type=int, default=50)
     ap.add_argument("--hook", action="store_true")
@@ -269,6 +292,7 @@ def main():
         except ValueError:
             hook = {}
 
+    heartbeat(a.agent, a.track)
     gdir = git_dir()
     stamp_file = gdir / "stalwart-checkpoint.stamp"
     if a.min_interval > 0 and stamp_file.exists() and time.time() - stamp_file.stat().st_mtime < a.min_interval:
