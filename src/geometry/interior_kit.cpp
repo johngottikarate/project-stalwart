@@ -1,5 +1,6 @@
 // interior_kit.cpp - emission helpers for the modelled interiors (see interior_kit.h).
 #include "geometry/interior_kit.h"
+#include <algorithm>
 #include <cmath>
 
 namespace sw::geo::interior {
@@ -94,6 +95,80 @@ void Kit::Tube(const std::vector<V3>& pts, float radius, int sides, bool caps)
     size_t s = VertexCount();
     b_.Tube(pts, std::vector<float>(pts.size(), radius), sides, caps, caps);
     Paint(s);
+}
+
+void Kit::Tube(const std::vector<V3>& pts, const std::vector<float>& radii, int sides, bool caps)
+{
+    size_t s = VertexCount();
+    b_.Tube(pts, radii, sides, caps, caps);
+    Paint(s);
+}
+
+void Kit::RoundBox(V3 c, V3 ax, V3 ay, V3 az, V3 half, float r, int seg)
+{
+    const size_t start = VertexCount();
+    r = std::max(0.0f, std::min({r, half.x, half.y, half.z}));
+    if (r < 1e-5f) r = 0.0f;
+    seg = r > 0.0f ? std::max(1, seg) : 0;   // sharp box: no bands
+    const V3 axes[3] = {ax, ay, az};
+    const float h[3] = {half.x, half.y, half.z};
+    // Grid lines along one axis: the flat part split to the cell size, each rounded band split so its arc
+    // steps are equal in angle (the band spans 45 degrees of the edge arc; the other 45 lie on the next face).
+    auto lines = [&](float hh) {
+        std::vector<float> out;
+        const float flat = hh - r;
+        auto band = [&](int k) { return k == seg ? r : r * std::tan(0.25f * kPi * static_cast<float>(k) / static_cast<float>(seg)); };
+        for (int k = seg; k >= 1; --k) out.push_back(k == seg ? -hh : -flat - band(k));
+        const int n = std::max(1, static_cast<int>(std::ceil(2.0f * flat / std::max(1e-3f, b_.maxCell))));
+        for (int i = 0; i <= n; ++i) out.push_back(-flat + 2.0f * flat * static_cast<float>(i) / static_cast<float>(n));
+        for (int k = 1; k <= seg; ++k) out.push_back(k == seg ? hh : flat + band(k));
+        if (flat <= 0.0f && n > 0) out.erase(out.begin() + seg + 1, out.begin() + seg + 1 + n); // flat part has zero length
+        return out;
+    };
+    const std::vector<float> L[3] = {lines(h[0]), lines(h[1]), lines(h[2])};
+    for (int fi = 0; fi < 3; ++fi)
+        for (int sgn = -1; sgn <= 1; sgn += 2)
+        {
+            const int ja = (fi + 1) % 3, jb = (fi + 2) % 3;
+            const V3 faceN = axes[fi] * static_cast<float>(sgn);
+            const std::vector<float>&La = L[ja], &Lb = L[jb];
+            std::vector<uint32_t> id(La.size() * Lb.size());
+            std::vector<V3> pos(id.size());
+            for (size_t b = 0; b < Lb.size(); ++b)
+                for (size_t a = 0; a < La.size(); ++a)
+                {
+                    float q[3];
+                    q[fi] = static_cast<float>(sgn) * h[fi];
+                    q[ja] = La[a];
+                    q[jb] = Lb[b];
+                    float cl[3], d[3];
+                    for (int t = 0; t < 3; ++t)
+                    {
+                        cl[t] = std::clamp(q[t], -(h[t] - r), h[t] - r);
+                        d[t] = q[t] - cl[t];
+                    }
+                    const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                    V3 nl = dl > 1e-9f ? V3{d[0] / dl, d[1] / dl, d[2] / dl} : V3{0, 0, 0};
+                    if (dl <= 1e-9f) { float e[3] = {0, 0, 0}; e[fi] = static_cast<float>(sgn); nl = {e[0], e[1], e[2]}; }
+                    const V3 pl{cl[0] + nl.x * r, cl[1] + nl.y * r, cl[2] + nl.z * r};
+                    const V3 p = c + ax * pl.x + ay * pl.y + az * pl.z;
+                    const V3 n = Normalize(ax * nl.x + ay * nl.y + az * nl.z);
+                    V3 T = axes[ja] - n * Dot(axes[ja], n);
+                    T = Normalize(T);
+                    const V3 B = Cross(n, T);
+                    const size_t k = b * La.size() + a;
+                    pos[k] = p;
+                    id[k] = E(p, n, T, B, La[a] + h[ja], Lb[b] + h[jb]);
+                }
+            for (size_t b = 0; b + 1 < Lb.size(); ++b)
+                for (size_t a = 0; a + 1 < La.size(); ++a)
+                {
+                    const size_t i0 = b * La.size() + a, i1 = i0 + 1, i2 = i1 + La.size(), i3 = i0 + La.size();
+                    b_.Tri(id[i0], id[i1], id[i2], pos[i0], pos[i1], pos[i2], faceN);
+                    b_.Tri(id[i0], id[i2], id[i3], pos[i0], pos[i2], pos[i3], faceN);
+                }
+        }
+    Paint(start);
 }
 
 void Kit::Lathe(V3 base, V3 axis, V3 ref, const std::vector<RY>& prof, int sides)

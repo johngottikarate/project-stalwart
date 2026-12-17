@@ -19,7 +19,6 @@ constexpr float kBoardRise = 0.02f;        // top above the opening's bottom edg
 constexpr float kBoardT = 0.035f;
 constexpr float kBoardOverhang = 0.05f;    // past the inner wall face
 constexpr float kBoardEars = 0.05f;        // let into the reveals on each side
-constexpr float kBoardUnderFrame = 0.03f;  // the board (and the mortar bed under it) runs this far under the frame foot
 
 // Interior doors
 constexpr float kLiningT = 0.03f;          // door lining (jamb) thickness
@@ -77,49 +76,84 @@ void BuildShell(Kit& k, const FlatPlan& plan, int roomIndex, const ShellLooks& l
         if (o.room == roomIndex) (o.wall == 0 ? front : back).push_back(&o);
 
     const float cell = k.CellSize();
-    // Floor and ceiling.
+    // The finish sits on a slab. Extend it into the wall edges so openings and skirting meet it.
+    const float slab = 0.04f;
     k.Use(looks.floor);
     k.UvAt(mn);
-    k.Rect({mn.x, mn.y, mn.z}, {mx.x, mn.y, mx.z}, kUp);
+    k.Box({mn.x - slab, mn.y - slab, mn.z - slab}, {mx.x + slab, mn.y, mx.z + slab});
     k.Use(looks.ceiling);
-    k.Rect({mn.x, mx.y, mn.z}, {mx.x, mx.y, mx.z}, -kUp);
+    k.Box({mn.x - slab, mx.y, mn.z - slab}, {mx.x + slab, mx.y + slab, mx.z + slab});
 
-    // Walls.
-    auto holesAt = [](const std::vector<const Opening*>& os, float z) {
-        std::vector<Hole> hs;
-        for (const Opening* o : os) hs.push_back({{o->box.mn.x, o->box.mn.y, z}, {o->box.mx.x, o->box.mx.y, z}});
-        return hs;
+    // A shared grid puts the wall faces and the opening returns on the same edges.
+    auto wall = [&](float nearZ, float farZ, V3 inward, const std::vector<const Opening*>& openings) {
+        std::vector<float> xs{mn.x - slab * 0.5f, mx.x + slab * 0.5f}, ys{mn.y, mx.y};
+        std::vector<Hole> holes;
+        for (const Opening* o : openings)
+        {
+            const Box3& b = o->box;
+            const float bottom = o->floorLevel ? mn.y : b.mn.y + kBoardRise - kBoardT;
+            xs.insert(xs.end(), {b.mn.x, b.mx.x});
+            ys.insert(ys.end(), {bottom, b.mx.y});
+            holes.push_back({{b.mn.x, bottom, nearZ}, {b.mx.x, b.mx.y, nearZ}});
+        }
+        for (auto* lines : {&xs, &ys})
+        {
+            std::sort(lines->begin(), lines->end());
+            lines->erase(std::unique(lines->begin(), lines->end()), lines->end());
+        }
+        const int nx = static_cast<int>(xs.size()) - 1, ny = static_cast<int>(ys.size()) - 1;
+        auto solid = [&](int i, int j) {
+            if (i < 0 || i >= nx || j < 0 || j >= ny) return false;
+            const float x = 0.5f * (xs[i] + xs[i + 1]), y = 0.5f * (ys[j] + ys[j + 1]);
+            return std::none_of(holes.begin(), holes.end(), [&](const Hole& h) {
+                return x > h.a.x && x < h.b.x && y > h.a.y && y < h.b.y;
+            });
+        };
+        k.UvAt(mn);
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i)
+            {
+                if (!solid(i, j)) continue;
+                const float x = xs[i], X = xs[i + 1], y = ys[j], Y = ys[j + 1];
+                k.Use(looks.walls);
+                k.Rect({x, y, nearZ}, {X, Y, nearZ}, inward);
+                k.Rect({x, y, farZ}, {X, Y, farZ}, -inward);
+                k.Use(looks.reveal);
+                if (!solid(i - 1, j)) k.Rect({x, y, nearZ}, {x, Y, farZ}, {-1, 0, 0});
+                if (!solid(i + 1, j)) k.Rect({X, y, nearZ}, {X, Y, farZ}, {1, 0, 0});
+                if (!solid(i, j - 1)) k.Rect({x, y, nearZ}, {X, y, farZ}, -kUp);
+                if (!solid(i, j + 1)) k.Rect({x, Y, nearZ}, {X, Y, farZ}, kUp);
+            }
     };
+    const float frontZ = front.empty() ? mn.z - slab : front.front()->revealFrom;
+    const float backZ = back.empty() ? mx.z + slab : back.front()->box.mx.z;
+    wall(mn.z, frontZ, {0, 0, 1}, front);
+    wall(mx.z, backZ, {0, 0, -1}, back);
     k.Use(looks.walls);
-    k.UvAt(mn);
-    k.Rect({mn.x, mn.y, mn.z}, {mx.x, mx.y, mn.z}, {0, 0, 1}, holesAt(front, mn.z));
-    k.Rect({mn.x, mn.y, mx.z}, {mx.x, mx.y, mx.z}, {0, 0, -1}, holesAt(back, mx.z));
-    k.Rect({mn.x, mn.y, mn.z}, {mn.x, mx.y, mx.z}, {1, 0, 0});
-    k.Rect({mx.x, mn.y, mn.z}, {mx.x, mx.y, mx.z}, {-1, 0, 0});
+    k.Box({mn.x - slab, mn.y - slab * 0.5f, mn.z - slab * 0.5f},
+          {mn.x, mx.y + slab * 0.5f, mx.z + slab * 0.5f});
+    k.Box({mx.x, mn.y - slab * 0.5f, mn.z - slab * 0.5f},
+          {mx.x + slab, mx.y + slab * 0.5f, mx.z + slab * 0.5f});
 
-    // Inner reveals of the glazed openings in the window wall (block_gen built the outer part).
-    k.Use(looks.reveal);
+    // Pack the sill under the frame, where the board goes past the wall's inner reveal.
     for (const Opening* o : front)
     {
         const Box3& b = o->box;
-        const float z0 = o->revealFrom, z1 = mn.z;
-        k.Rect({b.mn.x, b.mn.y, z0}, {b.mn.x, b.mx.y, z1}, {1, 0, 0});
-        k.Rect({b.mx.x, b.mn.y, z0}, {b.mx.x, b.mx.y, z1}, {-1, 0, 0});
-        k.Rect({b.mn.x, b.mx.y, z0}, {b.mx.x, b.mx.y, z1}, -kUp);
         if (!o->floorLevel)
-        {   // reveal bottom under the window board: the mortar bed the board is set on, from under the frame foot
-            // to the wall face, as wide as the board's ears (no hollow under any part of the board)
-            const float yb = b.mn.y + kBoardRise - kBoardT;
-            k.Rect({b.mn.x - kBoardEars, yb, z0 - kBoardUnderFrame}, {b.mx.x + kBoardEars, yb, z1}, kUp);
-        }
-        if (o->floorLevel)
-        {   // threshold: closes the gap under the balcony door between the loggia slab and the room floor
-            Look th = looks.skirting;
-            th.material = MAT_WOOD;
-            k.Use(th);
-            k.Box({b.mn.x, b.mn.y, z0 - kThresholdUnderFrame}, {b.mx.x, b.mn.y + kThresholdH, z1});
+        {
+            const float boardBottom = b.mn.y + kBoardRise - kBoardT;
+            const float bedDepth = 0.03f, lap = 0.003f;
             k.Use(looks.reveal);
+            k.Box({b.mn.x - lap, boardBottom - bedDepth, o->revealFrom - bedDepth},
+                  {b.mx.x + lap, boardBottom, o->revealFrom + lap});
+            continue;
         }
+        // The timber threshold spans the balcony door's frame and the room floor.
+        Look th = looks.skirting;
+        th.material = MAT_WOOD;
+        k.Use(th);
+        k.Box({b.mn.x, b.mn.y, o->revealFrom - kThresholdUnderFrame},
+              {b.mx.x, b.mn.y + kThresholdH, mn.z});
     }
 
     // Skirting boards, broken at floor-level openings.
@@ -140,8 +174,8 @@ void BuildShell(Kit& k, const FlatPlan& plan, int roomIndex, const ShellLooks& l
     };
     runX(mn.z, mn.z + kSkirtingT, front);
     runX(mx.z - kSkirtingT, mx.z, back);
-    k.Box({mn.x, mn.y, mn.z + kSkirtingT}, {mn.x + kSkirtingT, mn.y + kSkirtingH, mx.z - kSkirtingT}, F_NZ | F_PZ);
-    k.Box({mx.x - kSkirtingT, mn.y, mn.z + kSkirtingT}, {mx.x, mn.y + kSkirtingH, mx.z - kSkirtingT}, F_NZ | F_PZ);
+    k.Box({mn.x, mn.y, mn.z + kSkirtingT}, {mn.x + kSkirtingT, mn.y + kSkirtingH, mx.z - kSkirtingT});
+    k.Box({mx.x - kSkirtingT, mn.y, mn.z + kSkirtingT}, {mx.x, mn.y + kSkirtingH, mx.z - kSkirtingT});
     k.Cell(cell);
 }
 
@@ -152,7 +186,7 @@ float WindowBoard(Kit& k, const std::string& name, float x0, float x1, float yBo
     k.Begin(name, "fixture");
     k.Use(look);
     k.UvAt({x0, top, zFrame});
-    k.Box({x0 - kBoardEars, top - kBoardT, zFrame}, {x1 + kBoardEars, top, zWall + kBoardOverhang}, F_NZ);
+    k.Box({x0 - kBoardEars, top - kBoardT, zFrame}, {x1 + kBoardEars, top, zWall + kBoardOverhang});
     k.End();
     return top;
 }
@@ -168,12 +202,13 @@ void InteriorDoor(Kit& k, const DoorSpec& d)
 
     k.Begin(d.name + "_frame", "fixture");
     k.Use(d.frame);
-    // lining
-    k.Box({d.x0, y0, zf}, {d.x0 + kLiningT, y1, zb}, F_NX);
-    k.Box({d.x1 - kLiningT, y0, zf}, {d.x1, y1, zb}, F_PX);
-    k.Box({d.x0 + kLiningT, y1 - kLiningT, zf}, {d.x1 - kLiningT, y1, zb}, F_PY);
+    // The lining keys into the jamb and head. The inner opening stays at the leaf dimensions.
+    const float bed = 0.003f;
+    k.Box({d.x0 - bed, y0, zf - bed}, {d.x0 + kLiningT, y1 + bed, zb + bed});
+    k.Box({d.x1 - kLiningT, y0, zf - bed}, {d.x1 + bed, y1 + bed, zb + bed});
+    k.Box({d.x0 + kLiningT, y1 - kLiningT, zf - bed}, {d.x1 - kLiningT, y1 + bed, zb + bed});
     // low threshold strip between the jambs (closes the gap under the leaf)
-    k.Box({d.x0 + kLiningT, y0, zf}, {d.x1 - kLiningT, y0 + kThresholdStripH, zb}, F_NY);
+    k.Box({d.x0 + kLiningT, y0, zf}, {d.x1 - kLiningT, y0 + kThresholdStripH, zb});
     // architraves on the room side
     k.Box({d.x0 - kArchW, y0, zf - kArchT}, {d.x0 + kLiningT, y1 - kLiningT, zf}, F_PZ);
     k.Box({d.x1 - kLiningT, y0, zf - kArchT}, {d.x1 + kArchW, y1 - kLiningT, zf}, F_PZ);
@@ -238,8 +273,9 @@ Box3 Radiator(Kit& k, const std::string& name, float xc, float yb, float zw, int
         k.Box({xs, yb + kRadH - hub, za + 0.035f}, {xs + kRadPitch, yb + kRadH, zz - 0.035f}, inner);
         // two oval-ish columns and the web between them
         const float cx0 = xs + 0.016f, cx1 = xs + kRadPitch - 0.016f;
-        k.Box({cx0, yb + hub, za + 0.004f}, {cx1, yb + kRadH - hub, za + 0.058f}, F_NY | F_PY);
-        k.Box({cx0, yb + hub, zz - 0.058f}, {cx1, yb + kRadH - hub, zz - 0.004f}, F_NY | F_PY);
+        // the columns are deeper than the hubs (31 mm proud on each side), so their ends stay closed
+        k.Box({cx0, yb + hub, za + 0.004f}, {cx1, yb + kRadH - hub, za + 0.058f});
+        k.Box({cx0, yb + hub, zz - 0.058f}, {cx1, yb + kRadH - hub, zz - 0.004f});
         k.Box({xs + 0.042f, yb + hub, za + 0.058f}, {xs + kRadPitch - 0.042f, yb + kRadH - hub, zz - 0.058f}, F_NY | F_PY);
     }
     // two wall hooks under the top hubs
@@ -266,7 +302,7 @@ V3 PendantLamp(Kit& k, const std::string& name, V3 ceil, float drop, const Look&
     k.Lathe({bulb.x, bulb.y + 0.04f, bulb.z}, {{0, 0}, {kSocketR, 0}, {kSocketR, neckY - bulb.y - 0.04f}, {0, neckY - bulb.y - 0.04f}},
             12);
     k.Lathe({bulb.x, neckY - 0.004f, bulb.z},
-            {{kShadeNeckR + 0.002f, 0}, {kShadeNeckR + 0.006f, 0.004f}, {kShadeNeckR + 0.006f, kFitterH}, {kSocketR, kFitterH + 0.002f},
+            {{0, 0}, {kShadeNeckR + 0.002f, 0}, {kShadeNeckR + 0.006f, 0.004f}, {kShadeNeckR + 0.006f, kFitterH}, {kSocketR, kFitterH + 0.002f},
              {0, kFitterH + 0.002f}},
             kRoundSides);
     // opal glass bell, open below: outside surface up from the rim, rolled lip at the neck, inside surface down
@@ -288,7 +324,7 @@ V3 PendantLamp(Kit& k, const std::string& name, V3 ceil, float drop, const Look&
         const float r = kShadeNeckR + (kShadeRimR - kShadeNeckR) * std::sqrt(std::max(0.0f, 1.0f - s * s * s));
         prof.push_back({r - w, s * (kShadeH - 0.012f) + (i == 0 ? 0.002f : 0.0f)});
     }
-    prof.push_back({kShadeRimR, 0.0001f});
+    prof.push_back({kShadeRimR, 0.0f});
     k.Lathe({bulb.x, rimY, bulb.z}, prof, 32);
     // the bulb: glass globe and neck (MAT_BULB glows with the light's channel)
     Look b = flex;
@@ -303,8 +339,8 @@ V3 PendantLamp(Kit& k, const std::string& name, V3 ceil, float drop, const Look&
         bp.push_back({kBulbR * std::cos(a), kBulbR * std::sin(a)});
     }
     bp.front().r = 0;
-    bp.push_back({0.012f, 0.04f});
-    bp.push_back({0, 0.04f});
+    bp.push_back({0.012f, 0.055f});
+    bp.push_back({0, 0.055f});
     k.Lathe(bulb, bp, 16);
     k.End();
     return bulb;
@@ -339,7 +375,7 @@ V3 Chandelier(Kit& k, const std::string& name, V3 ceil, float drop, const Look& 
     k.Use(b);
     for (const V3& c : cups)
     {
-        std::vector<RY> prof{{0.009f, 0}, {0.009f, 0.02f}};
+        std::vector<RY> prof{{0, 0}, {0.009f, 0}, {0.009f, 0.02f}};
         for (int i = 1; i <= 8; ++i)
         {
             float a = -0.5f * kPi + kPi * static_cast<float>(i) / 8.0f;
@@ -354,7 +390,7 @@ V3 Chandelier(Kit& k, const std::string& name, V3 ceil, float drop, const Look& 
         const float t = 0.0025f;
         k.Lathe(c - V3{0, 0.005f, 0},
                 {{0.024f, 0}, {0.04f, 0.04f}, {0.06f, 0.10f}, {0.066f, 0.115f}, {0.066f - t, 0.115f}, {0.06f - t, 0.10f},
-                 {0.04f - t, 0.04f}, {0.024f - t, 0.003f}, {0.024f - t, 0}},
+                 {0.04f - t, 0.04f}, {0.024f - t, 0.003f}, {0.024f - t, 0}, {0.024f, 0}},
                 kRoundSides);
     }
     k.End();
@@ -448,7 +484,7 @@ float Pot(Kit& k, V3 base, float rBottom, float rTop, float h, const Look& pot, 
     const float t = 0.007f, lip = 0.018f;
     k.Use(pot);
     k.Lathe(base, {{0, 0}, {rBottom, 0}, {rTop, h - lip}, {rTop + 0.006f, h - lip}, {rTop + 0.006f, h}, {rTop - t, h},
-                   {rTop - t, h - 0.03f}},
+                   {rTop - t, h - 0.03f}, {rBottom - t, t}, {0, t}},
             kRoundSides);
     const float soilY = h - 0.03f;
     k.Use(soil);
@@ -517,8 +553,8 @@ void PotPlantGeranium(Kit& k, const std::string& name, V3 base, const Look& pot,
         k.Use(leafL);
         k.Sheet(4, 14, 0.0008f,
                 [&](float u, float v) {
-                    const float rr = lr * (0.08f + 0.92f * u);
-                    const float ang = 2.0f * kPi * v;
+                    const float rr = lr * (0.035f + 0.965f * u);
+                    const float ang = (2.0f * v - 1.0f) * (kPi - 0.03f);
                     const float wav = 1.0f + 0.08f * std::sin(ang * 7.0f);
                     return tip + (lt * std::cos(ang) + lb * std::sin(ang)) * (rr * wav) + ln * (0.012f * u * u);
                 },
@@ -532,8 +568,8 @@ void PotPlantGeranium(Kit& k, const std::string& name, V3 base, const Look& pot,
             for (int f = 0; f < 5; ++f)
             {
                 const float fa = 2.0f * kPi * static_cast<float>(f) / 5.0f + a;
-                const V3 fc = ft + V3{std::cos(fa) * 0.012f, 0.004f * static_cast<float>(f % 2), std::sin(fa) * 0.012f};
-                k.Lathe(fc, {{0, 0}, {0.008f, 0.003f}, {0.009f, 0.008f}, {0.005f, 0.012f}, {0, 0.013f}}, 8);
+                const V3 fc = ft + V3{std::cos(fa) * 0.004f, -0.005f + 0.002f * static_cast<float>(f % 2), std::sin(fa) * 0.004f};
+                k.Lathe(fc, {{0, 0}, {0.003f, 0}, {0.008f, 0.003f}, {0.009f, 0.008f}, {0.005f, 0.012f}, {0, 0.013f}}, 8);
             }
         }
     }
@@ -576,6 +612,177 @@ void Teapot(Kit& k, const std::string& name, V3 base, const Look& body, float s,
     k.End();
 }
 
+// ---- armchair -----------------------------------------------------------------------------------------
+// Late-Soviet wooden-armed armchair (sources in docs/agent-reports/interior.md, "Armchair"): a seat frame of
+// four rails with a plywood deck and corner blocks; four tapered, splayed legs screwed into the blocks;
+// a front arm post on each side rail carrying a flat arm board whose back end is let into the raked back
+// upright; uprights joined by a lower back rail and a plywood back panel; a loose seat cushion on the deck
+// and a back cushion fixed to the panel. Origin: floor, front edge of the arms, centre line; +x to the back.
+namespace {
+constexpr float kArmW = 0.62f;            // overall width (Tatra 61, Interier Praha 63-64, Jitona 60-68 cm)
+constexpr float kArmTop = 0.575f;         // arm board top above the floor (53-57 cm in dealer listings)
+constexpr float kArmBoardT = 0.025f, kArmBoardW = 0.055f, kArmBoardLen = 0.635f;
+constexpr float kSideT = 0.03f;           // side rail / post / upright thickness across the chair
+constexpr float kRailBottom = 0.255f, kRailTop = 0.325f, kRailT = 0.025f;
+constexpr float kFrameFront = 0.02f, kFrameBack = 0.59f;
+constexpr float kDeckT = 0.015f;
+constexpr float kBlock = 0.05f, kBlockH = 0.045f;
+constexpr float kLegSplay = 0.045f, kLegSplayZ = 0.04f, kLegTop = 0.017f, kLegFoot = 0.011f, kLegInBlock = 0.01f;
+constexpr float kPostD = 0.035f, kPostX = 0.055f;
+constexpr float kBackRakeDeg = 14.0f;     // back 104 degrees to the seat: an easy chair, not a dining chair
+constexpr float kUprightBaseX = 0.575f, kUprightLen = 0.56f, kUprightD = 0.045f;
+constexpr float kSeatTop = 0.42f;         // seat cushion top (TON 40-42, Tatra 39, Navratil 41 cm)
+constexpr float kSeatFront = 0.005f, kSeatBack = 0.545f; // overhangs the front rail; pressed into the back cushion
+constexpr float kBackCushT = 0.085f, kBackCushFrom = 0.125f, kBackCushTo = 0.575f;
+constexpr float kBackPanelT = 0.012f;
+constexpr float kCushionRound = 0.03f, kWoodRound = 0.004f;
+} // namespace
+
+FurnitureDesign ArmchairDesign()
+{
+    FurnitureDesign d;
+    auto& P = d.parts;
+    auto add = [&](const std::string& name, FurniturePart::Kind kind, V3 mn, V3 mx, float round) {
+        FurniturePart p;
+        p.name = name;
+        p.kind = kind;
+        p.c = (mn + mx) * 0.5f;
+        p.half = (mx - mn) * 0.5f;
+        p.round = round;
+        P.push_back(p);
+        return static_cast<int>(P.size()) - 1;
+    };
+    auto join = [&](int a, int b, const char* how) { d.joints.push_back({a, b, how}); };
+    const float hw = 0.5f * kArmW, zs = hw - 0.5f * kArmBoardW;           // centre line of the side members
+    const float zIn = zs - 0.5f * kSideT;                                 // inner face of the side members
+    // seat frame
+    const int railF = add("front_rail", FurniturePart::Wood, {kFrameFront, kRailBottom, -zIn - 0.0025f},
+                          {kFrameFront + kRailT, kRailTop, zIn + 0.0025f}, kWoodRound);
+    const int railB = add("back_rail", FurniturePart::Wood, {kFrameBack - kRailT, kRailBottom, -zIn - 0.0025f},
+                          {kFrameBack, kRailTop, zIn + 0.0025f}, kWoodRound);
+    const int deck = add("deck", FurniturePart::Wood, {kFrameFront + kRailT - 0.002f, kRailTop - kDeckT, -zIn},
+                         {kFrameBack - kRailT + 0.002f, kRailTop, zIn}, 0.0f);
+    join(deck, railF, "glue");
+    join(deck, railB, "glue");
+    // the rake frame: a along the upright, n toward the front, both in the x-y plane
+    const float t = kBackRakeDeg * (kPi / 180.0f);
+    const V3 a{std::sin(t), std::cos(t), 0}, n{-std::cos(t), std::sin(t), 0}, base{kUprightBaseX, kRailBottom, 0};
+    auto raked = [&](const std::string& name, FurniturePart::Kind kind, float s0, float s1, float n0, float n1, float zh, float round) {
+        FurniturePart p;
+        p.name = name;
+        p.kind = kind;
+        p.c = base + a * (0.5f * (s0 + s1)) + n * (0.5f * (n0 + n1));
+        p.ax = n * -1.0f;   // +x of the part toward the back, like the chair
+        p.ay = a;
+        p.az = {0, 0, 1};
+        p.half = {0.5f * (n1 - n0), 0.5f * (s1 - s0), zh};
+        p.round = round;
+        P.push_back(p);
+        return static_cast<int>(P.size()) - 1;
+    };
+    const float hd = 0.5f * kUprightD;
+    const int backRail = raked("lower_back_rail", FurniturePart::Wood, 0.05f, kBackCushFrom, -hd, hd, zIn + 0.0025f, kWoodRound);
+    const int panel = raked("back_panel", FurniturePart::Wood, 0.12f, kUprightLen, -hd, -hd + kBackPanelT, zIn + 0.0025f, 0.0f);
+    join(backRail, railB, "dowel");
+    for (int side = -1; side <= 1; side += 2)
+    {
+        const float sg = static_cast<float>(side), z = sg * zs;
+        const char* sn = side < 0 ? "_l" : "_r";
+        const int rail = add(std::string("side_rail") + sn, FurniturePart::Wood, {kFrameFront, kRailBottom, z - 0.5f * kSideT},
+                             {kFrameBack, kRailTop, z + 0.5f * kSideT}, kWoodRound);
+        join(rail, railF, "dowel");
+        join(rail, railB, "dowel");
+        join(rail, deck, "glue");
+        const int post = add(std::string("arm_post") + sn, FurniturePart::Wood, {kPostX, kRailTop - 0.01f, z - 0.5f * kSideT},
+                             {kPostX + kPostD, kArmTop - kArmBoardT + 0.005f, z + 0.5f * kSideT}, kWoodRound);
+        join(post, rail, "dowel");
+        const int arm = add(std::string("arm") + sn, FurniturePart::Wood, {0.0f, kArmTop - kArmBoardT, z - 0.5f * kArmBoardW},
+                            {kArmBoardLen, kArmTop, z + 0.5f * kArmBoardW}, 0.008f);
+        join(arm, post, "dowel");
+        FurniturePart up;
+        up.name = std::string("back_upright") + sn;
+        up.kind = FurniturePart::Wood;
+        up.c = base + a * (0.5f * kUprightLen) + V3{0, 0, z};
+        up.ax = n * -1.0f;
+        up.ay = a;
+        up.half = {hd, 0.5f * kUprightLen, 0.5f * kSideT};
+        up.round = kWoodRound;
+        P.push_back(up);
+        const int upright = static_cast<int>(P.size()) - 1;
+        join(upright, rail, "screw");
+        join(arm, upright, "dowel");
+        join(backRail, upright, "dowel");
+        join(panel, upright, "glue");
+        // corner blocks and legs
+        for (int fb = 0; fb < 2; ++fb)
+        {
+            const bool front = fb == 0;
+            const float bx0 = front ? kFrameFront + kRailT : kFrameBack - kRailT - kBlock;
+            const float bz0 = side < 0 ? -zIn : zIn - kBlock;
+            const std::string where = std::string(front ? "_front" : "_back") + sn;
+            const int block = add("corner_block" + where, FurniturePart::Wood, {bx0, kRailBottom, bz0},
+                                  {bx0 + kBlock, kRailBottom + kBlockH, bz0 + kBlock}, 0.0f);
+            join(block, rail, "glue");
+            join(block, front ? railF : railB, "glue");
+            const V3 top{bx0 + 0.5f * kBlock, kRailBottom + kLegInBlock, bz0 + 0.5f * kBlock};
+            V3 foot{top.x + (front ? -kLegSplay : kLegSplay), 0.0f, top.z + sg * kLegSplayZ};
+            const V3 axis = Normalize(top - foot);
+            foot.y = kLegFoot * std::sqrt(std::max(0.0f, 1.0f - axis.y * axis.y)); // the foot's rim, not its centre, meets the floor
+            FurniturePart leg;
+            leg.name = "leg" + where;
+            leg.kind = FurniturePart::Leg;
+            leg.ay = Normalize(top - foot);
+            leg.ax = Normalize(Cross(leg.ay, {0, 0, 1}));
+            leg.az = Cross(leg.ax, leg.ay);
+            leg.c = (top + foot) * 0.5f;
+            leg.half = {kLegTop, 0.5f * Length(top - foot), kLegTop};
+            leg.r0 = kLegTop;
+            leg.r1 = kLegFoot;
+            P.push_back(leg);
+            join(static_cast<int>(P.size()) - 1, block, "screw");
+        }
+    }
+    // upholstery
+    const int seat = add("seat_cushion", FurniturePart::Upholstery, {kSeatFront, kRailTop, -zIn + 0.0025f},
+                         {kSeatBack, kSeatTop, zIn - 0.0025f}, kCushionRound);
+    join(seat, deck, "rests");
+    const float pf = -hd + kBackPanelT;   // front face of the panel
+    const int back = raked("back_cushion", FurniturePart::Upholstery, kBackCushFrom, kBackCushTo, pf, pf + kBackCushT,
+                           zIn - 0.0025f, kCushionRound);
+    join(back, panel, "glue");
+    join(back, backRail, "rests");
+    join(seat, back, "rests");
+    d.seatHeight = kSeatTop;
+    d.seatDepth = kSeatBack - kSeatFront;
+    d.seatWidth = 2.0f * d.parts[static_cast<size_t>(seat)].half.z;
+    d.armHeight = kArmTop;
+    d.betweenArms = 2.0f * (zs - 0.5f * kArmBoardW);
+    d.backRakeDeg = kBackRakeDeg;
+    return d;
+}
+
+void EmitFurniture(Kit& k, const std::string& name, const FurnitureDesign& d, V3 origin, V3 back, const Look& wood,
+                   const Look& upholstery)
+{
+    back = Normalize(V3{back.x, 0, back.z});
+    const V3 side = Cross(back, kUp);
+    auto P = [&](V3 p) { return origin + back * p.x + kUp * p.y + side * p.z; };
+    auto D = [&](V3 v) { return back * v.x + kUp * v.y + side * v.z; };
+    const float cell = k.CellSize();
+    k.Cell(0.12f);   // cushions resolve their contact shadows along the flat faces
+    k.Begin(name, "furniture");
+    for (const FurniturePart& p : d.parts)
+    {
+        k.Use(p.kind == FurniturePart::Upholstery ? upholstery : wood);
+        if (p.kind == FurniturePart::Leg)
+            k.Tube({P(p.c + p.ay * p.half.y), P(p.c - p.ay * p.half.y)}, {p.r0, p.r1}, 12);
+        else
+            k.RoundBox(P(p.c), D(p.ax), D(p.ay), D(p.az), p.half, p.round, p.kind == FurniturePart::Upholstery ? 4 : 2);
+    }
+    k.End();
+    k.Cell(cell);
+}
+
 void Stool(Kit& k, const std::string& name, V3 c, float seatH, float seat, float yawDeg, const Look& wood, const Look& top)
 {
     const float a = yawDeg * (kPi / 180.0f);
@@ -601,7 +808,8 @@ void Stool(Kit& k, const std::string& name, V3 c, float seatH, float seat, float
         k.YawBox(at(0, legH - 0.5f * apH, sg * li), {inner, 0.5f * apH, 0.012f}, yawDeg, F_PY | F_NX | F_PX);
         k.YawBox(at(sg * li, stY, 0), {0.011f, 0.5f * stH, inner}, yawDeg, F_NZ | F_PZ);
     }
-    k.YawBox(at(0, stY + 0.03f, 0), {inner, 0.5f * stH, 0.011f}, yawDeg, F_NX | F_PX);
+    // H-stretcher: the cross piece joins the two side stretchers at their height, its ends against their faces
+    k.YawBox(at(0, stY, 0), {li - 0.011f, 0.5f * stH, 0.011f}, yawDeg, F_NX | F_PX);
     k.End();
 }
 

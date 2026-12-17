@@ -9,6 +9,9 @@
 //   support       every furniture / appliance object stands on an upward surface (within 5 mm)
 //   clearances    every clearance box is free of geometry
 //   dimensions    key sizes within the researched ranges (docs/agent-reports/interior.md)
+//   joints        jointed furniture (the armchair): every declared joint is a real contact between its two
+//                 parts, every part is joined, the joint graph is one piece that reaches the floor, and the
+//                 design's functional sizes are within the researched ranges
 //   lights        two indoor lamps on the hero channel; the kitchen pendant is the shadowed light
 //   determinism   two builds hash identical
 //   budget        triangles of the flat <= 150k
@@ -18,6 +21,7 @@
 #include "geometry/facade_life.h"
 #include "geometry/interior.h"
 #include "geometry/interior_kit.h"
+#include "geometry/interior_parts.h"
 #include "geometry/interior_plan.h"
 #include "geometry/mesh_builder.h"
 #include <algorithm>
@@ -212,6 +216,43 @@ struct Range
     const char* what;
     float value, lo, hi;
 };
+
+// Separating-axis test of two furniture parts' oriented boxes, each grown by `tol` (touching counts).
+bool PartsTouch(const interior::FurniturePart& p, const interior::FurniturePart& q, float tol)
+{
+    const V3 pa[3] = {p.ax, p.ay, p.az}, qa[3] = {q.ax, q.ay, q.az};
+    const float ph[3] = {p.half.x + tol, p.half.y + tol, p.half.z + tol}, qh[3] = {q.half.x + tol, q.half.y + tol, q.half.z + tol};
+    const V3 d = q.c - p.c;
+    auto separated = [&](V3 axis) {
+        const float len = Length(axis);
+        if (len < 1e-6f) return false;
+        axis = axis * (1.0f / len);
+        float rp = 0, rq = 0;
+        for (int i = 0; i < 3; ++i)
+        {
+            rp += ph[i] * std::fabs(Dot(pa[i], axis));
+            rq += qh[i] * std::fabs(Dot(qa[i], axis));
+        }
+        return std::fabs(Dot(d, axis)) > rp + rq;
+    };
+    for (int i = 0; i < 3; ++i)
+    {
+        if (separated(pa[i]) || separated(qa[i])) return false;
+        for (int j = 0; j < 3; ++j)
+            if (separated(Cross(pa[i], qa[j]))) return false;
+    }
+    return true;
+}
+
+float PartBottom(const interior::FurniturePart& p)
+{
+    if (p.kind == interior::FurniturePart::Leg)   // the foot's rim: centre minus the radius across the tilt
+    {
+        const V3 foot = p.c - p.ay * p.half.y;
+        return foot.y - p.r1 * std::sqrt(std::max(0.0f, 1.0f - p.ay.y * p.ay.y));
+    }
+    return p.c.y - p.half.x * std::fabs(p.ax.y) - p.half.y * std::fabs(p.ay.y) - p.half.z * std::fabs(p.az.y);
+}
 
 } // namespace
 
@@ -508,6 +549,80 @@ int main(int argc, char** argv)
         std::printf("[interiortest] %-38s %.3f  [%.2f, %.2f]\n", r.what, static_cast<double>(r.value), static_cast<double>(r.lo),
                     static_cast<double>(r.hi));
         ck.Expect(r.value >= r.lo && r.value <= r.hi, "dimensions", "%s = %.3f outside [%.2f, %.2f]", r.what, r.value, r.lo, r.hi);
+    }
+
+    // ---- jointed furniture: the armchair's declared joints against its geometry
+    {
+        const interior::FurnitureDesign chair = interior::ArmchairDesign();
+        const auto& parts = chair.parts;
+        const size_t np = parts.size();
+        std::vector<int> degree(np, 0);
+        std::vector<std::vector<int>> adj(np);
+        for (const auto& j : chair.joints)
+        {
+            const bool idx = j.a >= 0 && j.b >= 0 && static_cast<size_t>(j.a) < np && static_cast<size_t>(j.b) < np && j.a != j.b;
+            if (!ck.Expect(idx, "joints", "armchair joint (%d, %d) names no pair of parts", j.a, j.b)) continue;
+            const auto &pa = parts[static_cast<size_t>(j.a)], &pb = parts[static_cast<size_t>(j.b)];
+            ck.Expect(PartsTouch(pa, pb, 0.001f), "joints", "armchair %s joint between %s and %s: the parts do not touch", j.how,
+                      pa.name.c_str(), pb.name.c_str());
+            ++degree[static_cast<size_t>(j.a)];
+            ++degree[static_cast<size_t>(j.b)];
+            adj[static_cast<size_t>(j.a)].push_back(j.b);
+            adj[static_cast<size_t>(j.b)].push_back(j.a);
+        }
+        // every part joined, and the graph one piece reached from the parts standing on the floor
+        std::vector<char> seen(np, 0);
+        std::vector<int> stack;
+        int onFloor = 0;
+        for (size_t i = 0; i < np; ++i)
+        {
+            ck.Expect(degree[i] > 0, "joints", "armchair part %s is joined to nothing", parts[i].name.c_str());
+            const float b = PartBottom(parts[i]);
+            ck.Expect(b > -0.001f, "joints", "armchair part %s goes %.4f m through the floor", parts[i].name.c_str(), -b);
+            if (b < 0.001f)
+            {
+                ++onFloor;
+                seen[i] = 1;
+                stack.push_back(static_cast<int>(i));
+            }
+        }
+        while (!stack.empty())
+        {
+            const int i = stack.back();
+            stack.pop_back();
+            for (int j : adj[static_cast<size_t>(i)])
+                if (!seen[static_cast<size_t>(j)]) { seen[static_cast<size_t>(j)] = 1; stack.push_back(j); }
+        }
+        ck.Expect(onFloor == 4, "joints", "armchair stands on %d parts (expected four legs)", onFloor);
+        for (size_t i = 0; i < np; ++i)
+            ck.Expect(seen[i] != 0, "joints", "armchair part %s is not connected to the legs", parts[i].name.c_str());
+        std::printf("[interiortest] armchair: %zu parts, %zu joints, %d on the floor\n", np, chair.joints.size(), onFloor);
+        // Sources: docs/agent-reports/interior.md "Armchair" (GOST 13025.2-85 seat depth and width; dealer listings).
+        const Range cr[] = {{"armchair seat height", chair.seatHeight, 0.38f, 0.45f},
+                            {"armchair seat depth (GOST 450-600)", chair.seatDepth, 0.45f, 0.60f},
+                            {"armchair seat width (GOST >= 480)", chair.seatWidth, 0.48f, 0.60f},
+                            {"armchair arm height", chair.armHeight, 0.52f, 0.60f},
+                            {"armchair between arms", chair.betweenArms, 0.48f, 0.60f},
+                            {"armchair back rake deg", chair.backRakeDeg, 8.0f, 20.0f}};
+        for (const Range& r : cr)
+        {
+            std::printf("[interiortest] %-38s %.3f  [%.2f, %.2f]\n", r.what, static_cast<double>(r.value), static_cast<double>(r.lo),
+                        static_cast<double>(r.hi));
+            ck.Expect(r.value >= r.lo && r.value <= r.hi, "dimensions", "%s = %.3f outside [%.2f, %.2f]", r.what, r.value, r.lo, r.hi);
+        }
+        if (const Box* ab = boxOf("living_armchair"); ck.Expect(ab != nullptr, "layout", "missing object living_armchair"))
+        {
+            const Range ar[] = {{"armchair width", ab->mx.z - ab->mn.z, 0.58f, 0.72f},
+                                {"armchair depth", ab->mx.x - ab->mn.x, 0.68f, 0.82f},
+                                {"armchair height", ab->mx.y - F, 0.75f, 0.90f}};
+            for (const Range& r : ar)
+            {
+                std::printf("[interiortest] %-38s %.3f  [%.2f, %.2f]\n", r.what, static_cast<double>(r.value),
+                            static_cast<double>(r.lo), static_cast<double>(r.hi));
+                ck.Expect(r.value >= r.lo && r.value <= r.hi, "dimensions", "%s = %.3f outside [%.2f, %.2f]", r.what, r.value, r.lo,
+                          r.hi);
+            }
+        }
     }
 
     // ---- lights and markers

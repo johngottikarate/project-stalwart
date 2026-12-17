@@ -8,8 +8,24 @@ Stalwart is built by several AI accounts in turn (Claude Code, Codex and others)
 2. **Take the coordinator role.** The session the owner talks to coordinates. It owns the contract: `src/shared/shader_shared.h`, `src/interfaces.h`, `src/config.*`, `CMakeLists.txt`, `scene_build.cpp`, the shader hooks, and the CI and process files. It also owns integration, performance, the full-scene verification and `HANDOFF.md`.
 3. **Settle the contract first.** Before delegating, add the shared types, flags, entry points and config sections the tracks need, build, and commit. Tracks then work in parallel without touching each other's files.
 4. **Delegate by track.** Give each piece of independent work to a subagent with a brief (template below). Each subagent owns the files `docs/tracks.json` assigns to its track and has one concrete completion check. Typical split: two build tracks plus one independent review track that builds validators and reviews the others.
-5. **Integrate and verify.** Read each track's report, test output and captures yourself before accepting them. Build with the integration settings, run every registered test and look at the renders.
+5. **Integrate and verify.** Read each track's report, test output and captures yourself before accepting them. Build with the integration settings, run every registered test and look at the renders. Review for ingenuity too, not just correctness ("How we build" below): a track whose answers are thin, or whose work only fits one camera angle, is not done.
 6. **Before stopping, and well before usage runs out,** update `HANDOFF.md`: what changed, subagent assignments and their state, measurements, verification actually done, open problems and the exact restart point (commands, files, next step). Commit it.
+
+## How we build: ingenuity as a habit
+
+Stalwart should impress the way good engine code does: effects grow out of the scene's own data, systems feed each other, and nothing falls apart up close. That is a way of working, not a list of features (the feature ideas are in `HANDOFF.md` "Ingenuity").
+
+1. **One piece of work, two uses.** Before building, ask what data this produces and who else could use it. Shape it so they can. Example: `meshcheck`'s record of which parts touch which catches floating handles today and becomes the joint graph that physics breaks later. Write these links down so the next track finds them.
+2. **Grow it from the scene.** Prefer ideas that come from what Stalwart actually is: prefab panels that come apart along their seams, one weather clock that drives wind, snow and wear, light that follows moved objects. A generic feature bolted on is the weaker choice.
+3. **No fakes that fail up close.** If it only works from one angle, it is not finished. Faces are left out only where another surface truly covers them; parts touch what holds them; sizes come from references. Check close-ups from several sides, not just the hero shot.
+4. **Shortcuts are decisions, not accidents.** A real-time scene needs approximations. Take one only on purpose, say where it breaks, and keep it behind a clean interface so it can be replaced.
+5. **Prove the clever part.** Ingenuity has a test and a number: a focused test, a timing, determinism. Show that it works and what it costs.
+
+Every track report has a `## Ingenuity` section that answers three questions, one line each at least (CI checks that the section exists and names each one):
+
+- **Reuse:** what data or interface does this produce that another system could reuse, and who should know about it?
+- **Shortcut:** which shortcut did you avoid, or take on purpose, and why? Where does it break?
+- **How did they:** what here would make someone ask "how did they do that?" If nothing, say what would, as a follow-up idea.
 
 ## When usage runs out mid-task
 
@@ -33,13 +49,15 @@ Why: <owner feedback or goal, with evidence: screenshot or capture paths>.
 Read first: HANDOFF.md, docs/ARCHITECTURE.md, <reports and source files that matter>.
 Step 1, research before building: <what to find>. Cite the URL, what it told you and how sure it is.
 Step 2, build: <concrete scope, dimensions, interfaces to use>.
+Ingenuity (docs/WORKFLOW.md "How we build"): <what other system this work should feed, the shortcut to avoid>.
 Files you own: <list, as in docs/tracks.json>. Anything else is a contract request in your report.
 Build: cmd //c "tools\\build.cmd build-<track>". Captures: stalwart.exe --view/--camera ... --out review/<track>/...
 Completion check: tools/<track>test.cpp (registered in tools/tests.cfg) checks <list>. Existing tests stay green.
 Measure: per-pass CPU/GPU ms before and after.
 Rules: references first, original work only, no downloads, installs or git state changes, standard-library Python.
 Deliverable: docs/agent-reports/<track>.md (sources, what was built, verification, timings, gaps,
-contract requests, exact restart point) and a concise final message.
+contract requests, exact restart point, and ## Ingenuity answering reuse / shortcut / how did they)
+and a concise final message.
 ```
 
 ## Branches and pull requests
@@ -53,7 +71,7 @@ contract requests, exact restart point) and a concise final message.
 
 | Check | Where | Run it locally |
 |---|---|---|
-| Track ownership per file and per config section, report updated, test registry complete, commit credit, no file over 2 MB | Linux, seconds | `python -I tools/ci/check_pr.py --track <track> --head WORKTREE` before committing; `--title "[track] ..."` after |
+| Track ownership per file and per config section, report updated with its `## Ingenuity` answers, test registry complete, commit credit, no file over 2 MB | Linux, seconds | `python -I tools/ci/check_pr.py --track <track> --head WORKTREE` before committing; `--title "[track] ..."` after |
 | MSVC `/W4` build with zero warnings, shaders through DXC | Windows | `cmd //c "tools\\build.cmd build-<track>"` |
 | Every test tool in `tools/tests.cfg` | Windows | `python -I tools/run_tests.py build-<track>` |
 

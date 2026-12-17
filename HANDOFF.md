@@ -5,7 +5,18 @@ The default branch is `main`. [Project repository](https://github.com/johngottik
 Reuse the local asset cache. If it is missing, ask the owner before running `python -I tools/fetch_assets.py`.
 Update it at the end of every session (what changed, what's verified, the restart point) and commit it.
 
-## Latest status (2026-12-16 evening): interior and street examples integrated
+## Current checkpoint (2026-12-16): armchair and flat mesh follow-up
+
+GitHub main is at `4ee99d4` (PR #2). The subsequent armchair work was in the local Claude checkpoint on `interior/stenka-handles`. Codex resumed that checkout with an interior continuation agent and an independent mesh validation agent. The owner said the rebuilt chair is much better.
+
+- The chair uses closed cushions and a joined wooden frame. Its design data supplies the geometry and the tests for 23 parts, 37 joints and four floor contacts.
+- The stenka handles sit on their own doors. Added hinge leaves and drawer supports. Repaired gaps and unsupported parts in the kitchen and living room, including curtain rims, kitchen fixtures, sill bedding and doorway linings.
+- The Windows `build-resume` build passed with zero MSVC warnings. All 12 registered tools passed, including 255 interior checks, layout validation of 119 boxes and nine paths, and meshcheck with zero findings and two intentional transparent net-curtain exemptions.
+- Reviewed six captures in `review/interior/armchair/codex/`: three chair angles, stenka, living room, and hero kitchen window. At 1600×900 on the RTX 5070, the chair close-up averaged 2.395 ms GPU and 0.035 ms CPU command recording. The fixed-time render test produced identical hashes across two and five warm-up frames (`710174adfbd4…`).
+- See the [interior report](docs/agent-reports/interior.md) and [mesh validation report](docs/agent-reports/quality-review.md). The contact export provides candidate connections for later physics work.
+- **Restart here.** Locate the local `coordinator/finish-armchair-mesh` branch and check `handoff/live/TASK.md`. Review the stenka and final room captures before expanding the flat examples. `main` still points to the earlier integrated interior and street example until this follow-up is pushed and merged.
+
+## Earlier milestone (2026-12-16 evening): interior and street examples integrated
 
 The interior and street tracks stopped at the usage limit at 19:27 CST. Another account resumed them at 19:35 from `handoff/live/TASK-*.md` (the hand-over works), and both finished. The coordinator integrated them in one `[coordinator]` pull request, with one commit per track.
 
@@ -139,7 +150,7 @@ budget fit for Series S. Testers can be invited with `xbox playtest` once a pack
 
 ## Ingenuity — where the sandbox is headed
 
-Build effects that share scene data and produce visible consequences for one another. These are design directions for the sandbox.
+Build effects that share scene data and produce visible consequences for one another. These are design directions for the sandbox. The everyday habit behind them, and the three questions every track report answers, are in `docs/WORKFLOW.md` "How we build".
 
 | Idea | How it grows out of Stalwart |
 |---|---|
@@ -148,6 +159,8 @@ Build effects that share scene data and produce visible consequences for one ano
 | One shared weather clock you can rewind | Drive wind, snow, wetness and building age from the Director's scene time. Record or checkpoint simulation state so a storm can be scrubbed and replayed reproducibly. |
 | Laundry that tears in the wind | The facade produces laundry geometry and attachment data. Use the same wind as the rest of the scene and let cloth constraints or attachments fail in strong gusts. |
 | Light that remembers | When a slab, car or other object moves, update the affected ambient visibility locally so contact shading follows the changed geometry. |
+| No two worlds alike (owner's pick, down the line) | One world seed derives district → block → stairwell → flat → room by hashing, so a seed always rebuilds the same world and can be shared. Flats share stories: a leak upstairs stains the ceiling below, neighbours on a landing have the same wallpaper, an empty flat keeps pale patches where furniture hung, a renovated flat sits next to an untouched 1975 one. Full 3D only near the camera, the window shader for far flats, both from the same seed. The seed also sets wear (rusted hinges, cracked panels), so physics breaks something different in each world. Start with research on the real Soviet standard-series floor plans and period furnishings; every generated room must pass `meshcheck`, `interiortest` and `layoutcheck` across thousands of seeds. Not before the hero flat is approved. |
+| Everything movable and breakable (owner's pick, down the line) | Every interior object is already a named object with solid parts, and `meshcheck` knows which parts touch which. That contact graph becomes the joint graph: handles snap off, doors leave their hinges, cabinets fall apart into panels. Bodies sleep until touched, so only moving things cost time. Written in C++ in `src/physics/`; a library such as Jolt needs the owner's OK. |
 
 ## Rules for every account
 

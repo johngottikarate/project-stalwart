@@ -8,7 +8,8 @@ Checks:
   1. track    the title starts with [track] naming a track in docs/tracks.json (or --track is given)
   2. owner    every changed file, and every changed section of a sectioned INI file, belongs to that track
               or to the shared list (coordinator may change anything)
-  3. report   a change outside the shared files updates the track's report (coordinator: HANDOFF.md)
+  3. report   a change outside the shared files updates the track's report (coordinator: HANDOFF.md), and a
+              track report answers the three ingenuity questions under '## Ingenuity' (docs/WORKFLOW.md)
   4. tests    every tools/<name>.cpp has a [test.<name>] section in tools/tests.cfg, and vice versa
   5. credit   every commit names who wrote it: a Co-Authored-By:, AI-Agent: or Human-Only: trailer
   6. size     no added file over the size limit (assets and captures stay out of git)
@@ -68,6 +69,21 @@ def ini_sections(text):
 def changed_sections(base_text, head_text):
     a, b = ini_sections(base_text), ini_sections(head_text)
     return sorted(s for s in set(a) | set(b) if a.get(s) != b.get(s))
+
+
+INGENUITY_QUESTIONS = ("reuse", "shortcut", "how did they")
+
+
+def ingenuity_gaps(report_text):
+    """The ingenuity questions a track report leaves unanswered under its '## Ingenuity' heading.
+
+    Each question needs a non-empty line that names it: what data others can reuse, which shortcut was
+    avoided or taken and why, and what would make someone ask "how did they do that"."""
+    m = re.search(r"(?ms)^##\s+Ingenuity\b[^\n]*\n(.*?)(?=^##\s|\Z)", report_text)
+    if not m:
+        return list(INGENUITY_QUESTIONS)
+    body = [ln.lower() for ln in m.group(1).splitlines() if ln.strip()]
+    return [q for q in INGENUITY_QUESTIONS if not any(q in ln and len(ln.split()) >= 6 for ln in body)]
 
 
 def matches(path, patterns):
@@ -130,6 +146,10 @@ def main():
             problems.append(f"owner: '{track}' does not own {o}{hint}; split the PR or ask the coordinator")
         if substantive and t.get("report") and t["report"] not in files:
             problems.append(f"report: update {t['report']} (what changed, verification, restart point)")
+        elif substantive and t.get("report", "").startswith("docs/agent-reports/"):
+            missing = ingenuity_gaps(read_at(head_rev, t["report"]) or "")
+            if missing:
+                problems.append(f"report: {t['report']} needs a '## Ingenuity' section answering {missing} (docs/WORKFLOW.md)")
 
     # 4. tests
     reg = configparser.ConfigParser(inline_comment_prefixes=(";",), comment_prefixes=(";", "#"))
