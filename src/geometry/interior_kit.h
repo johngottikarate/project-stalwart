@@ -50,12 +50,18 @@ public:
     void Quad(V3 p0, V3 p1, V3 p2, V3 p3, V3 normalHint);
     // Surface of revolution about `axis` through `base` (profile bottom-to-top on the outside, then any
     // inner wall top-to-bottom, so normals face out of the solid). `ref` is the 0-angle direction.
-    void Lathe(V3 base, V3 axis, V3 ref, const std::vector<RY>& profile, int sides);
-    void Lathe(V3 base, const std::vector<RY>& profile, int sides) { Lathe(base, {0, 1, 0}, {1, 0, 0}, profile, sides); }
+    // Smooth turned clay and metal explicitly. Faceted glass uses the default.
+    void Lathe(V3 base, V3 axis, V3 ref, const std::vector<RY>& profile, int sides, bool smooth = false);
+    void Lathe(V3 base, const std::vector<RY>& profile, int sides, bool smooth = false)
+    {
+        Lathe(base, {0, 1, 0}, {1, 0, 0}, profile, sides, smooth);
+    }
     // Closed box with rounded edges and corners (radius r, `seg` steps per quarter arc), centre c, orthonormal
     // axes, half extents: upholstery, softened wood. Smooth normals; closed and watertight; flat faces are
     // subdivided to the cell size so the per-vertex AO and light resolve along them.
     void RoundBox(V3 c, V3 ax, V3 ay, V3 az, V3 half, float r, int seg = 3);
+    // Two inflated cloth panels sewn around one continuous square-rounded edge.
+    void Pillow(V3 centre, V3 depth, V3 up, V3 width, V3 half);
     // Closed tube along a polyline (pipes, cords, hoses, handles).
     void Tube(const std::vector<V3>& pts, float radius, int sides, bool caps = true);
     // Closed tapered tube: one radius per point (turned furniture legs).

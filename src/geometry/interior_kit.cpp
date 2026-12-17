@@ -104,6 +104,76 @@ void Kit::Tube(const std::vector<V3>& pts, const std::vector<float>& radii, int 
     Paint(s);
 }
 
+void Kit::Pillow(V3 centre, V3 depth, V3 up, V3 width, V3 half)
+{
+    constexpr int rings = 10, segments = 48;
+    constexpr float quarterTurn = 0.5f * kPi;
+    const size_t first = VertexCount();
+    std::vector<uint32_t> seam;
+    seam.reserve(2 * segments);
+
+    // The last two rings form a narrow welt. Each panel shares the same edge positions.
+    auto point = [&](float a, float t, float face) {
+        const float s = std::sin(a), c = std::cos(a);
+        const float square = 1.0f / std::sqrt(std::sqrt(s*s*s*s + c*c*c*c));
+        const float swell = 1.0f + 0.012f * std::exp(-13500.0f * (t - 1.0f) * (t - 1.0f));
+        const float outline = square * std::sin(t * quarterTurn) * swell;
+        const float fill = std::max(0.0f, std::cos(t * quarterTurn));
+        const float compression = 1.0f - 0.09f * outline * c * c;
+        return centre + width * (half.z * c * outline) + up * (half.y * s * outline)
+               + depth * (face * half.x * fill * compression);
+    };
+    for (float face : {-1.0f, 1.0f})
+    {
+        const uint32_t pole = E(centre + depth * (face * half.x), depth * face, width, Cross(depth * face, width), 0.0f, 0.0f);
+        uint32_t previous[segments]{};
+        for (int ri = 1; ri <= rings; ++ri)
+        {
+            uint32_t current[segments]{};
+            const float t = static_cast<float>(ri) / rings;
+            for (int i = 0; i < segments; ++i)
+            {
+                const float a = 2.0f * kPi * static_cast<float>(i) / segments;
+                const V3 p = point(a, t, face);
+                const V3 da = point(a + 0.001f, t, face) - point(a - 0.001f, t, face);
+                const V3 dt = point(a, std::min(1.0f, t + 0.001f), face) - point(a, t - 0.001f, face);
+                V3 n = Normalize(Cross(da, dt));
+                if (Dot(n, depth * face) < 0.0f) n = -n;
+                V3 tangent = width - n * Dot(n, width);
+                if (Dot(tangent, tangent) < 0.001f) tangent = Cross(up, n);
+                tangent = Normalize(tangent);
+                current[i] = E(p, n, tangent, Cross(n, tangent), Dot(p - centre, width), Dot(p - centre, up));
+                if (ri == rings) seam.push_back(current[i]);
+            }
+            auto tri = [&](uint32_t a, uint32_t b, uint32_t c) {
+                // Ring angles increase from width toward up. For the front panel, that is -depth.
+                if (Dot(Cross(width, up), depth * face) < 0.0f) std::swap(b, c);
+                auto& indices = b_.mesh().indices;
+                indices.insert(indices.end(), {a, b, c});
+            };
+            for (int i = 0; i < segments; ++i)
+            {
+                const int next = (i + 1) % segments;
+                if (ri == 1) tri(pole, current[i], current[next]);
+                else
+                {
+                    tri(previous[i], current[i], current[next]);
+                    tri(previous[i], current[next], previous[next]);
+                }
+            }
+            std::copy(std::begin(current), std::end(current), std::begin(previous));
+        }
+    }
+    Paint(first);
+    for (uint32_t index : seam)
+    {
+        auto& colour = b_.mesh().vertices[index].windowRect;
+        colour.x *= 0.66f;
+        colour.y *= 0.66f;
+        colour.z *= 0.66f;
+    }
+}
+
 void Kit::RoundBox(V3 c, V3 ax, V3 ay, V3 az, V3 half, float r, int seg)
 {
     const size_t start = VertexCount();
@@ -171,7 +241,7 @@ void Kit::RoundBox(V3 c, V3 ax, V3 ay, V3 az, V3 half, float r, int seg)
     Paint(start);
 }
 
-void Kit::Lathe(V3 base, V3 axis, V3 ref, const std::vector<RY>& prof, int sides)
+void Kit::Lathe(V3 base, V3 axis, V3 ref, const std::vector<RY>& prof, int sides, bool smooth)
 {
     if (prof.size() < 2 || sides < 3) return;
     const size_t start = VertexCount();
@@ -187,6 +257,16 @@ void Kit::Lathe(V3 base, V3 axis, V3 ref, const std::vector<RY>& prof, int sides
         if (segLen < 1e-6f) continue;
         const bool fan0 = p0.r < kMinLatheRadius, fan1 = p1.r < kMinLatheRadius;
         if (fan0 && fan1) continue;
+        auto slope = [&](size_t i) {
+            return Normalize({prof[i + 1].y - prof[i].y, prof[i].r - prof[i + 1].r, 0.0f});
+        };
+        const V3 segment = slope(k);
+        auto join = [&](size_t i) {
+            const V3 adjacent = slope(i);
+            return Dot(segment, adjacent) > 0.65f ? Normalize(segment + adjacent) : segment;
+        };
+        const V3 lower = smooth && k > 0 ? join(k - 1) : segment;
+        const V3 upper = smooth && k + 2 < prof.size() ? join(k + 1) : segment;
         for (int j = 0; j < sides; ++j)
         {
             const float a0 = 2.0f * kPi * static_cast<float>(j) / static_cast<float>(sides);
@@ -198,25 +278,33 @@ void Kit::Lathe(V3 base, V3 axis, V3 ref, const std::vector<RY>& prof, int sides
             V3 dA = (qb + qc) * 0.5f - (qa + qd) * 0.5f;
             V3 n = Normalize(Cross(dA, dS));
             V3 T = Normalize(dA - n * Dot(dA, n));
-            V3 B = Cross(n, T);
+            auto vertex = [&](V3 p, float angle, V3 profileNormal, float u, float v, bool pole = false) {
+                if (!smooth) return E(p, n, T, Cross(n, T), u, v);
+                const V3 radial = ref * std::cos(angle) + ref2 * std::sin(angle);
+                const V3 tangent = Cross(axis, radial);
+                // At the revolution axis, use a single axial normal for the fan centre.
+                const V3 normal = pole ? axis * std::copysign(1.0f, profileNormal.y)
+                                       : radial * profileNormal.x + axis * profileNormal.y;
+                return E(p, normal, tangent, Cross(normal, tangent), u, v);
+            };
             const float am = 0.5f * (p0.r + p1.r);
             const float u0 = a0 * am, u1 = a1 * am;
             if (fan0)
             {
-                uint32_t ia = E(qa, n, T, B, 0.5f * (u0 + u1), vAcc), ic = E(qc, n, T, B, u1, vAcc + segLen),
-                         id = E(qd, n, T, B, u0, vAcc + segLen);
+                uint32_t ia = vertex(qa, 0.5f * (a0 + a1), lower, 0.5f * (u0 + u1), vAcc, true),
+                         ic = vertex(qc, a1, upper, u1, vAcc + segLen), id = vertex(qd, a0, upper, u0, vAcc + segLen);
                 b_.Tri(ia, ic, id, qa, qc, qd, n);
             }
             else if (fan1)
             {
-                uint32_t ia = E(qa, n, T, B, u0, vAcc), ib = E(qb, n, T, B, u1, vAcc),
-                         ic = E(qc, n, T, B, 0.5f * (u0 + u1), vAcc + segLen);
+                uint32_t ia = vertex(qa, a0, lower, u0, vAcc), ib = vertex(qb, a1, lower, u1, vAcc),
+                         ic = vertex(qc, 0.5f * (a0 + a1), upper, 0.5f * (u0 + u1), vAcc + segLen, true);
                 b_.Tri(ia, ib, ic, qa, qb, qc, n);
             }
             else
             {
-                uint32_t ia = E(qa, n, T, B, u0, vAcc), ib = E(qb, n, T, B, u1, vAcc), ic = E(qc, n, T, B, u1, vAcc + segLen),
-                         id = E(qd, n, T, B, u0, vAcc + segLen);
+                uint32_t ia = vertex(qa, a0, lower, u0, vAcc), ib = vertex(qb, a1, lower, u1, vAcc),
+                         ic = vertex(qc, a1, upper, u1, vAcc + segLen), id = vertex(qd, a0, upper, u0, vAcc + segLen);
                 b_.Tri(ia, ib, ic, qa, qb, qc, n);
                 b_.Tri(ia, ic, id, qa, qc, qd, n);
             }

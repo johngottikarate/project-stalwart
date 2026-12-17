@@ -245,7 +245,23 @@ void ShadeInteriorMaterial(PixelIn pin, inout float3 albedo, inout float rough, 
     }
     else if (pin.material == MAT_FABRIC)
     {
-        // weave: thread lines fade to their mean once finer than a pixel
+        // Printed colour and raised yarn are separate. The rug motif uses normalized UVs.
+        float2 fabricUV = pat == 2 ? uv * 1.5 : uv;
+        float2 repeatM = pat == 2 ? float2(0.005, 0.006) :
+                          (pat == 4 ? float2(0.004, 0.005) : float2(0.0025, 0.003));
+        float yarnKeep = DetailKeep(min(repeatM.x, repeatM.y), fp);
+        float nap = NoiseAA(fabricUV * float2(1.0, 0.5), 0.028, fp);
+        if (yarnKeep > 0.0)
+        {
+            // Alternating crests at warp/weft crossings. Different periods keep the yarn directions distinct.
+            float2 rate = 6.2831853 / repeatM;
+            float2 waveSin, waveCos;
+            sincos(fabricUV * rate, waveSin, waveCos);
+            float crestM = pat == 2 || pat == 4 ? 0.00016 : 0.000065;
+            float2 slope = rate * waveCos * waveSin.yx;
+            N = BumpNormal(N, pin.T, pin.B, slope, crestM * yarnKeep * lerp(0.8, 1.2, nap));
+        }
+        // The line pattern retains its average coverage after the height detail fades out.
         float weave = AAPeriodic(uv.x, 0.0025, 0.0006, fp) + AAPeriodic(uv.y, 0.0025, 0.0006, fp);
         float3 col = albedo * lerp(1.0, 0.85, saturate(weave * 0.5));
         if (pat == 1)
@@ -285,8 +301,8 @@ void ShadeInteriorMaterial(PixelIn pin, inout float3 albedo, inout float rough, 
         {   // boucle upholstery: knobbly
             col *= lerp(0.8, 1.1, NoiseAA(uv, 0.004, fp));
         }
-        albedo = col;
-        rough = 0.95;
+        albedo = col * lerp(0.95, 1.05, nap);
+        rough = lerp(0.86, 0.96, nap);
     }
     else if (pin.material == MAT_PLASTIC)
     {
@@ -304,6 +320,15 @@ void ShadeInteriorMaterial(PixelIn pin, inout float3 albedo, inout float rough, 
         {   // ventilation / speaker grille: slots
             float slot = AAPeriodic(uv.y, 0.012, 0.003, fp);
             albedo = lerp(albedo, float3(0.02, 0.02, 0.02), slot * 0.9);
+        }
+        else if (pat == 3)
+        {
+            // Edges of sewn gatherings run across the paper block's thickness. A finer stack
+            // fades by pixel footprint, leaving the occasional wider separation visible.
+            float across = abs(pin.Ng.y) > 0.5 ? uv.y : uv.x;
+            float signatures = AAPeriodic(across, 0.0047, 0.00066, fp) * DetailKeep(0.0047, fp);
+            float pages = AAPeriodic(across, 0.00074, 0.00014, fp) * DetailKeep(0.00074, fp);
+            albedo *= lerp(0.89, 1.04, NoiseAA(uv, 0.023, fp)) * (1.0 - 0.18 * signatures - 0.12 * pages);
         }
     }
 }
@@ -382,6 +407,15 @@ float3 IndoorAmbient(Surface s, PixelIn pin, float3 V)
     float3 F0 = lerp(s.f0.xxx, s.albedo, s.metal);
     float3 roomL = (bounce * 0.45 + day * 0.5);
     c += roomL * EnvBRDFApprox(F0, s.rough, NoV) * SpecularOcclusion(NoV, ao, s.rough);
+    if (pin.material == MAT_FABRIC)
+    {
+        // Broad yarn sheen from the existing room light. Use the geometric normal so fine weave
+        // does not cause flicker at grazing angles, and bias it along the fabric tangent.
+        float grazing = 1.0 - saturate(dot(pin.Ng, V));
+        float along = dot(pin.T, V);
+        float sheen = grazing * grazing * grazing * lerp(0.025, 0.075, along * along);
+        c += roomL * lerp(0.25, 1.0, diffAlb) * sheen * ao;
+    }
     return c;
 }
 

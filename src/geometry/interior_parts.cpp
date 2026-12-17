@@ -576,18 +576,19 @@ void PotPlantGeranium(Kit& k, const std::string& name, V3 base, const Look& pot,
     k.End();
 }
 
-void Cup(Kit& k, const std::string& name, V3 base, const Look& look, float yawDeg)
+void Cup(Kit& k, const std::string& name, V3 base, const Look& look, float yawDeg, bool smooth)
 {
     const float a = yawDeg * (kPi / 180.0f);
     const V3 d{std::cos(a), 0, std::sin(a)};
     k.Begin(name, "furniture");
     k.Use(look);
-    k.Lathe(base, {{0, 0}, {0.065f, 0}, {0.068f, 0.004f}, {0.025f, 0.008f}, {0, 0.008f}}, kRoundSides);  // saucer
+    const int sides = smooth ? 32 : kRoundSides;
+    k.Lathe(base, {{0, 0}, {0.065f, 0}, {0.068f, 0.004f}, {0.025f, 0.008f}, {0, 0.008f}}, sides, smooth);
     const V3 cb = base + V3{0, 0.008f, 0};
     const float t = 0.003f;
     k.Lathe(cb, {{0, 0}, {0.024f, 0}, {0.036f, 0.025f}, {0.04f, 0.065f}, {0.04f - t, 0.065f}, {0.036f - t, 0.026f}, {0.024f - t, t},
                  {0, t}},
-            kRoundSides);
+            sides, smooth);
     k.Tube({cb + d * 0.037f + V3{0, 0.052f, 0}, cb + d * 0.058f + V3{0, 0.046f, 0}, cb + d * 0.058f + V3{0, 0.026f, 0},
             cb + d * 0.035f + V3{0, 0.02f, 0}},
            0.0035f, 6);
