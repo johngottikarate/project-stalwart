@@ -69,7 +69,7 @@ void Jar(Kit& k, const std::string& name, V3 base, float radius, float height, c
 void PotPlantAloe(Kit& k, const std::string& name, V3 base, const Look& pot, const Look& soil, const Look& leaf, uint64_t seed);
 void PotPlantGeranium(Kit& k, const std::string& name, V3 base, const Look& pot, const Look& soil, const Look& leaf,
                       const Look& flower, uint64_t seed);
-void Cup(Kit& k, const std::string& name, V3 base, const Look& look, float yawDeg);
+void Cup(Kit& k, const std::string& name, V3 base, const Look& look, float yawDeg, bool smooth = false);
 void Teapot(Kit& k, const std::string& name, V3 base, const Look& body, float scale, float yawDeg);
 
 // ---- jointed furniture ------------------------------------------------------------------------------

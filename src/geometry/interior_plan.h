@@ -88,7 +88,7 @@ enum Pattern : int
     // MAT_FABRIC
     kFabricPlain = 0, kFabricCheck = 1, kFabricCarpet = 2, kFabricFloral = 3, kFabricBoucle = 4,
     // MAT_PLASTIC
-    kPlasticPlain = 0, kPlasticOilcloth = 1, kPlasticGrille = 2,
+    kPlasticPlain = 0, kPlasticOilcloth = 1, kPlasticGrille = 2, kPlasticBookPages = 3,
     // MAT_WOOD
     kWoodVeneer = 0, kWoodPainted = 1, kWoodLacquer = 2,
     // MAT_PLASTER

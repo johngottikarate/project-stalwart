@@ -5,7 +5,17 @@ The default branch is `main`. [Project repository](https://github.com/johngottik
 Reuse the local asset cache. If it is missing, ask the owner before running `python -I tools/fetch_assets.py`.
 Update it at the end of every session (what changed, what's verified, the restart point) and commit it.
 
-## Current checkpoint (2026-12-16): armchair and flat mesh follow-up
+## Current checkpoint (2026-12-16): living-room close-up pass
+
+The owner approved the updated room and asked for more depth in upholstery, pillows, books and decorations, including readable Russian book titles. The local `coordinator/living-room-detail` branch starts from `d9d4423` (merged [PR #3](https://github.com/johngottikarate/xbox-cli-demo/pull/3)). The geometry and fabric tracks worked in parallel. The coordinator built the soft props, integrated the changes and checked the close-ups.
+
+- The sofa has rounded upholstery, and each pillow is a closed pair of sewn, inflated panels. Fabric normals and sheen respond to the yarn and the viewing angle. Fine yarn and stacked page detail fade with pixel footprint.
+- The stenka books have distinct paper, cover boards and spines. Original Cyrillic titles include СТИХИ, СКАЗКИ, АТЛАС and ОЧЕРКИ. Turned ceramics have smooth highlights and defined rims. The crystal pieces keep their facets.
+- The companion NVIDIA study informed the split between physical silhouette, filtered surface relief and directional highlights. See the [interior report](docs/agent-reports/interior.md) for sources, original implementation decisions and close-up measurements.
+- **Verified.** MSVC and DXC build cleanly, all 12 tests pass, and the local sofa render is byte-identical with two and five warm-up frames. Reviewed the four close-ups at 1600×900. The sofa view averaged 2.873 ms GPU on the RTX 5070, compared with 2.814 ms before this pass.
+- **Restart.** Review `review/interior/living-depth/{before,after}/`. The four repeatable inspection cameras in `data/scene.cfg` are `interior_living_sofa_detail`, `interior_living_books_detail`, `interior_living_books_angle` and `interior_living_vitrine`. Rebuild with `tools\build.cmd build-resume` and run `python -I tools/run_tests.py build-resume`.
+
+## Earlier checkpoint (2026-12-16): armchair and flat mesh follow-up
 
 GitHub main is at `4ee99d4` (PR #2). The subsequent armchair work was in the local Claude checkpoint on `interior/stenka-handles`. Codex resumed that checkout with an interior continuation agent and an independent mesh validation agent. The owner said the rebuilt chair is much better.
 
@@ -14,7 +24,7 @@ GitHub main is at `4ee99d4` (PR #2). The subsequent armchair work was in the loc
 - The Windows `build-resume` build passed with zero MSVC warnings. All 12 registered tools passed, including 255 interior checks, layout validation of 119 boxes and nine paths, and meshcheck with zero findings and two intentional transparent net-curtain exemptions.
 - Reviewed six captures in `review/interior/armchair/codex/`: three chair angles, stenka, living room, and hero kitchen window. At 1600×900 on the RTX 5070, the chair close-up averaged 2.395 ms GPU and 0.035 ms CPU command recording. The fixed-time render test produced identical hashes across two and five warm-up frames (`710174adfbd4…`).
 - See the [interior report](docs/agent-reports/interior.md) and [mesh validation report](docs/agent-reports/quality-review.md). The contact export provides candidate connections for later physics work.
-- **Restart here.** Locate the local `coordinator/finish-armchair-mesh` branch and check `handoff/live/TASK.md`. Review the stenka and final room captures before expanding the flat examples. `main` still points to the earlier integrated interior and street example until this follow-up is pushed and merged.
+- This checkpoint merged into `main` in [PR #3](https://github.com/johngottikarate/xbox-cli-demo/pull/3). The living-room preview launched from that build.
 
 ## Earlier milestone (2026-12-16 evening): interior and street examples integrated
 

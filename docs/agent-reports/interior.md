@@ -222,8 +222,32 @@ The `build-interior` build completed with zero compiler warnings and `interiorte
 
 Integrated RTX 5070 captures at 1600×900, 29 samples per view, are in `review/interior/armchair/codex/`. The chair views averaged 2.202–2.786 ms GPU and 0.031–0.036 ms CPU recording. The living-room overview averaged 2.897 ms GPU (2.411 ms scene) and 0.057 ms CPU recording. The earlier handoff recorded 2.50–2.51 ms GPU for that view (2.05 ms scene). These are short capture samples. Fixed-time shot 2 produced identical PNG hashes across two and five warm-up frames.
 
+## 10. Living room detail pass
+
+The owner approved the room layout and asked for more depth in the upholstery, books and decorations. The sofa has softened seat and back silhouettes. The pillows have two bulging cloth panels joined around a single shaded welt. The walnut-toned wall unit now holds hardbacks with rolled spines, protruding boards, recessed paper blocks and original Cyrillic titles including СТИХИ, СКАЗКИ, АТЛАС and ОЧЕРКИ. The display cabinet received thicker rims, deeper ceramic profiles and hollow glassware. The books and decorations read from the shelf face and at a glance along the shelves.
+
+- The original design keeps the low wood and upholstered silhouette shown in the period furnishing exhibit. [Zimmerli Art Museum, Soviet interiors](https://zimmerli.rutgers.edu/node/331)
+- The warp, weft and pile structures inform the room's fabric response. [Canadian Conservation Institute, textiles and costumes](https://www.canada.ca/en/conservation-institute/services/preventive-conservation/guidelines-collections/textiles-costumes.html)
+- Household storage research informed the mix of visible books and porcelain or crystal kept in the stenka. [Studies in domestic display](https://www.degruyterbrill.com/document/doi/10.1515/culture-2022-0181/pdf#page=8) · [Leningrad domestic storage](https://soclabo.org/index.php/laboratorium/article/download/265/628/1323#page=12)
+
+The companion NVIDIA study records height-driven normals in *Time Machine*, geometric silhouette and fine shading as separate jobs in *Wolfman*, and tangent-dependent highlights in *Mad Mod Mike*. This pass applies those principles with original, footprint-filtered procedural textile height gradients, subdued grazing sheen, and geometry for shape, overlap and support. The shaders and geometry use Stalwart's existing material paths and require no new assets or render pass.
+
+The integration build passed MSVC `/W4` and DXC, and all 12 registered tools passed. `interiortest` passed 255 checks. `meshcheck` found zero open or floating pieces, with the two existing net-curtain exemptions. Two fixed-time sofa captures at 1280×720 (two and five warm-up frames) had identical SHA-256 hashes, `ebb5c7dd47ae304786901e45991d34252ba552f18d6cbf89d405fb30947246f1`.
+
+Matched inspection captures use the same RTX 5070, 1600×900 resolution, and 19 measured frames per capture. Times are full-scene pass totals from single captures. CPU measures command recording. The original shots and timing logs are in `review/interior/living-depth/{before,after}/`.
+
+| View | CPU before → after (ms) | GPU before → after (ms) |
+|---|---:|---:|
+| Sofa | 0.040 → 0.038 | 2.814 → 2.873 |
+| Books head-on | 0.099 → 0.037 | 2.519 → 2.688 |
+| Books oblique | 0.044 → 0.045 | 2.677 → 2.901 |
+| Vitrine | 0.041 → 0.036 | 2.790 → 2.767 |
+
 ## Ingenuity
 
 - **Reuse** — chair geometry and its joint checks read the same parts and connections. A future furniture simulation can use the part indices and joint types as starting data.
 - **Shortcut** — the cushion mesh uses a rounded box with fabric shading. It has depth and remains closed at oblique angles. Seams, sag and deformation are outside the current model.
 - **How did they** — a joint failure can be traced from the visible furniture to the two named parts in its design data. The full-scene mesh audit independently checks the built triangles for open or unsupported pieces.
+- **Reuse** — the closed pillow profiles give the renderer a real silhouette and meshcheck a surface for contact checks. The interior team can reuse the pillow primitive for other soft props. The ink strokes sit against the book spines and stay readable as the viewpoint changes.
+- **Shortcut** — fine yarn and stacked page relief use filtered procedural shading. Individual fibers and sheets remain below the modeled scale. That keeps the silhouettes stable and avoids frame-to-frame aliasing from high-frequency detail.
+- **How did they** — the same fabric catches light differently across the bulge and folds, while the lettering, separate cover edges and paper thickness remain readable from the cabinet's front and angled inspection views.

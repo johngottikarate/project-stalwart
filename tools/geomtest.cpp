@@ -368,6 +368,15 @@ void Validate(const SceneGeometry& g, const Expect& e, Report& r)
     // ---- indices and triangles
     if (m.indices.size() % 3 != 0) r.Fail("index_count", "%zu indices is not a multiple of 3", m.indices.size());
     std::vector<uint8_t> used(nv, 0);
+    if (g.transparentIndices.size() % 3 != 0)
+        r.Fail("index_count", "%zu transparent indices is not a multiple of 3", g.transparentIndices.size());
+    for (uint32_t index : g.transparentIndices)
+    {
+        if (index >= nv)
+            r.Fail("index_range", "transparent index %u exceeds vertex count %zu", index, nv);
+        else
+            used[index] = 1;
+    }
     const size_t triEnd = m.indices.size() - m.indices.size() % 3;
     for (size_t t = 0; t < triEnd; t += 3)
     {
