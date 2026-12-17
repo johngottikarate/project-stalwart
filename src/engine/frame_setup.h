@@ -32,7 +32,19 @@ struct EngineSettings
     float snow = 0.0f, wetness = 0.0f;
     // [textures]
     std::vector<std::string> texSetPrefixes;  // TEXSET_COUNT entries
+    // [lights] levels of the switched channels (LIGHT_CHANNEL_LIVING, _STREET, _SPARE); --switch overrides them.
+    // The hero channel follows the Director's hero window (FrameConstants.lightSwitch.x).
+    float living = 1.0f, street = 1.0f, spare = 0.0f;
+    // Debug views (--debug-view, --debug-light): DEBUG_* and the one light kept (-1: all).
+    uint32_t debugView = DEBUG_OFF;
+    int debugLight = -1;
 };
+
+// "off", "no_bloom", ... "albedo" or a number -> DEBUG_*; fails on anything else.
+uint32_t DebugViewFromName(const std::string& name);
+const char* DebugViewName(uint32_t view);
+// "living=0,street=1,spare=0.5": sets the named switched channels; fails on an unknown name.
+void ApplySwitchArg(EngineSettings& s, const std::string& text);
 
 EngineSettings ReadEngineSettings(const Config& cfg);
 

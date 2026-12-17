@@ -456,7 +456,7 @@ void Validate(const SceneGeometry& g, const Expect& e, Report& r)
         const PointLight& l = g.lights[i];
         if (!Finite(l.pos) || !Finite(l.color) || !Finite(l.range) || !Finite(l.intensity) || !Finite(l.flickerChannel) ||
             !(l.range > 0) || l.intensity < 0 || l.color.x < 0 || l.color.y < 0 || l.color.z < 0 ||
-            l.flickerChannel > static_cast<float>(LIGHT_CHANNEL_HERO))  // 0..3 flicker signals, 4 = hero window
+            l.flickerChannel > static_cast<float>(LIGHT_CHANNEL_COUNT - 1))  // 0..3 flicker signals, 4..7 switched groups
             r.Fail("light_invalid", "light %zu pos %s range %.2f intensity %.2f colour %s flicker %.1f", i, FmtP(l.pos).c_str(),
                    l.range, l.intensity, FmtP(l.color).c_str(), l.flickerChannel);
         ch0 |= l.flickerChannel == 0.0f;

@@ -23,6 +23,9 @@ struct SceneGeometry
     // do not occlude the ambient-visibility bake.
     std::vector<uint32_t> transparentIndices;
     std::vector<PointLight> lights;   // street lamps, stairwell tubes, entrance bulbs
+    // Precomputed lighting uploaded to SLOT_BAKE as is. Layout: shaders/bake.hlsli and src/geometry/light_bake.*
+    // (element 0 is the header). Empty: the shaders use their runtime approximations.
+    std::vector<float4> bake;
     float3 boundsMin, boundsMax;      // for fitting the sun shadow frustum
     // Named points the Director can aim at (e.g. "hero_window", "entrance_2", "playground").
     struct Marker { std::string name; float3 pos; float3 normal; };

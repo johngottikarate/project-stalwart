@@ -38,6 +38,9 @@ struct Args
     std::string view;    // [view.<name>]
     std::string camera;  // --camera text
     float hero = -1.0f;  // --hero
+    std::string debugView;   // --debug-view NAME (frame_setup.cpp DebugViewFromName)
+    int debugLight = -1;     // --debug-light INDEX into SceneGeometry::lights
+    std::string switches;    // --switch living=0,street=1
 };
 
 bool g_interactive = false;  // windowed mode: also show errors in a message box
@@ -94,6 +97,9 @@ Args ParseArgs()
         else if (k == L"--view") { a.view = Narrow(need(i, L"--view")); a.shotMode = true; ++i; }
         else if (k == L"--camera") { a.camera = Narrow(need(i, L"--camera")); a.shotMode = true; ++i; }
         else if (k == L"--hero") { a.hero = static_cast<float>(toInt(need(i, L"--hero"), "--hero")); ++i; }
+        else if (k == L"--debug-view") { a.debugView = Narrow(need(i, L"--debug-view")); ++i; }
+        else if (k == L"--debug-light") { a.debugLight = toInt(need(i, L"--debug-light"), "--debug-light"); ++i; }
+        else if (k == L"--switch") { a.switches = Narrow(need(i, L"--switch")); ++i; }
         else Fail("unknown argument " + Narrow(k));
     }
     LocalFree(argv);
@@ -233,7 +239,12 @@ int Run(const fs::path& exeDir)
     if (!cfg.Load(Narrow(cfgPath.wstring()), &cfgError)) Fail("config: " + cfgError);
     Log("project root: %s", Narrow(root.wstring()).c_str());
 
-    const EngineSettings settings = ReadEngineSettings(cfg);
+    EngineSettings settings = ReadEngineSettings(cfg);
+    if (!args.switches.empty()) ApplySwitchArg(settings, args.switches);
+    if (!args.debugView.empty()) settings.debugView = DebugViewFromName(args.debugView);
+    settings.debugLight = args.debugLight;
+    if (settings.debugView != DEBUG_OFF || settings.debugLight >= 0)
+        Log("debug view: %s, light %d", DebugViewName(settings.debugView), settings.debugLight);
     const std::vector<MaterialGPU> materials = ParseMaterials(cfg);
 
     AssetLoader loader;

@@ -24,6 +24,7 @@ struct VSOut
     nointerpolation float  seed       : SEED;
     nointerpolation uint   flags      : FLAGS;
     nointerpolation uint   material   : MATERIAL;
+    BakeInterp bake;                   // precomputed lighting carried to the pixel (bake.hlsli)
 };
 
 VSOut VSMain(uint vertexId : SV_VertexID)
@@ -45,22 +46,29 @@ VSOut VSMain(uint vertexId : SV_VertexID)
     o.seed = v.seed;
     o.flags = v.flags;
     o.material = min(v.material, uint(MAT_COUNT - 1));
+    o.bake = BakeVertex(vertexId, v);
     return o;
 }
 
-// Emissive parts follow the flicker channel of the light they belong to (nearest light).
-float EmissiveFlicker(float3 wpos)
+// The visible emitter takes its light's level and, when the light has an emitter radius, its radiance too
+// (light_desc.h LightEmitterRadiance): the bulb you see is the light that lights the room. The nearest light
+// within 2.5 m owns the surface; without one it keeps the material's emissive value, steady.
+float3 EmitterRadiance(float3 wpos, float3 materialEmissive)
 {
     StructuredBuffer<PointLight> lights = ResourceDescriptorHeap[SLOT_LIGHTS];
     float best = 6.25; // only lights within 2.5 m count
-    float ch = -1.0;
+    int owner = -1;
     [loop] for (uint i = 0; i < g.lightCount; ++i)
     {
         float3 dv = lights[i].pos - wpos;
         float d2 = dot(dv, dv);
-        if (d2 < best) { best = d2; ch = lights[i].flickerChannel; }
+        if (d2 < best) { best = d2; owner = int(i); }
     }
-    return LightFlicker(ch);
+    if (owner < 0) return materialEmissive;
+    if (g.debugLight >= 0 && owner != g.debugLight) return 0;
+    PointLight L = lights[owner];
+    float level = LightFlicker(L.flickerChannel);
+    return (L.radius > 0.0 ? L.color * LightEmitterRadiance(L) : materialEmissive) * level;
 }
 
 float4 PSMain(VSOut i) : SV_Target
@@ -174,6 +182,7 @@ float4 PSMain(VSOut i) : SV_Target
         s.N = N;
         s.occl = saturate(i.ao) * texAO;
         s.indoor = (i.flags & VF_INDOOR) != 0u;
+        s.bake = BakeDiffuse(i.bake, i.wpos, Ng);
         float snow = 0.0;
         if (!s.indoor)
         {
@@ -185,10 +194,10 @@ float4 PSMain(VSOut i) : SV_Target
 
         rad = ShadeLit(s, i.wpos, Ng, V, sunShadow, i.pos.xy);
         if (s.indoor)
-            rad += IndoorAmbient(s, pin, V);
+            rad += BakeIndoorAmbient(s.bake, s.albedo * (1.0 - s.metal), IndoorAmbient(s, pin, V));
 
         if (m.kind == KIND_EMISSIVE)
-            rad += m.emissive * EmissiveFlicker(i.wpos);
+            rad += EmitterRadiance(i.wpos, m.emissive);
     }
 
     rad = ApplyFog(rad, i.wpos);

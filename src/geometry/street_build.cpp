@@ -610,12 +610,18 @@ private:
             if (l.lit)
             {
                 PointLight L{};
-                const V3 lp = hc + hx * 0.06f - up * 0.4f;
+                // The lens (0.4 x 0.2 m, equal-area radius 0.16 m) is the emitter; see src/shared/light_desc.h.
+                const V3 lp = hc + hx * 0.06f - up * 0.16f;
                 L.pos = {lp.x, lp.y, lp.z};
                 L.range = cfg_.Num("street", "lamp_range", 24.0f);
                 L.color = {col.x, col.y, col.z};
                 L.intensity = cfg_.Num("street", "lamp_intensity", 45.0f);
-                L.flickerChannel = -1.0f;
+                L.radius = 0.16f;
+                L.axis = {-up.x, -up.y, -up.z};
+                L.coneCos = 0.34f;
+                L.coneSoft = 0.15f;
+                L.outside = 0.05f;
+                L.flickerChannel = static_cast<float>(LIGHT_CHANNEL_STREET);
                 L.indoor = 0.0f;
                 scene_.lights.push_back(L);
                 ++litLamps_;

@@ -48,8 +48,12 @@ EngineSettings ReadEngineSettings(const Config& cfg)
         s.texSetPrefixes.push_back(cfg.Str("textures", key));
     }
     if (s.skyFile.empty()) Fail("data/scene.cfg: [sky] file is missing");
+    s.living = cfg.Num("lights", "living", s.living);
+    s.street = cfg.Num("lights", "street", s.street);
+    s.spare = cfg.Num("lights", "spare", s.spare);
     return s;
 }
+
 
 std::vector<MaterialGPU> ParseMaterials(const Config& cfg)
 {
@@ -211,7 +215,45 @@ FrameConstants BuildFrameConstants(const EngineSettings& s, const Director& dire
     fc.vignette = s.vignette;
     fc.wetness = s.wetness;
     fc.skyRotation = s.skyRotation;
+    fc.lightSwitch = {fc.heroWindowOn, s.living, s.street, s.spare};
+    fc.debugView = s.debugView;
+    fc.debugLight = s.debugLight;
     return fc;
+}
+
+namespace {
+const char* const kDebugViewNames[DEBUG_COUNT] = {"off", "no_bloom", "bloom_only", "no_fog", "fog_only", "luminance",
+                                                  "direct", "indirect", "specular", "emissive", "albedo"};
+} // namespace
+
+uint32_t DebugViewFromName(const std::string& name)
+{
+    for (uint32_t i = 0; i < DEBUG_COUNT; ++i)
+        if (name == kDebugViewNames[i]) return i;
+    char* end = nullptr;
+    const long n = std::strtol(name.c_str(), &end, 10);
+    if (!name.empty() && end && *end == 0 && n >= 0 && n < DEBUG_COUNT) return static_cast<uint32_t>(n);
+    std::string all;
+    for (const char* v : kDebugViewNames) all += std::string(all.empty() ? "" : ", ") + v;
+    Fail("--debug-view: unknown view '" + name + "' (" + all + ")");
+    return DEBUG_OFF;
+}
+
+const char* DebugViewName(uint32_t view) { return view < DEBUG_COUNT ? kDebugViewNames[view] : "?"; }
+
+void ApplySwitchArg(EngineSettings& s, const std::string& text)
+{
+    for (const std::string& part : SplitCommas(text))
+    {
+        const size_t eq = part.find('=');
+        if (eq == std::string::npos) Fail("--switch expects name=level[,name=level]: " + part);
+        const std::string name = part.substr(0, eq);
+        const float level = std::clamp(ToFloat(part.substr(eq + 1), "--switch"), 0.0f, 1.0f);
+        if (name == "living") s.living = level;
+        else if (name == "street") s.street = level;
+        else if (name == "spare") s.spare = level;
+        else Fail("--switch: unknown channel '" + name + "' (living, street, spare; the hero channel follows --hero)");
+    }
 }
 
 } // namespace sw

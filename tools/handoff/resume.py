@@ -7,9 +7,18 @@
                                               changes nothing)
 
 A task is open while handoff/live/TASK*.md exists and does not say "Status: done".
+
+Both forms also report:
+  activity   agents whose heartbeat (handoff/live/active/*.txt, written by checkpoint.py) or edits are
+             recent: another agent may still be working in this folder, so wait before editing
+  tracks     every track with uncommitted changes or an open task note, and any track that has changes
+             but no handoff/live/TASK-<track>.md (its unfinished state would live only in its report)
+  budgets    "measured: pending" lines in open task notes: a budget is not met until it is measured
 """
 
 import argparse
+import datetime
+import importlib.util
 import pathlib
 import re
 import subprocess
@@ -31,6 +40,133 @@ def status_of(text):
 def field_block(text, heading):
     m = re.search(rf"^##\s+{heading}\s*$(.*?)(?=^##\s|\Z)", text, re.I | re.M | re.S)
     return m.group(1).strip() if m else ""
+
+
+ACTIVE_WINDOW_MIN = 15  # a heartbeat or edit newer than this means someone may still be working
+
+
+def load_checkpoint_module():
+    spec = importlib.util.spec_from_file_location("sw_checkpoint", ROOT / "tools" / "handoff" / "checkpoint.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def age_min(ts):
+    return (datetime.datetime.now().timestamp() - ts) / 60.0
+
+
+def activity_lines():
+    """Recent heartbeats and the newest edit among uncommitted files."""
+    out = []
+    for hb in sorted((LIVE / "active").glob("*.txt")):
+        text = read(hb)
+        agent = re.search(r"^agent:\s*(.*)$", text, re.M)
+        track = re.search(r"^track:\s*(.*)$", text, re.M)
+        last = re.search(r"^last:\s*(.*)$", text, re.M)
+        try:
+            ts = datetime.datetime.fromisoformat(last.group(1).strip()).timestamp()
+        except (AttributeError, ValueError):
+            ts = hb.stat().st_mtime
+        m = age_min(ts)
+        if m <= ACTIVE_WINDOW_MIN:
+            out.append(f"ACTIVE  {agent.group(1).strip() if agent else hb.stem}"
+                       f" (track {track.group(1).strip() if track else '-'}): last heartbeat {m:.0f} min ago")
+    return out
+
+
+def newest_edit(files):
+    best = None
+    for _, path in files:
+        try:
+            t = (ROOT / path).stat().st_mtime
+        except OSError:
+            continue
+        if best is None or t > best[0]:
+            best = (t, path)
+    return best
+
+
+def track_lines(files, tasks):
+    """Tracks with uncommitted work, and whether each keeps its own task note."""
+    try:
+        ck = load_checkpoint_module()
+        tracks = ck.load_tracks()
+    except Exception:  # never let the report fail because of a helper
+        return []
+    notes = {}
+    for t in tasks:
+        m = re.match(r"TASK-([a-z0-9_]+)", t.stem, re.I)
+        if m:
+            notes.setdefault(m.group(1).lower(), []).append(t)
+    # When tracks' path patterns overlap (an older broad track and a newer focused one), a file counts
+    # for the owners that keep a task note: they are the ones working on it. Only if none does, it
+    # counts for every owner, so a change that nobody has noted is still reported.
+    by_track = {}
+    for _, path in files:
+        if path.startswith("handoff/live/"):
+            continue
+        try:
+            owners = list(ck.owner_tracks(path, tracks))
+        except Exception:
+            owners = ["coordinator"]
+        noted = [n for n in owners if n in notes]
+        for n in noted or owners:
+            by_track.setdefault(n, []).append(path)
+    out = []
+    for name in sorted(set(by_track) | {n for n in notes if n in tracks}):
+        if name == "coordinator":
+            continue
+        own = [t for k, ts in notes.items() if k == name or k.startswith(name + "-") for t in ts]
+        open_own = [t for t in own if status_of(read(t)) != "done"]
+        n = len(by_track.get(name, []))
+        if open_own:
+            state = "open: " + ", ".join(t.name for t in open_own)
+        elif own and n:
+            state = "task note says done; " + str(n) + " uncommitted file(s) wait for the coordinator"
+        elif own:
+            continue
+        else:
+            state = "NO TASK NOTE - its unfinished state lives only in its report's Restart point"
+        out.append(f"{name:<12} {n:>3} uncommitted file(s); {state}")
+    return out
+
+
+def budget_lines(open_tasks):
+    out = []
+    for t in open_tasks:
+        for line in read(t).splitlines():
+            if re.search(r"measured\s*[:=]?\s*pending", line, re.I):
+                out.append(f"{t.name}: {line.strip()[:200]}")
+    return out
+
+
+def coordination_report(tasks, open_tasks):
+    try:
+        files = load_checkpoint_module().changed_files()
+    except Exception:
+        files = []
+    lines = []
+    act = activity_lines()
+    ne = newest_edit(files)
+    if ne and age_min(ne[0]) <= ACTIVE_WINDOW_MIN:
+        act.append(f"EDITED  {ne[1]} {age_min(ne[0]):.0f} min ago (newest uncommitted file)")
+    if act:
+        lines.append("Activity: someone may still be working here. Wait until these are older than "
+                     f"{ACTIVE_WINDOW_MIN} min, or ask the owner, before editing:")
+        lines += ["  " + l for l in act]
+    else:
+        lines.append(f"Activity: no heartbeat or edit in the last {ACTIVE_WINDOW_MIN} min; safe to take over.")
+    tl = track_lines(files, tasks)
+    if tl:
+        lines.append("Tracks with unfinished work (coordinator: start one subagent per open track, "
+                     "docs/WORKFLOW.md \"When usage runs out\"; do no track work yourself):")
+        lines += ["  " + l for l in tl]
+    bl = budget_lines(open_tasks)
+    if bl:
+        lines.append("Budgets not yet measured (a track is not done until they are):")
+        lines += ["  " + l for l in bl]
+    return lines
 
 
 def main():
@@ -57,6 +193,8 @@ def main():
                 print("  Current step: " + " ".join(cur.split())[:400])
             if nxt:
                 print("  Next: " + " ".join(nxt.split())[:400])
+        for line in coordination_report(tasks, open_tasks):
+            print(line)
         print("Before anything else, run `python -I tools/handoff/resume.py`, read its output, "
               "check the files it lists, then continue from the current step. "
               "Approvals recorded there were for the previous session: ask the owner again "
@@ -73,6 +211,10 @@ def main():
         print("No open task: every handoff/live/TASK*.md says Status: done.\n")
     else:
         print("No task notes in handoff/live/. Start from HANDOFF.md.\n")
+    print("===== coordination =====")
+    for line in coordination_report(tasks, open_tasks):
+        print(line)
+    print()
     state = LIVE / "STATE.md"
     if state.exists():
         print("===== handoff/live/STATE.md =====")

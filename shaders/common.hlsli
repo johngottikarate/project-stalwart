@@ -5,6 +5,7 @@
 #define STALWART_COMMON_HLSLI
 
 #include "shader_shared.h"
+#include "light_desc.h"   // one light description for the runtime light, emitter, fog and bake
 
 ConstantBuffer<FrameConstants> g : register(b0);
 ConstantBuffer<DrawConstants>  dc : register(b1);

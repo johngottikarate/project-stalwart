@@ -75,9 +75,8 @@ float3 FogColor(float3 viewDir)
 float LightFlicker(float channel)
 {
     if (channel < 0.0) return 1.0;
-    uint ch = uint(channel + 0.5);
-    if (ch == LIGHT_CHANNEL_HERO) return saturate(g.heroWindowOn);
-    ch = min(ch, 3u);
+    uint ch = min(uint(channel + 0.5), uint(LIGHT_CHANNEL_COUNT - 1));
+    if (ch >= uint(LIGHT_CHANNEL_HERO)) return saturate(g.lightSwitch[ch - uint(LIGHT_CHANNEL_HERO)]);
     return g.flicker[ch];
 }
 
@@ -93,6 +92,7 @@ float3 LightInScatter(float3 camPos, float3 endPos)
     StructuredBuffer<PointLight> lights = ResourceDescriptorHeap[SLOT_LIGHTS];
     [loop] for (uint i = 0; i < g.lightCount; ++i)
     {
+        if (g.debugLight >= 0 && int(i) != g.debugLight) continue;
         PointLight L = lights[i];
         float3 toL = L.pos - camPos;
         float s0 = dot(toL, dir);
@@ -107,7 +107,12 @@ float3 LightInScatter(float3 camPos, float3 endPos)
         float integral = (atan((a1 - s0) / h) - atan((a0 - s0) / h)) / h;
         float sigma = max(g.fogDensity * exp(-g.fogHeightFalloff * L.pos.y), FOG_LIGHT_MIN_DENS);
         float trans = exp(-FogOpticalDepth(camPos, L.pos));
-        sum += L.color * (L.intensity * LightFlicker(L.flickerChannel) * sigma * integral * trans / (4.0 * PI));
+        // The shade toward the ray's closest point inside the range (light_desc.h): a street lamp's reflector
+        // throws its halo downward. Approximate for wide halos; the post track owns a better integral.
+        float3 toP = camPos + dir * clamp(s0, a0, a1) - L.pos;
+        float3 dP = toP / max(length(toP), 1e-4);
+        float shade = LightShade(L, dP.x, dP.y, dP.z);
+        sum += L.color * (L.intensity * LightFlicker(L.flickerChannel) * shade * sigma * integral * trans / (4.0 * PI));
     }
     return sum * FOG_LIGHT_SCATTER;
 }

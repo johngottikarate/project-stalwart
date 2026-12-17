@@ -47,6 +47,10 @@ The coordinator sends form-filling sections back before merging. Grades are abou
 
 Any session can stop without warning. The next AI resumes from the `handoff/` folder (`handoff/README.md`), not from memory.
 
+- **One task note per open track.** The coordinator keeps `handoff/live/TASK.md`; every track with work in progress keeps its own `handoff/live/TASK-<track>.md`. Create it when the track starts, from the template, and set `Status: done` only when it finishes. A track's unfinished state must never live only in its report or in an agent's head. `resume.py` flags any track that has uncommitted changes but no task note.
+- **Heartbeat.** Each checkpoint also writes `handoff/live/active/<agent>.txt` with the time and track. Run `python -I tools/handoff/checkpoint.py --agent <name> --track <track>` after each step and at least every 10 minutes while working. Claude Code's hooks do it automatically. On resume, `resume.py` lists every heartbeat or edit from the last 15 minutes: someone may still be working there. Wait, or ask the owner, before editing.
+- **Budgets are measured, not assumed.** Each track's task note lists its budgets as `- <what>: target <value> | measured: <value or pending>`. A track is not done while any line says `measured: pending`. `resume.py` lists those lines, so a skipped measurement can't disappear in a hand-over.
+- **The resuming coordinator delegates first.** After `resume.py`, start one subagent per open track it lists, each briefed from that track's task note and report. Keep only coordinator work for yourself: integration, the full-scene check, timings, `HANDOFF.md` and the owner's questions. Do this even when the next step looks small; that is how the load stays split across agents.
 - **While working:** keep `handoff/live/TASK.md` current (copy `handoff/TASK_TEMPLATE.md`). Update it when the plan or the current step changes, when a subagent starts or reports, and before any long build or capture. Subagents keep the "Restart point" section of their track report current instead.
 - **Checkpoints:** `tools/handoff/checkpoint.py` snapshots every tracked and untracked file (except gitignored ones) to the local refs `refs/checkpoints/latest` and `refs/checkpoints/auto/<UTC time>` and rewrites `handoff/live/STATE.md`. It never touches the working tree, the index or a branch, and keeps the newest 50 automatic snapshots. Claude Code runs it from `.claude/settings.json`: at most every 5 minutes while tools run, after every turn and after a failed turn. A new Claude Code session is told about an open task at start. Agents without hooks run it themselves after each step.
 - **Resuming:** run `python -I tools/handoff/resume.py`. It takes a fresh checkpoint and prints the open task notes and the state: branch, unpushed commits, uncommitted files grouped by track, each track's restart point. Check those files against the notes, then continue the current step. Never discard or overwrite another agent's uncommitted files. Restore single paths from a checkpoint with `git restore --source=refs/checkpoints/latest -- <path>`.
@@ -67,6 +71,8 @@ Step 1, research before building: <what to find>. Cite the URL, what it told you
 Step 2, build: <concrete scope, dimensions, interfaces to use>.
 Ingenuity (docs/WORKFLOW.md "How we build"): <what other system this work should feed, the shortcut to avoid>.
 Files you own: <list, as in docs/tracks.json>. Anything else is a contract request in your report.
+Task note: keep handoff/live/TASK-<track>.md current (template; Budgets as "target | measured"); checkpoint
+after each step with --agent <name> --track <track>.
 Build: cmd //c "tools\\build.cmd build-<track>". Captures: stalwart.exe --view/--camera ... --out review/<track>/...
 Completion check: tools/<track>test.cpp (registered in tools/tests.cfg) checks <list>. Existing tests stay green.
 Measure: per-pass CPU/GPU ms before and after.

@@ -12,6 +12,9 @@ Updated: <local date and time>
 - [ ] <current step>  <- current
 - [ ] <next step>
 
+## Budgets
+- <what, e.g. scene pass GPU at 3840x2160>: target <value> | measured: <value, or pending>
+
 ## Current step
 <What is being done right now: files, half-finished edits, subagents running and their report files.>
 
