@@ -1,0 +1,546 @@
+{
+ "meta": {
+  "adapter": "NVIDIA GeForce RTX 5070",
+  "build": "RelWithDebInfo, SW_DEV_STUBS=OFF",
+  "date": "2026-12-16",
+  "height": 720,
+  "note": "Tracked copy of review/qa/baseline_perf.json (review/ is gitignored); scene at cd936a2, no modelled interior",
+  "runs": 5,
+  "scene": {
+   "build_ms": 2739,
+   "lights": 26,
+   "markers": 10,
+   "triangles": 725243,
+   "vertices": 1039690
+  },
+  "warmup": 30,
+  "width": 1280
+ },
+ "shots": {
+  "shot:0@7": {
+   "bloom 1/16": {
+    "cpu": {
+     "max": 0.001,
+     "median": 0.001,
+     "min": 0.001
+    },
+    "gpu": {
+     "max": 0.002,
+     "median": 0.002,
+     "min": 0.002
+    }
+   },
+   "bloom 1/4": {
+    "cpu": {
+     "max": 0.005,
+     "median": 0.003,
+     "min": 0.003
+    },
+    "gpu": {
+     "max": 0.01,
+     "median": 0.009,
+     "min": 0.009
+    }
+   },
+   "cpu frame submission": {
+    "cpu": {
+     "max": 1.157,
+     "median": 1.124,
+     "min": 1.052
+    }
+   },
+   "passes total": {
+    "cpu": {
+     "max": 0.035,
+     "median": 0.028,
+     "min": 0.026
+    },
+    "gpu": {
+     "max": 1.231,
+     "median": 1.19,
+     "min": 1.119
+    }
+   },
+   "post": {
+    "cpu": {
+     "max": 0.002,
+     "median": 0.002,
+     "min": 0.002
+    },
+    "gpu": {
+     "max": 0.08,
+     "median": 0.077,
+     "min": 0.071
+    }
+   },
+   "scene": {
+    "cpu": {
+     "max": 0.015,
+     "median": 0.009,
+     "min": 0.009
+    },
+    "gpu": {
+     "max": 0.921,
+     "median": 0.889,
+     "min": 0.835
+    }
+   },
+   "shadow": {
+    "cpu": {
+     "max": 0.012,
+     "median": 0.01,
+     "min": 0.008
+    },
+    "gpu": {
+     "max": 0.194,
+     "median": 0.19,
+     "min": 0.18
+    }
+   },
+   "sky": {
+    "cpu": {
+     "max": 0.002,
+     "median": 0.002,
+     "min": 0.002
+    },
+    "gpu": {
+     "max": 0.024,
+     "median": 0.023,
+     "min": 0.021
+    }
+   },
+   "transparent": {
+    "cpu": {
+     "max": 0.0,
+     "median": 0.0,
+     "min": 0.0
+    },
+    "gpu": {
+     "max": 0.0,
+     "median": 0.0,
+     "min": 0.0
+    }
+   }
+  },
+  "shot:2@10.5": {
+   "bloom 1/16": {
+    "cpu": {
+     "max": 0.001,
+     "median": 0.001,
+     "min": 0.001
+    },
+    "gpu": {
+     "max": 0.003,
+     "median": 0.002,
+     "min": 0.002
+    }
+   },
+   "bloom 1/4": {
+    "cpu": {
+     "max": 0.004,
+     "median": 0.003,
+     "min": 0.003
+    },
+    "gpu": {
+     "max": 0.011,
+     "median": 0.01,
+     "min": 0.009
+    }
+   },
+   "cpu frame submission": {
+    "cpu": {
+     "max": 0.999,
+     "median": 0.933,
+     "min": 0.856
+    }
+   },
+   "passes total": {
+    "cpu": {
+     "max": 0.028,
+     "median": 0.026,
+     "min": 0.025
+    },
+    "gpu": {
+     "max": 1.055,
+     "median": 0.973,
+     "min": 0.898
+    }
+   },
+   "post": {
+    "cpu": {
+     "max": 0.002,
+     "median": 0.002,
+     "min": 0.002
+    },
+    "gpu": {
+     "max": 0.096,
+     "median": 0.087,
+     "min": 0.079
+    }
+   },
+   "scene": {
+    "cpu": {
+     "max": 0.009,
+     "median": 0.009,
+     "min": 0.009
+    },
+    "gpu": {
+     "max": 0.723,
+     "median": 0.668,
+     "min": 0.616
+    }
+   },
+   "shadow": {
+    "cpu": {
+     "max": 0.011,
+     "median": 0.009,
+     "min": 0.008
+    },
+    "gpu": {
+     "max": 0.221,
+     "median": 0.205,
+     "min": 0.191
+    }
+   },
+   "sky": {
+    "cpu": {
+     "max": 0.002,
+     "median": 0.002,
+     "min": 0.001
+    },
+    "gpu": {
+     "max": 0.0,
+     "median": 0.0,
+     "min": 0.0
+    }
+   },
+   "transparent": {
+    "cpu": {
+     "max": 0.0,
+     "median": 0.0,
+     "min": 0.0
+    },
+    "gpu": {
+     "max": 0.0,
+     "median": 0.0,
+     "min": 0.0
+    }
+   }
+  },
+  "view:entrance_approach": {
+   "bloom 1/16": {
+    "cpu": {
+     "max": 0.003,
+     "median": 0.001,
+     "min": 0.001
+    },
+    "gpu": {
+     "max": 0.003,
+     "median": 0.002,
+     "min": 0.002
+    }
+   },
+   "bloom 1/4": {
+    "cpu": {
+     "max": 0.01,
+     "median": 0.004,
+     "min": 0.003
+    },
+    "gpu": {
+     "max": 0.013,
+     "median": 0.012,
+     "min": 0.011
+    }
+   },
+   "cpu frame submission": {
+    "cpu": {
+     "max": 1.041,
+     "median": 0.954,
+     "min": 0.882
+    }
+   },
+   "passes total": {
+    "cpu": {
+     "max": 0.057,
+     "median": 0.029,
+     "min": 0.025
+    },
+    "gpu": {
+     "max": 1.062,
+     "median": 1.007,
+     "min": 0.926
+    }
+   },
+   "post": {
+    "cpu": {
+     "max": 0.005,
+     "median": 0.002,
+     "min": 0.002
+    },
+    "gpu": {
+     "max": 0.093,
+     "median": 0.084,
+     "min": 0.075
+    }
+   },
+   "scene": {
+    "cpu": {
+     "max": 0.018,
+     "median": 0.009,
+     "min": 0.009
+    },
+    "gpu": {
+     "max": 0.755,
+     "median": 0.707,
+     "min": 0.651
+    }
+   },
+   "shadow": {
+    "cpu": {
+     "max": 0.018,
+     "median": 0.01,
+     "min": 0.008
+    },
+    "gpu": {
+     "max": 0.202,
+     "median": 0.199,
+     "min": 0.186
+    }
+   },
+   "sky": {
+    "cpu": {
+     "max": 0.003,
+     "median": 0.002,
+     "min": 0.001
+    },
+    "gpu": {
+     "max": 0.0,
+     "median": 0.0,
+     "min": 0.0
+    }
+   },
+   "transparent": {
+    "cpu": {
+     "max": 0.0,
+     "median": 0.0,
+     "min": 0.0
+    },
+    "gpu": {
+     "max": 0.0,
+     "median": 0.0,
+     "min": 0.0
+    }
+   }
+  },
+  "view:hero_closeup": {
+   "bloom 1/16": {
+    "cpu": {
+     "max": 0.001,
+     "median": 0.001,
+     "min": 0.001
+    },
+    "gpu": {
+     "max": 0.003,
+     "median": 0.002,
+     "min": 0.002
+    }
+   },
+   "bloom 1/4": {
+    "cpu": {
+     "max": 0.009,
+     "median": 0.003,
+     "min": 0.003
+    },
+    "gpu": {
+     "max": 0.012,
+     "median": 0.011,
+     "min": 0.01
+    }
+   },
+   "cpu frame submission": {
+    "cpu": {
+     "max": 0.899,
+     "median": 0.795,
+     "min": 0.754
+    }
+   },
+   "passes total": {
+    "cpu": {
+     "max": 0.038,
+     "median": 0.024,
+     "min": 0.023
+    },
+    "gpu": {
+     "max": 0.931,
+     "median": 0.831,
+     "min": 0.788
+    }
+   },
+   "post": {
+    "cpu": {
+     "max": 0.003,
+     "median": 0.002,
+     "min": 0.002
+    },
+    "gpu": {
+     "max": 0.098,
+     "median": 0.086,
+     "min": 0.079
+    }
+   },
+   "scene": {
+    "cpu": {
+     "max": 0.015,
+     "median": 0.009,
+     "min": 0.008
+    },
+    "gpu": {
+     "max": 0.587,
+     "median": 0.524,
+     "min": 0.499
+    }
+   },
+   "shadow": {
+    "cpu": {
+     "max": 0.012,
+     "median": 0.008,
+     "min": 0.007
+    },
+    "gpu": {
+     "max": 0.223,
+     "median": 0.201,
+     "min": 0.191
+    }
+   },
+   "sky": {
+    "cpu": {
+     "max": 0.002,
+     "median": 0.001,
+     "min": 0.001
+    },
+    "gpu": {
+     "max": 0.008,
+     "median": 0.006,
+     "min": 0.006
+    }
+   },
+   "transparent": {
+    "cpu": {
+     "max": 0.0,
+     "median": 0.0,
+     "min": 0.0
+    },
+    "gpu": {
+     "max": 0.0,
+     "median": 0.0,
+     "min": 0.0
+    }
+   }
+  },
+  "view:qa_hero_from_ground": {
+   "bloom 1/16": {
+    "cpu": {
+     "max": 0.002,
+     "median": 0.001,
+     "min": 0.001
+    },
+    "gpu": {
+     "max": 0.003,
+     "median": 0.002,
+     "min": 0.002
+    }
+   },
+   "bloom 1/4": {
+    "cpu": {
+     "max": 0.004,
+     "median": 0.003,
+     "min": 0.003
+    },
+    "gpu": {
+     "max": 0.012,
+     "median": 0.011,
+     "min": 0.01
+    }
+   },
+   "cpu frame submission": {
+    "cpu": {
+     "max": 3.62,
+     "median": 0.836,
+     "min": 0.758
+    }
+   },
+   "passes total": {
+    "cpu": {
+     "max": 0.038,
+     "median": 0.028,
+     "min": 0.024
+    },
+    "gpu": {
+     "max": 0.954,
+     "median": 0.822,
+     "min": 0.786
+    }
+   },
+   "post": {
+    "cpu": {
+     "max": 0.004,
+     "median": 0.002,
+     "min": 0.002
+    },
+    "gpu": {
+     "max": 0.096,
+     "median": 0.081,
+     "min": 0.076
+    }
+   },
+   "scene": {
+    "cpu": {
+     "max": 0.012,
+     "median": 0.01,
+     "min": 0.008
+    },
+    "gpu": {
+     "max": 0.595,
+     "median": 0.512,
+     "min": 0.491
+    }
+   },
+   "shadow": {
+    "cpu": {
+     "max": 0.015,
+     "median": 0.01,
+     "min": 0.008
+    },
+    "gpu": {
+     "max": 0.221,
+     "median": 0.193,
+     "min": 0.185
+    }
+   },
+   "sky": {
+    "cpu": {
+     "max": 0.002,
+     "median": 0.001,
+     "min": 0.001
+    },
+    "gpu": {
+     "max": 0.028,
+     "median": 0.024,
+     "min": 0.022
+    }
+   },
+   "transparent": {
+    "cpu": {
+     "max": 0.0,
+     "median": 0.0,
+     "min": 0.0
+    },
+    "gpu": {
+     "max": 0.0,
+     "median": 0.0,
+     "min": 0.0
+    }
+   }
+  }
+ }
+}
