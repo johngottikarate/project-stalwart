@@ -11,6 +11,15 @@ Stalwart is built by several AI accounts in turn (Claude Code, Codex and others)
 5. **Integrate and verify.** Read each track's report, test output and captures yourself before accepting them. Build with the integration settings, run every registered test and look at the renders.
 6. **Before stopping, and well before usage runs out,** update `HANDOFF.md`: what changed, subagent assignments and their state, measurements, verification actually done, open problems and the exact restart point (commands, files, next step). Commit it.
 
+## When usage runs out mid-task
+
+Any session can stop without warning. The next AI resumes from the `handoff/` folder (`handoff/README.md`), not from memory.
+
+- **While working:** keep `handoff/live/TASK.md` current (copy `handoff/TASK_TEMPLATE.md`). Update it when the plan or the current step changes, when a subagent starts or reports, and before any long build or capture. Subagents keep the "Restart point" section of their track report current instead.
+- **Checkpoints:** `tools/handoff/checkpoint.py` snapshots every tracked and untracked file (except gitignored ones) to the local refs `refs/checkpoints/latest` and `refs/checkpoints/auto/<UTC time>` and rewrites `handoff/live/STATE.md`. It never touches the working tree, the index or a branch, and keeps the newest 50 automatic snapshots. Claude Code runs it from `.claude/settings.json`: at most every 5 minutes while tools run, after every turn and after a failed turn. A new Claude Code session is told about an open task at start. Agents without hooks run it themselves after each step.
+- **Resuming:** run `python -I tools/handoff/resume.py`. It takes a fresh checkpoint and prints the open task notes and the state: branch, unpushed commits, uncommitted files grouped by track, each track's restart point. Check those files against the notes, then continue the current step. Never discard or overwrite another agent's uncommitted files. Restore single paths from a checkpoint with `git restore --source=refs/checkpoints/latest -- <path>`.
+- **Finishing:** fold the outcome into `HANDOFF.md`, commit, and set `Status: done` in `TASK.md`.
+
 ## Why this saves tokens
 
 A subagent reads only its brief and its own files, not the whole history. The coordinator reads reports and diffs, not every file the tracks touched. Contract-first work means nobody rewrites someone else's code. One test per system replaces long manual checking, and the written restart point lets the next account resume without exploring again. Keep the split even when a task looks small enough to do alone.

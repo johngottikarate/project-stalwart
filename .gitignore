@@ -28,3 +28,6 @@ __pycache__/
 
 # Review captures (regenerate with tools; keep out of commits)
 /review/
+
+# Live hand-over notes and state (see handoff/README.md); checkpoints are in refs/checkpoints/*
+/handoff/live/
