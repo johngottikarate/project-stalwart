@@ -24,7 +24,8 @@
       "report": "docs/agent-reports/engine.md",
       "paths": [
         "src/engine/*",
-        "tools/rendertest.py"
+        "tools/rendertest.py",
+        "tools/padtest.cpp"
       ],
       "sections": {
         "data/scene.cfg": [
@@ -33,6 +34,9 @@
           "sun",
           "fog",
           "textures"
+        ],
+        "tools/tests.cfg": [
+          "test.padtest"
         ]
       }
     },

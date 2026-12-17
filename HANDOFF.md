@@ -11,11 +11,11 @@ Older checkpoints and the NVIDIA study checkpoint are in `docs/handoff-archive.m
 The scene keeps growing: the owner plans to add much more to it. Stalwart grows in **milestones**, and this is the first. Each milestone is a finished, polished, tested state of the scene, so new content always lands on a solid base instead of on half-finished work.
 
 Milestone 1 is done when every line below is true. Then its polishing stops and the next milestone starts. Each later milestone gets its own list like this one, agreed with the owner before work starts. Candidates so far, in the owner's order:
-- the Xbox run;
 - the physics core;
 - more of the district: more flats, the other entrances, the second block;
 - the seeded world;
-- new weather.
+- new weather;
+- the Xbox run, paused (owner, 2026-12-17): PC only until the owner sets up a registered business and domain for ID@Xbox. The GDK port stopped after phase 1 (input interface, `STALWART_PLATFORM` option); `gdk_desktop`/`gdk_xbox` stay unbuilt stubs.
 
 New ideas go into the next milestone, not into this one, unless the owner asks for them here.
 
@@ -43,7 +43,7 @@ New ideas go into the next milestone, not into this one, unless the owner asks f
 
 **4. Performance, measured on hardware, not assumed**
 - [ ] RTX 5070, every review camera: GPU at most 4 ms at 1600×900 and 12 ms at 3840×2160. Today the chandelier view is 3.8 and 13.7 ms; the fog fix is in progress.
-- [ ] Xbox Series S: the scene runs on the owner's console in Dev Mode and holds 60 fps (16.6 ms) at its output resolution, measured once and recorded. This needs the owner and the console path below.
+- **Xbox moved out of Milestone 1 (owner, 2026-12-17): PC only for now.** ID@Xbox needs a registered business, a business domain and email for Partner Center's employment check, and the owner chose not to take on those costs yet. The owner's console is an Xbox Series X; Series S remains the design budget if Xbox returns.
 - [ ] The controller tested in a windowed run: move, look, shots, pause, hero and age.
 
 ## Start here next session — gothic lighting pass
@@ -148,8 +148,8 @@ and tell every track. Reports are in `docs/agent-reports/<track>.md`.
 2. Current work: the gothic lighting pass on `coordinator/gothic-lighting` (sections above, `handoff/live/TASK.md`). Next: mirrored puddles. Both lead to the base-scene definition of done at the top of this file.
    **State at hand-over (2026-12-17 afternoon, coordinator Claude session ran out):** nothing committed or pushed this session; about 52 changed paths across 10 tracks are uncommitted in this one worktree on `coordinator/gothic-lighting`. Integrated and tested: Codex's lighting pass (build-int, 15/15), QA verification (quality-review.md section 9), research backfill for six tracks (check 7 passes everywhere). In flight when the session ended (their subagents may have died with it; check each `TASK-<track>.md` and heartbeat): **fog** (lamp in-scatter to budget, then the canopy leak at `qa_gothic_canopy_top`), **specular** (owner: "Soften the bulbs", chandelier bulbs as bright core with falloff, no clipped discs), **engine** (GDK PC port: phase 1 plan + input interface + `STALWART_PLATFORM` CMake option, phase 2 build `gdk_desktop`; the public GDK 2610.0.9661 is installed, owner accepted the EULA). **Queued** (owner approved): the material albedo fix in `TASK-shading.md`, after fog + specular land.
    **Owner decisions still open:** (a) the coordinator recommended pausing Xbox work after the PC GDK port until ID@Xbox answers, and committing the finished tracks (one PR per track, ask before each push) as the next priority; the owner had not answered. (b) The post/bake research findings (bloom added at 0.64x instead of blended, threshold, night glare) change the look: show them with the bulb result before anyone changes bloom.
-   **Xbox:** the owner has no Partner Center seller yet (`xbox seller list` gives 403). They were given the sign-up links (developer.microsoft.com/games/partner/signup, the Partner Dashboard, docs.xbox.com/home/onboarding, docs.xbox.com/home/setup-install/retail-console-dev-kits) and must register, enrol and apply to ID@Xbox themselves (needs a business number and studio presence). Estimated Series S frame time is roughly 5-8x the RTX 5070's, so a speed pass will be needed; measure on the console before believing that number.
-3. After the base scene, the roadmap: run on Xbox (console path below), then the physics core in `src/physics/` driven by Director time, reusing the AO BVH and `meshcheck`'s contact graph. Then the seeded world (Ingenuity table).
+   **Xbox (updated 2026-12-17 afternoon):** the owner made their Xbox developer account; `xbox seller list` now returns one seller (it gave 403 that morning) and `xbox game list` for it is empty. The owner's console is an **Xbox Series X**. Creating the game in Partner Center is irreversible: ask first, and only when the port needs a real title. Earlier note: the owner had no Partner Center seller yet (`xbox seller list` gave 403). They were given the sign-up links (developer.microsoft.com/games/partner/signup, the Partner Dashboard, docs.xbox.com/home/onboarding, docs.xbox.com/home/setup-install/retail-console-dev-kits) and must register, enrol and apply to ID@Xbox themselves (needs a business number and studio presence). Estimated Series S frame time is roughly 5-8x the RTX 5070's, so a speed pass will be needed; measure on the console before believing that number.
+3. After the base scene, the roadmap: the physics core in `src/physics/` driven by Director time, reusing the AO BVH and `meshcheck`'s contact graph. Then the seeded world (Ingenuity table). Xbox is paused (PC only, owner 2026-12-17); the console path below stays for later.
 
 ## Console path (from docs.xbox.com)
 

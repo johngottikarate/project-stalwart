@@ -15,7 +15,7 @@ A C++20 Win32 + D3D12 engine in `src/engine/`. It uses no third-party code: only
   - F, N, B, Space and H are edge-triggered for one frame. Key repeat is ignored.
   - `[` / `]` set `ageDelta` -1/+1. Esc quits.
   - All held keys are cleared when the window loses focus.
-- **Xbox controller** (`input_pad.cpp/.h`, XInput; no XInput types outside these files):
+- **Xbox controller** (`input_pad.h` + `pad_map.h`, read through XInput; see "Controller behind one interface" below; no native input type outside the `pad_*` back ends):
   - Polls the first connected pad (slots 0..3). Disconnected slots are rescanned only every 2 s.
   - Sticks use a radial dead zone (`XINPUT_GAMEPAD_LEFT/RIGHT_THUMB_DEADZONE`). The remainder is rescaled to 0..1 with direction kept, then squared for fine aiming.
   - Mapping:
@@ -49,7 +49,7 @@ A C++20 Win32 + D3D12 engine in `src/engine/`. It uses no third-party code: only
   - Materials are parsed from the `[material.*]` sections in file order.
 - **Dev stubs** (`dev_stubs.cpp`): the whole file is inside `#ifdef SW_DEV_STUBS`. It holds a stub panel-block scene and an orbit-camera Director. Defining `SW_DEV_REAL_DIRECTOR` keeps the stub scene but links the real Director.
 
-Files: `src/engine/{main,window,input_pad,renderer,image_io,frame_setup,log,dev_stubs}.cpp`, the matching `.h` files, `common.h`, and `dev_shaders/*.hlsl(i)`. The dev shaders are throwaway test shaders, compiled by hand into the build directory and not part of the CMake build.
+Files: `src/engine/{main,window,renderer,image_io,frame_setup,log,dev_stubs}.cpp`, the matching `.h` files, `common.h`, the input and platform back ends (`input_pad.h`, `pad_map.h`, `pad_xinput.*`, `pad_gameinput.*`, `platform.h`, `platform_win32.cpp`, `platform_gdk.cpp`, `platform.cmake`, `MicrosoftGame.config.in`), and `dev_shaders/*.hlsl(i)`. The dev shaders are throwaway test shaders, compiled by hand into the build directory and not part of the CMake build.
 
 `scene.cfg` change: I added `[render] shadow_depth_bias = 1500` and `shadow_slope_bias = 1.25`. Both are read with those defaults if missing.
 
@@ -83,8 +83,96 @@ F11 uses the monitor's full desktop rectangle and removes the window frame. The 
 
 The Windows integration build and all 12 registered tests passed. Three native transitions filled the exact 3840×2160 monitor and restored the previous window bounds. Holding F11 did not toggle on key repeat. A separate transition restored the maximized window. These checks used the current display setup.
 
+## Controller behind one interface; GDK port paused (2026-12-17)
+
+Request (coordinator): put the controller behind one interface, add `STALWART_PLATFORM = win32 | gdk_desktop | gdk_xbox` and a `MicrosoftGame.config` template with a placeholder identity, then build `gdk_desktop` on the public GDK 2610.0.9661.
+
+**Owner decision, the same day:** "go with PC only for now, stop the PC GDK build", then "get this to a working Windows build; the code quality has to be very good". GDK work stopped. The win32 build is finished and verified below. The `gdk_*` files stay in place, isolated behind `STALWART_PLATFORM`, and are not extended.
+
+### What changed
+
+- **One mapping.** `src/engine/pad_map.h` is the single place for everything a player feels:
+  - the radial dead zones: XInput's 7849 / 8689 / 30, kept in normalized units;
+  - the squared response curve;
+  - edge detection and "no edges for buttons held at connect";
+  - the button bindings and the merge with keyboard/mouse (`PadMapper`).
+
+  It is header-only and includes no Windows headers.
+- **Back ends only read hardware.** `pad_xinput.h` (`PadStateFromXInput`) is a pure translation to `PadState`. `pad_xinput.cpp` is the `PadReader`: the old slot scan with its 2 s rescan, moved unchanged. `input_pad.h` keeps the `Gamepad` API (`Poll`, `Apply`, `Connected`), so the input code in `main.cpp` did not change. `input_pad.cpp` is gone; its logic now lives in those two places.
+- **Process runtime hook.** `platform.h` declares `PlatformRuntime`, created in `wWinMain` around `Run()`.
+  - On win32 (`platform_win32.cpp`) it does nothing; the log only gains the line `platform: win32 (XInput)`.
+  - It exists so a GDK back end can bracket the process with `XGameRuntimeInitialize` / `XGameRuntimeUninitialize` without touching `main.cpp` again.
+- **CMake.** `src/engine/platform.cmake` is included by one line in `CMakeLists.txt`. It removes from the engine glob the back ends this platform does not use.
+  - For win32 it links `xinput`, exactly as before.
+  - The GDK lookup (registry, include path, `MicrosoftGame.config`, identity cache entries) runs only inside the `gdk_desktop` branch. A fresh default configure creates no GDK cache entry, and nothing in `build.ninja` mentions the GDK.
+- **Isolated, not extended (GDK).** These files are compiled only with `-DSTALWART_PLATFORM=gdk_desktop`:
+  - `pad_gameinput.h/.cpp` and `platform_gdk.cpp`;
+  - `MicrosoftGame.config.in`, with a placeholder identity and no TitleId/MSAAppId.
+
+  `gdk_xbox` stops at configure time, with the reason given (GDKX needs ID@Xbox).
+
+### Measurements (win32)
+
+| Budget | Target | Measured |
+| --- | --- | --- |
+| `build-eng`, fresh configure + full rebuild | /W4, 0 warnings | 0 warnings, 47 objects |
+| `run_tests.py build-eng` | all pass | 16/16 (15 + new `padtest`) |
+| rendertest shot (shot 2, t 10.5, 1280×720, warm-up 2 and 5): new exe vs pre-split exe | byte-identical | identical: sha256 `975ccad7ece50f86…` in 8/8 captures (both exes, 2 rounds, warm-up 2 and 5) |
+| new mapping vs legacy `input_pad.cpp` | analog ≤ 1e-6, identical buttons | max 3.58e-7, 0 boolean mismatches over 6,170,017 states |
+
+**Baseline exe.** The pre-split exe was built in the scratchpad from `git archive HEAD src/engine` plus the current `src/` and `shaders/`. Both exes rendered from one copied shader folder (`build-eng/cmp/`), so the fog and specular agents' live shader edits could not cause a false difference. Every launch held `handoff/live/GPU_BUSY`.
+
+**What `tools/padtest.cpp` covers.** It is registered with `ci = 1` and runs in 0.6 s. Every frame goes through the legacy code, copied verbatim as `LegacyPad`, and through the new code, and the two `InputState`s are compared. The frames cover:
+- every stick value on each axis, with the other axis on the dead-zone edges;
+- 2,000,000 random stick pairs;
+- all 65,536 trigger pairs;
+- all 65,536 button words;
+- 500,000 random frames with keyboard merges and disconnects.
+
+**Planted faults it catches.** With LB/RB swapped in the XInput table, padtest fails. With the left dead zone used on the right stick, it fails with a max diff of 0.0171.
+
+**Legacy behaviour.** I found no bug in the legacy mapping, and behaviour did not change. The ≤ 3.6e-7 differences are float rounding: the dead zone is now divided in normalized units instead of raw SHORT units.
+
+**Measured once before the owner stopped the GDK work (dropped budgets, not re-run):**
+- `gdk_desktop` built at /W4 with 0 warnings and rendered the same sha256 as win32 in 4/4 captures.
+- XInput and GameInput gave the same `InputState` over 1,000,000 states.
+- That run also found a real bug: `--view` inside an XML comment in `MicrosoftGame.config` made `XGameRuntimeInitialize` fail with `E_GAMERUNTIME_GAMECONFIG_BAD_FORMAT`. XML forbids `--` in comments. The template is fixed and checked against the GDK's `GameConfigSchema.xsd`.
+- The GameInput comparison was then removed from padtest, so the default build compiles no GameInput code.
+- `build-gdk` was not reconfigured after the final `platform.cmake` tidy-up. That tidy-up moved the identity cache entries into the `gdk_desktop` branch and renamed the source lists.
+
+### References
+
+- XInput to GameInput porting (device-free reading, float units) shaped `PadState`'s units and the reader/mapper split: https://docs.xbox.com/build/core-features/common/input/porting/input-porting-xinput
+- `XINPUT_GAMEPAD` button bits and ranges: https://docs.xbox.com/reference/input/xinputongameinput/structs/xinput_gamepad
+- `IGameInput::GetCurrentReading` and the pattern of locking onto the first device that answers (used by the paused GDK reader): https://docs.xbox.com/reference/input/gameinput/interfaces/igameinput/methods/igameinput_getcurrentreading
+- `XGameRuntimeInitializeWithOptions` remarks: initialization is ref-counted, and an uninitialize while runtime objects are still alive is terminal. This is why `PlatformRuntime` outlives `Run()`. https://docs.xbox.com/reference/system/xgameruntimeinit/functions/xgameruntimeinitializewithoptions
+- MicrosoftGame.config overview (a PC game may run without one; the identity comes from Partner Center): https://docs.xbox.com/build/core-features/common/game-config/MicrosoftGameConfig-Overview
+
+### Contract requests (coordinator)
+
+- `docs/tracks.json`: add `tools/padtest.cpp` to engine's `paths`, and `"tools/tests.cfg": ["test.padtest"]` to engine's `sections`.
+
+  After that, `check_pr --track engine --head WORKTREE` lists only `CMakeLists.txt` for the engine. That file has the agreed `include(src/engine/platform.cmake)` line, plus `${SW_PLATFORM_*}` in place of `xinput` on the `stalwart` target. The coordinator lands it.
+- `src/interfaces.h`: the `InputState` comment still says "XInput, first connected pad". It is still true for the PC build. Change it only if the GDK work resumes.
+
+## Restart point
+
+**The GDK port is paused at phase 1 by the owner's decision (PC only, 2026-12-17).** The win32 build is done and measured (table above), and nothing is half-edited.
+
+To re-verify:
+
+    tools\build.cmd build-eng
+    python -I tools/run_tests.py build-eng
+
+To resume the GDK later (only if the owner asks):
+1. Configure `build-gdk` with `-DSTALWART_PLATFORM=gdk_desktop`. `build.cmd` fixes the configure arguments, so run this first configure by hand from a VS x64 prompt.
+2. Re-run the gdk vs win32 capture comparison.
+3. Restore an XInput-vs-GameInput check in a GDK-only test.
+
+`gdk_xbox` needs ID@Xbox and GDKX.
+
 ## Ingenuity
 
-- **Reuse:** F11 goes through the same `Renderer` resize path as an ordinary window resize, so size-dependent resources have a single lifetime and release point. The engine's capture mode (`--shot`/`--time`/`--view`/`--camera`/`--out`) and per-pass GPU timers (`kTimedRenderPasses`) are what `tools/rendertest.py`, `tools/review/captures.py` and `tools/review/perf.py` use. Every track's determinism hashes and timings rest on them.
-- **Shortcut:** F11 uses a borderless window instead of exclusive fullscreen, on purpose: Win32 restores the exact placement (maximized state included) and alt-tab is instant. It breaks when a weaker GPU (Series S) needs a lower display resolution. Borderless always renders at desktop size, 3840×2160 here, so it will need render scaling.
-- **How did they:** nothing yet in F11 itself. It is careful, ordinary Win32 work, checked by three transitions on a 3840×2160 monitor. Follow-up: dynamic render scaling, so 4K fullscreen keeps a console frame budget. The engine's real trick is startup: the 12 PNGs and the sky HDR decode on up to 8 threads while the device, the pipeline states and `BuildScene` are created, about 0.93 s in total.
+- **Reuse:** one mapping feeds every platform. `pad_map.h` (`PadState` + `PadMapper`) is the only place dead zones, curves, edges and bindings live. A back end is a pure translation (`PadStateFromXInput`) plus a reader, so a later GameInput back end cannot drift from XInput's feel. The same header-only file lets `tools/padtest.cpp` run the new mapping beside the verbatim legacy code without the engine. The engine's capture mode (`--shot`/`--time`/`--out`) proved the split changed no pixel; `tools/rendertest.py` and the review tools rest on that mode too.
+- **Shortcut:** avoided the usual port shortcut of `#ifdef` blocks scattered through the engine. The platform split is whole files chosen in `platform.cmake`, and no engine file tests a platform macro. A default configure never touches the GDK. I also did not trust "byte-identical" against a moving tree: both exes rendered from one copied shader folder, because other agents were editing shaders between builds. Where it breaks: padtest proves the mapping, not the 2 s slot-rescan timing, which moved unchanged but is checked only by reading. No physical pad was moved through the new path.
+- **How did they:** `padtest` compares 6,170,017 frames of legacy against new code in 0.6 s: max diff 3.58e-7, 0 button mismatches. Two planted faults prove it bites: swapped LB/RB fails, and the wrong right-stick dead zone fails with diff 0.0171. Before the owner paused the GDK work, the same split rendered the same sha256 on `gdk_desktop` in 4/4 captures. Startup still decodes the 12 PNGs and the sky HDR on up to 8 threads during device creation (about 0.93 s).
