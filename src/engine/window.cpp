@@ -68,6 +68,35 @@ bool Window::TakeResized()
     return r;
 }
 
+void Window::ToggleFullscreen()
+{
+    if (!IsWindowVisible(hwnd_) || IsIconic(hwnd_)) return;
+    constexpr UINT frame = SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE;
+    if (!fullscreen_)
+    {
+        MONITORINFO monitor{};
+        monitor.cbSize = sizeof(monitor);
+        windowedPlacement_.length = sizeof(windowedPlacement_);
+        if (!GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &monitor) ||
+            !GetWindowPlacement(hwnd_, &windowedPlacement_))
+            return;
+
+        windowedStyle_ = GetWindowLongPtrW(hwnd_, GWL_STYLE) & ~static_cast<LONG_PTR>(WS_MAXIMIZE);
+        SetWindowLongPtrW(hwnd_, GWL_STYLE, windowedStyle_ & ~static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW));
+        const RECT& r = monitor.rcMonitor;
+        if (SetWindowPos(hwnd_, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, frame))
+        {
+            fullscreen_ = true;
+            return;
+        }
+    }
+
+    SetWindowLongPtrW(hwnd_, GWL_STYLE, windowedStyle_);
+    SetWindowPlacement(hwnd_, &windowedPlacement_);
+    SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, frame | SWP_NOMOVE | SWP_NOSIZE);
+    fullscreen_ = false;
+}
+
 InputState Window::TakeInput()
 {
     InputState in;
@@ -102,6 +131,7 @@ void Window::OnKey(WPARAM vk, bool down, bool repeat)
     case 'B': edgePrev_ = true; break;
     case VK_SPACE: edgePause_ = true; break;
     case 'H': edgeHero_ = true; break;
+    case VK_F11: ToggleFullscreen(); break;
     case VK_ESCAPE: PostMessageW(hwnd_, WM_CLOSE, 0, 0); break;
     default: break;
     }

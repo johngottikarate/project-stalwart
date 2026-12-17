@@ -32,12 +32,16 @@ private:
     static LRESULT CALLBACK StaticProc(HWND, UINT, WPARAM, LPARAM);
     LRESULT Proc(HWND, UINT, WPARAM, LPARAM);
     void OnKey(WPARAM vk, bool down, bool repeat);
+    void ToggleFullscreen();
 
     HWND hwnd_ = nullptr;
     uint32_t width_ = 0, height_ = 0;
     bool minimized_ = false;
     bool resized_ = false;
     bool quit_ = false;
+    bool fullscreen_ = false;
+    LONG_PTR windowedStyle_ = 0;
+    WINDOWPLACEMENT windowedPlacement_{};
 
     bool keys_[256] = {};
     bool rightHeld_ = false;
