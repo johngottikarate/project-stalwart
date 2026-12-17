@@ -57,6 +57,11 @@ def ini_sections(text):
             name = m.group(1).strip()
             out.setdefault(name, [])
         out[name].append(line.rstrip())
+    # Blank lines and comments just above a header introduce that header's section, so they do not
+    # count as part of the section before it (appending a commented section must not "change" its neighbour).
+    for body in out.values():
+        while body and (not body[-1].strip() or body[-1].lstrip().startswith((";", "#"))):
+            body.pop()
     return out
 
 
