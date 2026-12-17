@@ -136,7 +136,7 @@ RoomResult BuildKitchen(Kit& k, const FlatPlan& plan, const Config& cfg)
     k.Use(tile);
     k.UvAt({x0, F + kCounterH - kWorktopT, z0});
     k.Box({x0, F + kCounterH - kWorktopT, z0}, {x0 + kTileT, F + kCounterH + kCupAboveCounter, zSink1 + 0.03f}, F_NX | F_NZ);
-    k.Box({x0, F + kCounterH + kCupAboveCounter, z0}, {x0 + kTileT, F + kTileTopOverStove, zCab0}, F_NX | F_NZ | F_NY);
+    k.Box({x0, F + kCounterH + kCupAboveCounter, z0}, {x0 + kTileT, F + kTileTopOverStove, zCab0});
 
     // ---- window: board, radiator, heating
     const float boardTop =
@@ -168,8 +168,7 @@ RoomResult BuildKitchen(Kit& k, const FlatPlan& plan, const Config& cfg)
         k.Box({gx + 0.02f, by - 0.008f, bz - 0.085f}, {gx + 0.09f, by + 0.008f, bz - 0.065f});
         // rubber hose into the stove's back
         k.Use(bakelite);
-        k.Tube({{gx, F + 0.62f, bz}, {gx + 0.01f, F + 0.58f, bz + 0.03f}, {x0 + kStoveWallGap, F + 0.56f, bz + 0.05f}}, 0.009f, 8,
-               false);
+        k.Tube({{gx, F + 0.62f, bz}, {gx + 0.01f, F + 0.58f, bz + 0.03f}, {x0 + kStoveWallGap, F + 0.56f, bz + 0.05f}}, 0.009f, 8);
         k.End();
         k.Begin("kitchen_gas_meter", "fixture");
         k.Use(meterBody);
@@ -192,7 +191,7 @@ RoomResult BuildKitchen(Kit& k, const FlatPlan& plan, const Config& cfg)
             k.Box({sx0 + 0.03f + (i & 1) * (kStoveD - 0.09f), F, zStove0 + 0.03f + (i >> 1) * (kStoveW - 0.09f)},
                   {sx0 + 0.06f + (i & 1) * (kStoveD - 0.09f), F + 0.02f, zStove0 + 0.06f + (i >> 1) * (kStoveW - 0.09f)}, F_PY);
         k.Use(stoveE);
-        k.Box({sx0, F + kStoveH, zStove0}, {sx0 + 0.03f, F + kStoveH + 0.09f, zStove1}, F_NY);   // back rail
+        k.Box({sx0, F + kStoveH, zStove0}, {sx0 + 0.03f, F + kStoveH + 0.09f, zStove1});   // back rail
         // burners with pan supports
         for (int i = 0; i < 4; ++i)
         {
@@ -234,22 +233,23 @@ RoomResult BuildKitchen(Kit& k, const FlatPlan& plan, const Config& cfg)
                 20);
         k.Tube({kc + V3{0.07f, 0.06f, 0}, kc + V3{0.12f, 0.11f, 0}, kc + V3{0.14f, 0.15f, 0}}, 0.01f, 8);
         k.Use(bakelite);
-        k.Tube({kc + V3{0, 0.16f, -0.06f}, kc + V3{0, 0.24f, -0.03f}, kc + V3{0, 0.24f, 0.03f}, kc + V3{0, 0.16f, 0.06f}}, 0.008f,
+        k.Tube({kc + V3{0, 0.145f, -0.046f}, kc + V3{0, 0.24f, -0.03f}, kc + V3{0, 0.24f, 0.03f}, kc + V3{0, 0.145f, 0.046f}}, 0.008f,
                8);
         k.End();
     }
 
     // ---- base cabinet, sink unit (built-in, carcass + fronts), worktop with an aluminium edge
-    auto carcassBox = [&](float za, float zb, float topY, bool closedTop) {
+    // The carcass stands off the wall and its plinth sections are separately closed.
+    auto carcassBox = [&](float za, float zb, float topY) {
         k.Use(carcass);
-        k.Box({x0 + kCarcassWallGap, F + kPlinthH, za}, {x0 + kBaseFront - kFrontT, topY, zb}, closedTop ? F_NX : (F_NX | F_PY));
-        k.Box({x0 + kCarcassWallGap, F, za + 0.016f}, {x0 + kBaseFront - kPlinthSetback, F + kPlinthH, zb - 0.016f}, F_NX | F_PY);
-        k.Box({x0 + kCarcassWallGap, F, za}, {x0 + kBaseFront - kFrontT, F + kPlinthH, za + 0.016f}, F_NX | F_PY);
-        k.Box({x0 + kCarcassWallGap, F, zb - 0.016f}, {x0 + kBaseFront - kFrontT, F + kPlinthH, zb}, F_NX | F_PY);
+        k.Box({x0 + kCarcassWallGap, F + kPlinthH, za}, {x0 + kBaseFront - kFrontT, topY, zb});
+        k.Box({x0 + kCarcassWallGap, F, za + 0.016f}, {x0 + kBaseFront - kPlinthSetback, F + kPlinthH, zb - 0.016f});
+        k.Box({x0 + kCarcassWallGap, F, za}, {x0 + kBaseFront - kFrontT, F + kPlinthH, za + 0.016f});
+        k.Box({x0 + kCarcassWallGap, F, zb - 0.016f}, {x0 + kBaseFront - kFrontT, F + kPlinthH, zb});
     };
     auto front = [&](float za, float zb, float ya, float yb, bool knobTop) {
         k.Use(units);
-        k.Box({x0 + kBaseFront - kFrontT, ya + kGap, za + kGap}, {x0 + kBaseFront, yb - kGap, zb - kGap}, F_NX);
+        k.Box({x0 + kBaseFront - kFrontT, ya + kGap, za + kGap}, {x0 + kBaseFront, yb - kGap, zb - kGap});
         k.Use(alu);
         const float hy = knobTop ? yb - 0.06f : 0.5f * (ya + yb);
         const float hz = 0.5f * (za + zb);
@@ -259,15 +259,14 @@ RoomResult BuildKitchen(Kit& k, const FlatPlan& plan, const Config& cfg)
     };
     const float counterTop = F + kCounterH, carcassTop = counterTop - kWorktopT;
     k.Begin("kitchen_base_cabinet", "furniture");
-    carcassBox(zCab0, zCab1, carcassTop, true);
+    carcassBox(zCab0, zCab1, carcassTop);
     front(zCab0, zCab1, carcassTop - kDrawerH, carcassTop, false);
     front(zCab0, zCab1, F + kPlinthH, carcassTop - kDrawerH, true);
     k.Use(worktop);
     k.UvAt({x0, counterTop, zCab0});
     k.Box({x0 + kTileT, carcassTop, zCab0}, {x0 + kBaseFront + kWorktopNose, counterTop, zCab1});
     k.Use(alu);
-    k.Box({x0 + kBaseFront + kWorktopNose, carcassTop - 0.002f, zCab0}, {x0 + kBaseFront + kWorktopNose + 0.003f, counterTop + 0.002f, zCab1},
-          F_NX);
+    k.Box({x0 + kBaseFront + kWorktopNose, carcassTop - 0.002f, zCab0}, {x0 + kBaseFront + kWorktopNose + 0.003f, counterTop + 0.002f, zCab1});
     k.End();
     k.Clearance("kitchen_drawer_pull", {x0 + kBaseFront + 0.04f, carcassTop - kDrawerH, zCab0 + 0.02f},
                 {x0 + kBaseFront + 0.50f, carcassTop - 0.01f, zCab1 - 0.02f});
@@ -275,11 +274,10 @@ RoomResult BuildKitchen(Kit& k, const FlatPlan& plan, const Config& cfg)
     // sink unit: carcass below the bowl, a pressed stainless sink-top with a ribbed drainboard
     const float bowlD = 0.16f, bx0 = x0 + 0.12f, bx1 = x0 + 0.50f, bz0 = zSink1 - 0.42f, bz1 = zSink1 - 0.06f;
     k.Begin("kitchen_sink_unit", "furniture");
-    carcassBox(zCab1, zSink1, counterTop - bowlD - 0.03f, true);
+    carcassBox(zCab1, zSink1, counterTop - bowlD - 0.03f);
     k.Use(carcass);
-    k.Box({x0 + kCarcassWallGap, counterTop - bowlD - 0.03f, zCab1}, {x0 + kBaseFront - kFrontT, counterTop - 0.02f, zCab1 + 0.016f}, F_NX);
-    k.Box({x0 + kCarcassWallGap, counterTop - bowlD - 0.03f, zSink1 - 0.016f}, {x0 + kBaseFront - kFrontT, counterTop - 0.02f, zSink1},
-          F_NX);
+    k.Box({x0 + kCarcassWallGap, counterTop - bowlD - 0.03f, zCab1}, {x0 + kBaseFront - kFrontT, counterTop - 0.02f, zCab1 + 0.016f});
+    k.Box({x0 + kCarcassWallGap, counterTop - bowlD - 0.03f, zSink1 - 0.016f}, {x0 + kBaseFront - kFrontT, counterTop - 0.02f, zSink1});
     const float zMid = 0.5f * (zCab1 + zSink1);
     front(zCab1, zMid, F + kPlinthH, counterTop - 0.02f, true);
     front(zMid, zSink1, F + kPlinthH, counterTop - 0.02f, true);
@@ -288,15 +286,16 @@ RoomResult BuildKitchen(Kit& k, const FlatPlan& plan, const Config& cfg)
     const float sx0 = x0 + kTileT, sx1 = x0 + kBaseFront + kWorktopNose;
     k.Box({sx0, st, zCab1}, {sx1, counterTop, bz0}, 0);
     k.Box({sx0, st, bz1}, {sx1, counterTop, zSink1}, 0);
-    k.Box({sx0, st, bz0}, {bx0, counterTop, bz1}, F_NZ | F_PZ);
-    k.Box({bx1, st, bz0}, {sx1, counterTop, bz1}, F_NZ | F_PZ);
+    k.Box({sx0, st, bz0}, {bx0, counterTop, bz1});
+    k.Box({bx1, st, bz0}, {sx1, counterTop, bz1});
     // bowl lining (faces inward), drain
     const float bb = counterTop - bowlD;
-    k.Rect({bx0, bb, bz0}, {bx1, bb, bz1}, {0, 1, 0});
-    k.Rect({bx0, bb, bz0}, {bx0, st, bz1}, {1, 0, 0});
-    k.Rect({bx1, bb, bz0}, {bx1, st, bz1}, {-1, 0, 0});
-    k.Rect({bx0, bb, bz0}, {bx1, st, bz0}, {0, 0, 1});
-    k.Rect({bx0, bb, bz1}, {bx1, st, bz1}, {0, 0, -1});
+    constexpr float bowlGauge = 0.002f;
+    k.Box({bx0 - bowlGauge, bb - bowlGauge, bz0 - bowlGauge}, {bx1 + bowlGauge, bb, bz1 + bowlGauge});
+    k.Box({bx0 - bowlGauge, bb, bz0 - bowlGauge}, {bx0, st, bz1 + bowlGauge});
+    k.Box({bx1, bb, bz0 - bowlGauge}, {bx1 + bowlGauge, st, bz1 + bowlGauge});
+    k.Box({bx0, bb, bz0 - bowlGauge}, {bx1, st, bz0});
+    k.Box({bx0, bb, bz1}, {bx1, st, bz1 + bowlGauge});
     k.Use(darkMetal);
     k.Lathe({0.5f * (bx0 + bx1), bb, 0.5f * (bz0 + bz1)}, {{0.035f, 0}, {0.035f, 0.002f}, {0, 0.002f}}, 16);
     // drainboard ribs
@@ -316,8 +315,8 @@ RoomResult BuildKitchen(Kit& k, const FlatPlan& plan, const Config& cfg)
         k.Tube({{tx, ty, tz - 0.09f}, {tx, ty, tz + 0.09f}}, 0.013f, 10);
         for (float s : {-1.0f, 1.0f})
         {
-            k.Tube({{x0 + kTileT, ty, tz + s * 0.09f}, {tx, ty, tz + s * 0.09f}}, 0.011f, 8, false);
-            k.Lathe({tx, ty + 0.01f, tz + s * 0.07f}, {{0.012f, 0}, {0.012f, 0.045f}, {0, 0.045f}}, 10);
+            k.Tube({{x0 + kTileT, ty, tz + s * 0.09f}, {tx, ty, tz + s * 0.09f}}, 0.011f, 8);
+            k.Lathe({tx, ty + 0.01f, tz + s * 0.07f}, {{0, 0}, {0.012f, 0}, {0.012f, 0.045f}, {0, 0.045f}}, 10);
             k.OBox({tx, ty + 0.06f, tz + s * 0.07f}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0.03f, 0.005f, 0.005f});
             k.OBox({tx, ty + 0.06f, tz + s * 0.07f}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0.005f, 0.005f, 0.03f});
         }
@@ -340,7 +339,7 @@ RoomResult BuildKitchen(Kit& k, const FlatPlan& plan, const Config& cfg)
         k.Use(fridgeE);
         k.UvAt({fx0, F, zF0});
         k.Box({fx0, F + 0.025f, zF0}, {fxb, F + kFridgeH, zF1});
-        k.Box({fxb + 0.004f, F + 0.07f, zF0 + 0.004f}, {fxd, F + kFridgeH - 0.03f, zF1 - 0.004f});
+        k.Box({fxb, F + 0.07f, zF0 + 0.004f}, {fxd, F + kFridgeH - 0.03f, zF1 - 0.004f});
         k.Use(darkMetal);
         for (int i = 0; i < 4; ++i)
             k.Box({fx0 + 0.04f + (i & 1) * (kFridgeBody - 0.1f), F, zF0 + 0.04f + (i >> 1) * (kFridgeW - 0.1f)},
@@ -373,7 +372,7 @@ RoomResult BuildKitchen(Kit& k, const FlatPlan& plan, const Config& cfg)
         {
             const float za = c == 0 ? zCab0 : zCab1, zb = c == 0 ? zCab1 : zSink1;
             k.Use(carcass);
-            k.Box({x0, yb, za}, {x0 + kCupDepth - kFrontT, yt, zb}, F_NX);
+            k.Box({x0, yb, za}, {x0 + kCupDepth - kFrontT, yt, zb});
             const float zm = 0.5f * (za + zb);
             for (int d = 0; d < 2; ++d)
             {
@@ -421,10 +420,11 @@ RoomResult BuildKitchen(Kit& k, const FlatPlan& plan, const Config& cfg)
         // oilcloth over the top with a short drop on the three free sides
         k.Use(oilcloth);
         k.UvAt({tx0, tTop, tz0});
-        k.Box({tx0 - 0.03f, tTop, tz0 - 0.03f}, {x1 - 0.004f, tTop + 0.0015f, tz1 + 0.03f});
-        k.Box({tx0 - 0.0315f, tTop - 0.05f, tz0 - 0.03f}, {tx0 - 0.03f, tTop, tz1 + 0.03f}, F_PY);
-        k.Box({tx0 - 0.03f, tTop - 0.05f, tz0 - 0.0315f}, {x1 - 0.004f, tTop, tz0 - 0.03f}, F_PY | F_NX);
-        k.Box({tx0 - 0.03f, tTop - 0.05f, tz1 + 0.03f}, {x1 - 0.004f, tTop, tz1 + 0.0315f}, F_PY | F_NX);
+        k.Box({tx0 - 0.0315f, tTop, tz0 - 0.0315f}, {x1 - 0.004f, tTop + 0.0015f, tz1 + 0.0315f});
+        // drops: tops under the sheet; the side drops' room-side ends against the front drop
+        k.Box({tx0 - 0.0315f, tTop - 0.05f, tz0 - 0.0315f}, {tx0 - 0.03f, tTop, tz1 + 0.0315f});
+        k.Box({tx0 - 0.03f, tTop - 0.05f, tz0 - 0.0315f}, {x1 - 0.004f, tTop, tz0 - 0.03f});
+        k.Box({tx0 - 0.03f, tTop - 0.05f, tz1 + 0.03f}, {x1 - 0.004f, tTop, tz1 + 0.0315f});
         k.End();
         const float y = tTop + 0.0015f;
         Teapot(k, "kitchen_teapot", {tx0 + 0.36f, y, tz0 + 0.62f}, porcelain, 1.0f, 200.0f);
@@ -463,8 +463,10 @@ RoomResult BuildKitchen(Kit& k, const FlatPlan& plan, const Config& cfg)
         }
         const float ha = 0.9f, ma = 3.6f;   // twenty to eight, give or take
         const V3 hd{0, std::cos(ha), std::sin(ha)}, md{0, std::cos(ma), std::sin(ma)};
-        k.OBox(cc + V3{-0.036f, 0, 0} + hd * 0.035f, {1, 0, 0}, hd, Cross({1, 0, 0}, hd), {0.0015f, 0.04f, 0.004f}, F_PX);
-        k.OBox(cc + V3{-0.038f, 0, 0} + md * 0.05f, {1, 0, 0}, md, Cross({1, 0, 0}, md), {0.0015f, 0.06f, 0.003f}, F_PX);
+        // the hands stand proud of the dial (x1 - 0.032) on a centre spindle, so their backs are emitted
+        k.Lathe(cc + V3{-0.032f, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {{0.0035f, 0}, {0.0035f, 0.0075f}, {0, 0.0078f}}, 8);
+        k.OBox(cc + V3{-0.036f, 0, 0} + hd * 0.035f, {1, 0, 0}, hd, Cross({1, 0, 0}, hd), {0.0015f, 0.04f, 0.004f});
+        k.OBox(cc + V3{-0.038f, 0, 0} + md * 0.05f, {1, 0, 0}, md, Cross({1, 0, 0}, md), {0.0015f, 0.06f, 0.003f});
         k.End();
 
         k.Begin("kitchen_radio_point", "fixture");

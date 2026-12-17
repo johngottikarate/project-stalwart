@@ -72,6 +72,40 @@ void PotPlantGeranium(Kit& k, const std::string& name, V3 base, const Look& pot,
 void Cup(Kit& k, const std::string& name, V3 base, const Look& look, float yawDeg);
 void Teapot(Kit& k, const std::string& name, V3 base, const Look& body, float scale, float yawDeg);
 
+// ---- jointed furniture ------------------------------------------------------------------------------
+// A furniture part as one oriented box. The same record builds the mesh (a rounded box, or a turned leg
+// along ay), is checked by interiortest (every declared joint is a real contact, the joint graph is one
+// piece standing on the floor) and is the part / joint list a physics pass can break apart later.
+struct FurniturePart
+{
+    enum Kind { Wood, Upholstery, Leg };
+    std::string name;
+    Kind kind = Wood;
+    V3 c, ax{1, 0, 0}, ay{0, 1, 0}, az{0, 0, 1}, half;
+    float round = 0;          // edge radius (Wood, Upholstery)
+    float r0 = 0, r1 = 0;     // Leg: radius at the top (c + ay * half.y) and at the foot
+};
+struct FurnitureJoint
+{
+    int a, b;
+    const char* how;          // "dowel", "screw", "glue", "rests" (held by gravity, e.g. a loose cushion)
+};
+struct FurnitureDesign
+{
+    std::vector<FurniturePart> parts;
+    std::vector<FurnitureJoint> joints;
+    // key functional sizes (metres), for the dimension checks
+    float seatHeight = 0, seatDepth = 0, seatWidth = 0, armHeight = 0, betweenArms = 0, backRakeDeg = 0;
+};
+// Late-Soviet wooden-armed armchair (references in docs/agent-reports/interior.md, "Armchair") in its own
+// frame: origin on the floor at the front edge, +x toward the back, +y up, z across (centred), feet at y = 0.
+FurnitureDesign ArmchairDesign();
+// Emits a design at `origin` (block-local floor point) turned about +Y only: the design's +x maps to the
+// horizontal unit vector `back`, +z to Cross(back, up). Wood parts in `wood`, cushions in `upholstery`;
+// the whole design becomes one layout object `name`.
+void EmitFurniture(Kit& k, const std::string& name, const FurnitureDesign& d, V3 origin, V3 back, const Look& wood,
+                   const Look& upholstery);
+
 // Four-legged kitchen stool (seat on four legs with stretchers), centre on the floor, rotated about Y.
 void Stool(Kit& k, const std::string& name, V3 floorCentre, float seatH, float seat, float yawDeg, const Look& wood,
            const Look& seatTop);

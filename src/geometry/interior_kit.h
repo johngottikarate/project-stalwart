@@ -52,8 +52,14 @@ public:
     // inner wall top-to-bottom, so normals face out of the solid). `ref` is the 0-angle direction.
     void Lathe(V3 base, V3 axis, V3 ref, const std::vector<RY>& profile, int sides);
     void Lathe(V3 base, const std::vector<RY>& profile, int sides) { Lathe(base, {0, 1, 0}, {1, 0, 0}, profile, sides); }
+    // Closed box with rounded edges and corners (radius r, `seg` steps per quarter arc), centre c, orthonormal
+    // axes, half extents: upholstery, softened wood. Smooth normals; closed and watertight; flat faces are
+    // subdivided to the cell size so the per-vertex AO and light resolve along them.
+    void RoundBox(V3 c, V3 ax, V3 ay, V3 az, V3 half, float r, int seg = 3);
     // Closed tube along a polyline (pipes, cords, hoses, handles).
     void Tube(const std::vector<V3>& pts, float radius, int sides, bool caps = true);
+    // Closed tapered tube: one radius per point (turned furniture legs).
+    void Tube(const std::vector<V3>& pts, const std::vector<float>& radii, int sides, bool caps = true);
     // Smooth parametric sheet, both sides (curtains, leaves): P(u, v) over a nu x nv grid, offset
     // +-halfThick along the surface normal. `sideNormalHint` orients the "front" side.
     template<class F>
@@ -165,6 +171,37 @@ void Kit::Sheet(int nu, int nv, float halfThick, F&& P, V3 hint, bool oneSided)
                 tri(a, bq, c, pa, pb, pc, fn);
                 tri(a, c, d, pa, pc, pd, fn2);
             }
+    }
+    if (!oneSided && halfThick > 0)
+    {
+        auto rim = [&](int i, int j, int ni, int nj, V3 outward) {
+            const size_t a = static_cast<size_t>(j * (nu + 1) + i);
+            const size_t b = static_cast<size_t>(nj * (nu + 1) + ni);
+            const V3 an = nrm[a] * halfThick, bn = nrm[b] * halfThick;
+            const V3 points[] = {pos[a] + an, pos[b] + bn, pos[b] - bn, pos[a] - an};
+            for (int t = 1; t <= 2; ++t)
+            {
+                const V3 ab = points[t] - points[0], ac = points[t + 1] - points[0];
+                const V3 cross = Cross(ab, ac);
+                if (Length(cross) < 1e-12f) continue;
+                const V3 n = Normalize(Dot(cross, outward) < 0 ? -cross : cross);
+                const V3 tangent = Normalize(ab), bitangent = Cross(n, tangent);
+                const uint32_t x = E(points[0], n, tangent, bitangent, 0, 0);
+                const uint32_t y = E(points[t], n, tangent, bitangent, Length(ab), 0);
+                const uint32_t z = E(points[t + 1], n, tangent, bitangent, Dot(ac, tangent), Dot(ac, bitangent));
+                b_.Tri(x, y, z, points[0], points[t], points[t + 1], n);
+            }
+        };
+        for (int i = 0; i < nu; ++i)
+        {
+            rim(i, 0, i + 1, 0, at(i, 0) - at(i, 1));
+            rim(i, nv, i + 1, nv, at(i, nv) - at(i, nv - 1));
+        }
+        for (int j = 0; j < nv; ++j)
+        {
+            rim(0, j, 0, j + 1, at(0, j) - at(1, j));
+            rim(nu, j, nu, j + 1, at(nu, j) - at(nu - 1, j));
+        }
     }
     Paint(start);
 }

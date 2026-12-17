@@ -208,3 +208,22 @@ Nothing half-finished. All interior edits compile and are verified as above. Nex
    block_gen FlatFor), the room's overall brightness (lower `[interior] lamp_intensity` if it reads washed out),
    a fringed fabric shade over the table instead of the glass bell (source 18) if the owner prefers.
 3. Re-baseline QA perf (`python -I tools/review/perf.py --save-baseline`) once the interior is accepted.
+
+## 9. Armchair and mesh integrity
+
+The armchair now has a joined wood frame with corner blocks, four tapered legs, rails, a deck, armrests and raked uprights. The seat and back have closed, rounded cushions, supported by the deck and back panel. The chair measures 0.620 m across, 0.732 m deep and 0.825 m high. The seat is 0.420 m above the floor with a modeled depth of 0.540 m.
+
+- The Tatra listing documents a refurbished Czechoslovak wood-and-fabric armchair, 0.61 m wide with a 0.39 m seat height. Its photographed proportions inform the narrow wooden arms and upholstered seat. The overall silhouette and assembly are original. [1970s Tatra armchair](https://www.1stdibs.com/furniture/seating/armchairs/1970s-armchair-tatra-czechoslovakia/id-f_24893442/)
+- The Soviet furniture standard sets a 0.450–0.600 m depth and a minimum 0.480 m width for a lounge-chair seat. The tool checks those dimensions separately from arm clearance. [GOST 13025.2-85, §3](https://base.garant.ru/71463494/)
+
+The mesh audit closed omitted faces on kitchen cabinet fronts, tiled panels, stove trim and the sink assembly. It also closed the oilcloth drops and the rims of thick sheets such as the drapes and leaves, seated the fridge front and kettle handle, and attached the bulb and the geranium foliage to their support geometry. Transparent net curtains retain their single-surface construction.
+
+The `build-interior` build completed with zero compiler warnings and `interiortest` passed all 255 checks, including 23 chair parts, 37 declared joints and four floor contacts. The initial mesh audit reported 66 findings across the flat. The integrated repair closed the last room-shell boundaries with a shared wall grid, seated both sills, and verified the wall-unit hardware. `build-resume` passed all 12 registered tools, including `meshcheck` with zero findings and the two intentional net-curtain exemptions.
+
+Integrated RTX 5070 captures at 1600×900, 29 samples per view, are in `review/interior/armchair/codex/`. The chair views averaged 2.202–2.786 ms GPU and 0.031–0.036 ms CPU recording. The living-room overview averaged 2.897 ms GPU (2.411 ms scene) and 0.057 ms CPU recording. The earlier handoff recorded 2.50–2.51 ms GPU for that view (2.05 ms scene). These are short capture samples. Fixed-time shot 2 produced identical PNG hashes across two and five warm-up frames.
+
+## Ingenuity
+
+- **Reuse** — chair geometry and its joint checks read the same parts and connections. A future furniture simulation can use the part indices and joint types as starting data.
+- **Shortcut** — the cushion mesh uses a rounded box with fabric shading. It has depth and remains closed at oblique angles. Seams, sag and deformation are outside the current model.
+- **How did they** — a joint failure can be traced from the visible furniture to the two named parts in its design data. The full-scene mesh audit independently checks the built triangles for open or unsupported pieces.

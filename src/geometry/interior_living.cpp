@@ -7,6 +7,7 @@
 // the window; a rug; radiator and riser under the window; floor-length drapes and a net curtain;
 // a three-arm chandelier with glass tulips.
 #include "geometry/interior_rooms.h"
+#include <algorithm>
 #include <cmath>
 #include <string>
 
@@ -23,8 +24,9 @@ constexpr float kSofaDepth = 0.86f, kSofaLen = 2.00f, kSofaSeatH = 0.43f, kSofaA
 // Wall unit: 450 mm deep, 2.10 m high, three 800 mm modules
 constexpr float kUnitDepth = 0.45f, kUnitH = 2.10f, kUnitModule = 0.80f, kPanel = 0.018f, kUnitPlinth = 0.06f;
 constexpr float kUnitLowerTop = 0.75f, kVitrineBottom = 1.30f, kShelfTopC = 1.60f;
-// Armchair (wooden arms on splayed legs, upholstered seat and back)
-constexpr float kChairW = 0.58f, kChairD = 0.54f, kChairSeatH = 0.40f, kChairArmH = 0.55f;
+// Armchair (ArmchairDesign in interior_parts.cpp): its back 3 cm off the wall unit's line, 0.30 m off the
+// loggia wall so it clears the drape
+constexpr float kChairToUnit = 0.03f, kChairFromWindowWall = 0.30f;
 
 constexpr float kGap = 0.003f;
 constexpr float kRiserFromWindow = 0.26f; // heating riser beside the window, behind the drape
@@ -138,12 +140,13 @@ RoomResult BuildLiving(Kit& k, const FlatPlan& plan, const Config& cfg)
         k.Use(sofaFabric);
         k.UvAt({sx0, F, sz0});
         k.Box({sx0 + 0.03f, F + 0.07f, sz0 + 0.06f}, {sx1 - 0.03f, F + 0.25f, sz1 - 0.06f}, F_NZ | F_PZ);
-        k.Box({sx0 + 0.22f, F + 0.25f, sz0 + 0.06f}, {sx1 - 0.01f, F + kSofaSeatH, sz1 - 0.06f}, F_NZ | F_PZ | F_NY);
+        // the seat overhangs the base by 2 cm at the front, so its underside is open to view: only the ends are covered
+        k.Box({sx0 + 0.22f, F + 0.25f, sz0 + 0.06f}, {sx1 - 0.01f, F + kSofaSeatH, sz1 - 0.06f}, F_NZ | F_PZ);
         const float tilt = 8.0f * (kPi / 180.0f);
         const V3 ay{-std::sin(tilt), std::cos(tilt), 0}, ax{std::cos(tilt), std::sin(tilt), 0};
         const float bh = 0.5f * (kSofaBackTop - 0.25f) / std::cos(tilt) - 0.01f;
-        k.OBox({sx0 + 0.13f, F + 0.25f + bh * std::cos(tilt), 0.5f * (sz0 + sz1)}, ax, ay, {0, 0, 1}, {0.095f, bh, 0.5f * kSofaLen - 0.06f},
-               F_NZ | F_PZ);
+        // the back rises 0.30 m above the arms: its ends are closed (they show above the armrests)
+        k.OBox({sx0 + 0.13f, F + 0.25f + bh * std::cos(tilt), 0.5f * (sz0 + sz1)}, ax, ay, {0, 0, 1}, {0.095f, bh, 0.5f * kSofaLen - 0.06f});
         k.Use(pillow);
         for (int i = 0; i < 2; ++i)
         {
@@ -182,16 +185,16 @@ RoomResult BuildLiving(Kit& k, const FlatPlan& plan, const Config& cfg)
         k.Begin("living_stenka", "furniture");
         k.Use(lacquer);
         k.UvAt({ux0, F, ua});
-        k.Box({ufront + 0.02f, F, ua + kPanel}, {x1, F + kUnitPlinth, ud - kPanel}, F_PX);
-        k.Box({ufront, F, ua}, {x1, yTop - kPanel, ua + kPanel}, F_PX);
-        k.Box({ufront, F, ud - kPanel}, {x1, yTop - kPanel, ud}, F_PX);
-        k.Box({ufront, yTop - kPanel, ua}, {x1, yTop, ud}, F_PX);
+        k.Box({ufront + 0.02f, F, ua + kPanel}, {x1, F + kUnitPlinth, ud - kPanel});
+        k.Box({ufront, F, ua}, {x1, yTop - kPanel, ua + kPanel});
+        k.Box({ufront, F, ud - kPanel}, {x1, yTop - kPanel, ud});
+        k.Box({ufront, yTop - kPanel, ua}, {x1, yTop, ud});
         for (float zd : {ub, uc}) k.Box({ufront, F + kUnitPlinth, zd - 0.5f * kPanel}, {x1 - 0.015f, yTop - kPanel, zd + 0.5f * kPanel});
         k.Use(lacquerIn);
-        k.Box({x1 - 0.015f, F + kUnitPlinth, ua + kPanel}, {x1, yTop - kPanel, ud - kPanel}, F_PX | F_NZ | F_PZ);
+        k.Box({x1 - 0.015f, F + kUnitPlinth, ua + kPanel}, {x1, yTop - kPanel, ud - kPanel});
         // horizontal panels: bottoms, the TV shelf, the vitrine floor and shelves, module C shelves
         auto shelf = [&](float za, float zb, float y) {
-            k.Box({ufront, y - 0.5f * kPanel, za + 0.5f * kPanel}, {x1 - 0.015f, y + 0.5f * kPanel, zb - 0.5f * kPanel}, F_NZ | F_PZ | F_PX);
+            k.Box({ufront, y - 0.5f * kPanel, za + 0.5f * kPanel}, {x1 - 0.015f, y + 0.5f * kPanel, zb - 0.5f * kPanel});
         };
         k.Use(lacquer);
         for (float za : {ua + 0.5f * kPanel, ub, uc}) shelf(za, za + kUnitModule - (za == ua + 0.5f * kPanel ? 0.5f * kPanel : 0.0f), F + kUnitPlinth + 0.5f * kPanel);
@@ -202,13 +205,35 @@ RoomResult BuildLiving(Kit& k, const FlatPlan& plan, const Config& cfg)
         shelf(uc, ud - 0.5f * kPanel, F + kShelfTopC);
         k.Use(lacquerIn);
         for (float y : {F + 1.56f, F + 1.82f}) shelf(ub, uc, y);
+        // Inset hinge leaves bridge the door reveal at the side of the carcass.
+        auto hinges = [&](float z, float ya, float yb, float jamb) {
+            k.Use(brass);
+            for (float y : {ya + 0.08f, yb - 0.08f})
+                k.Box({ufront - 0.009f, y - 0.018f, std::min(z, jamb)},
+                      {ufront + 0.024f, y + 0.018f, std::max(z, jamb)});
+        };
         // fronts: wardrobe doors (A), lower doors (B), drawers (C), top doors (C)
         auto door = [&](float za, float zb, float ya, float yb, int handleSide) {
             k.Use(lacquer);
-            k.Box({ufront - kPanel, ya + kGap, za + kGap}, {ufront, yb - kGap, zb - kGap}, F_PX);
+            k.Box({ufront - kPanel, ya + kGap, za + kGap}, {ufront, yb - kGap, zb - kGap});
+            const bool isDrawer = handleSide == 0;
+            if (isDrawer)
+            {
+                // Each drawer face is screwed to a slide support inside its opening.
+                k.Box({ufront - 0.007f, ya + 0.025f, za + 0.012f},
+                      {ufront + 0.029f, yb - 0.025f, za + 0.026f});
+            }
+            else
+            {
+                const float jamb = handleSide > 0 ? za : zb;
+                const float inset = handleSide > 0 ? kGap + 0.012f : -kGap - 0.012f;
+                hinges(jamb + inset, ya, yb, jamb - inset);
+            }
             k.Use(brass);
             const float hz = handleSide < 0 ? za + 0.04f : (handleSide > 0 ? zb - 0.04f : 0.5f * (za + zb));
-            const float hy = handleSide == 0 ? yb - 0.06f : std::min(0.5f * (ya + yb), F + 1.1f);
+            // Side handles sit at reach height (about 1.1 m) but always on their own door: on the top doors of
+            // module C (1.60-2.08 m) the reach height is below the door, so the handle goes near its bottom edge.
+            const float hy = handleSide == 0 ? yb - 0.06f : std::clamp(std::min(0.5f * (ya + yb), F + 1.1f), ya + 0.12f, yb - 0.12f);
             if (handleSide == 0)
                 k.Tube({{ufront - kPanel, hy, hz - 0.05f}, {ufront - kPanel - 0.022f, hy, hz - 0.05f}, {ufront - kPanel - 0.022f, hy, hz + 0.05f},
                         {ufront - kPanel, hy, hz + 0.05f}},
@@ -234,10 +259,14 @@ RoomResult BuildLiving(Kit& k, const FlatPlan& plan, const Config& cfg)
         {
             const float za = d == 0 ? ub : zbm, zb = d == 0 ? zbm : uc, ya = F + kVitrineBottom, yb = yTop - kPanel;
             const float fw = 0.035f;
-            k.Box({ufront - kPanel, ya + kGap, za + kGap}, {ufront, ya + fw, zb - kGap}, F_PX);
-            k.Box({ufront - kPanel, yb - fw, za + kGap}, {ufront, yb - kGap, zb - kGap}, F_PX);
-            k.Box({ufront - kPanel, ya + fw, za + kGap}, {ufront, yb - fw, za + fw}, F_PX);
-            k.Box({ufront - kPanel, ya + fw, zb - fw}, {ufront, yb - fw, zb - kGap}, F_PX);
+            const float jamb = d == 0 ? za : zb;
+            const float inset = d == 0 ? kGap + 0.012f : -kGap - 0.012f;
+            hinges(jamb + inset, ya, yb, jamb - inset);
+            k.Use(lacquer);
+            k.Box({ufront - kPanel, ya + kGap, za + kGap}, {ufront, ya + fw, zb - kGap});
+            k.Box({ufront - kPanel, yb - fw, za + kGap}, {ufront, yb - kGap, zb - kGap});
+            k.Box({ufront - kPanel, ya + fw, za + kGap}, {ufront, yb - fw, za + fw});
+            k.Box({ufront - kPanel, ya + fw, zb - fw}, {ufront, yb - fw, zb - kGap});
         }
         k.End();
     }
@@ -269,9 +298,12 @@ RoomResult BuildLiving(Kit& k, const FlatPlan& plan, const Config& cfg)
         for (int p = 0; p < 3; ++p)
         {
             const float pr = 0.105f;
-            const V3 c = V3{x1 - 0.06f, yS[0] + pr * std::cos(t) - 0.002f, ub + 0.16f + 0.24f * static_cast<float>(p)} - plateUp * 0.0f;
+            // The outer rear rim is the lowest point after tilting the plate.
+            const float rimDepth = 0.016f;
+            const float plateY = yS[0] + pr * std::cos(t) - rimDepth * std::sin(t);
+            const V3 c{x1 - 0.06f, plateY, ub + 0.16f + 0.24f * static_cast<float>(p)};
             k.Use(p == 1 ? cobalt : porcelain);
-            k.Lathe(c, plateAxis, plateUp, {{0, 0}, {0.06f, 0}, {pr, 0.016f}, {pr, 0.02f}, {0.058f, 0.007f}, {0, 0.007f}}, 24);
+            k.Lathe(c, plateAxis, plateUp, {{0, 0}, {0.06f, 0}, {pr, rimDepth}, {pr, 0.02f}, {0.058f, 0.007f}, {0, 0.007f}}, 24);
         }
         k.End();
         for (int i = 0; i < 3; ++i)
@@ -329,31 +361,20 @@ RoomResult BuildLiving(Kit& k, const FlatPlan& plan, const Config& cfg)
         k.End();
     }
 
-    // ---- armchair by the window (facing the room)
+    // ---- armchair by the window (facing the room): a jointed frame with loose cushions
     {
-        const float ax1 = ux0 - 0.02f, ax0 = ax1 - kChairD, az0 = z0 + 0.30f, az1 = az0 + kChairW;
-        k.Begin("living_armchair", "furniture");
-        k.Use(sofaWood);
-        for (int i = 0; i < 4; ++i)
-        {
-            const float lx = (i & 1) ? ax1 - 0.05f : ax0 + 0.05f, lz = (i & 2) ? az1 - 0.05f : az0 + 0.05f;
-            const float sx = (i & 1) ? 0.02f : -0.02f, szz = (i & 2) ? 0.02f : -0.02f;
-            k.Tube({{lx + sx, F, lz + szz}, {lx, F + 0.23f, lz}}, 0.016f, 8, true);
-        }
-        k.Box({ax0 + 0.03f, F + 0.22f, az0 + 0.03f}, {ax1 - 0.03f, F + 0.27f, az1 - 0.03f});
-        for (float zs : {az0, az1 - 0.05f})
-        {
-            k.Box({ax0, F + kChairArmH - 0.03f, zs}, {ax1, F + kChairArmH, zs + 0.05f});
-            k.Box({ax0 + 0.02f, F + 0.27f, zs + 0.005f}, {ax0 + 0.06f, F + kChairArmH - 0.03f, zs + 0.045f}, F_NY | F_PY);
-            k.Box({ax1 - 0.06f, F + 0.27f, zs + 0.005f}, {ax1 - 0.02f, F + kChairArmH - 0.03f, zs + 0.045f}, F_NY | F_PY);
-        }
-        k.Use(chairFabric);
-        k.UvAt({ax0, F, az0});
-        k.Box({ax0 + 0.03f, F + 0.27f, az0 + 0.05f}, {ax1 - 0.03f, F + kChairSeatH, az1 - 0.05f}, F_NY | F_NZ | F_PZ);
-        const float t = 12.0f * (kPi / 180.0f);
-        const V3 by{std::sin(t), std::cos(t), 0}, bx{std::cos(t), -std::sin(t), 0};
-        k.OBox({ax1 - 0.10f, F + 0.66f, 0.5f * (az0 + az1)}, bx, by, {0, 0, 1}, {0.045f, 0.25f, 0.5f * kChairW - 0.06f}, F_NZ | F_PZ);
-        k.End();
+        const FurnitureDesign chair = ArmchairDesign();
+        float depth = 0.0f, halfW = 0.0f;
+        for (const FurniturePart& p : chair.parts)
+            for (int c = 0; c < 8; ++c)
+            {
+                const V3 corner = p.c + p.ax * ((c & 1) ? p.half.x : -p.half.x) + p.ay * ((c & 2) ? p.half.y : -p.half.y) +
+                                  p.az * ((c & 4) ? p.half.z : -p.half.z);
+                depth = std::max(depth, corner.x);
+                halfW = std::max(halfW, std::fabs(corner.z));
+            }
+        const V3 origin{ux0 - kChairToUnit - depth, F, z0 + kChairFromWindowWall + halfW};
+        EmitFurniture(k, "living_armchair", chair, origin, {1, 0, 0}, sofaWood, chairFabric);
     }
 
     // ---- chandelier
