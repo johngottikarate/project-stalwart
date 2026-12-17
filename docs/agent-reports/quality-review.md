@@ -447,19 +447,51 @@ cd build-qa && ./meshcheck.exe --verbose > ../review/qa/tests/meshcheck.txt; ./m
 meshcheck turns green when the interior track fixes causes A–E. If an exemption seems needed, add it to `[mesh]`
 with a reason rather than loosening `touch` or `open`.
 
+## 9. Gothic lighting verification (build-int, 2026-12-17)
+
+Build `build-int` (stalwart.exe 08:32:44, RelWithDebInfo), RTX 5070, 1600x900, `--warmup 4`, scene time 0 unless
+noted. Driver: `python -I review/qa/gothic/qa_gothic.py --steps det,switch,pair,bloom,halo,canopy` (renders are
+cached by name, every number below is in `review/qa/gothic/results.json`) and
+`python -I review/qa/gothic/vram_resize.py` (uses `tools/review/vram.py` unchanged). Pixel diffs reuse
+`swreview.read_png`; a pixel counts as changed above 2 luma levels (0-255).
+
+| # | Check | Result | Numbers | Evidence |
+|---|---|---|---|---|
+| 1 | Determinism | PASS | 6/6 byte-identical with the same arguments: the three `qa_gothic_*` views, normal and `bloom_only`. Also identical between `--warmup 4` and `--warmup 9`, so the fixed-time grain doesn't depend on the frame index | `review/qa/gothic/det/` |
+| 2 | Live switches | PASS | Chandelier view, `living=0`: every pixel darker, mean -125 luma, none brighter. `hero=0` there: max 1.0 luma, because the kitchen isn't in frame. So I added `qa_gothic_hero_pair` (kitchen window and living loggia in one frame). `living=0` changes only x 907-1158 (1.18 % of pixels) and the kitchen pendant keeps 233.8 luma. `hero=0` changes only x 451-675 (2.39 %). Both together equal the sum of the two. `street=0`: streetlamp view 95.3 % darker, facade 46.2 % darker, chandelier view byte-identical. Across all 16 pairs, no pixel above the threshold got brighter | `review/qa/gothic/switch/` (`diff_*.png`: red = darker) |
+| 3 | Bloom debug modes | PASS | normal, `no_bloom` and `bloom_only` differ pairwise in all three views (normal vs no_bloom max 139 / 125 luma). `bloom_only` 1:1 crops: steps at 2/4/8/16-px texel boundaries 1.01-1.15x the in-between gradient (a nearest-neighbour block would be well above 2x). One local maximum per bulb (1, 1, 2 at bulbs 0-2), no shifted copies. The streetlamp lens is one smooth rounded halo. The 41-tap spiral's copies are gone | `review/qa/gothic/bloom/crops/*_1x.png`, `*_4x.png` |
+| 4 | VRAM and resize | PASS | Dedicated VRAM: 583.7 MiB windowed at 1600x900, peak 841.7 MiB at native 3840x2160 (F11 borderless), 843.5 MiB at the second 4K entry. After 3 rounds of 7 sizes, 3 fullscreen toggles and 40 rapid resizes (72 swap-chain resizes in the log), back at 1600x900: 588.2, 589.1, 587.8, 588.5, 589.3 MiB. That is a one-off +4.5 MiB after the first 4K trip, then flat. Clean exit (code 0), no errors in the log | `review/qa/gothic/vram/summary.json`, `stalwart_windowed.log` |
+| 5a | Bulb separation | PASS, with a note | Chandelier: three distinct emitters. Along the lines between bulbs the luma drops 255 -> 64 -> 255 and 255 -> 109 -> 255 (`bloom_only`: 154 -> 0 -> 154 and 154 -> 41 -> 154). Note: each bulb is a flat clipped disc (343-486 pixels at 255 per bulb, no glass or filament gradient), and the ceiling and walls show one merged warm wash with no per-bulb highlight. The bulb also has hard, aliased edges | `review/qa/gothic/bloom/crops/qa_gothic_chandelier__normal__*` |
+| 5b | Facade halo | PASS | `qa_gothic_facade_halo`: lamp 32's halo is a smooth downward cone in front of the facade. The housing occludes the fog correctly and there is no blocky cloud | `review/qa/gothic/halo/facade_*__lamp32_2x.png` |
+| 5c | Halo through a nearer occluder | FAIL (fog), plus an older direct-light leak | New camera `qa_gothic_canopy_top`: the entrance_3 bulb (light 8, y 2.42) sits under its canopy slab (y 2.62-2.78, 1.5 m deep). With only light 8 on, `fog_only` adds 15.0 -> 27.3 luma over the canopy top, which hides the bulb: a warm haze in front of the occluder. Separately, light 8's direct light lights the wall above the slab, 52.5 -> 138.3 luma. That is in `build-before` too (144.8 vs 140.7 now), so it isn't from this pass. `qa_gothic_halo_behind` (the block hides lamp 30) shows no leak: the wall changes by +0.02 luma on average, because the wall is 16 m from the lamp | `review/qa/gothic/halo/canopy_*.png`, `canopy_normal_before.png`, `diff_canopy_*` |
+
+Findings for other tracks:
+- **fog** (`sky_fog.hlsli`): the unshadowed in-scattering from the fog report shows up at `qa_gothic_canopy_top`: +12 luma
+  haze over a slab that fully hides the bulb. The camera is now a regression view for the planned light-shadow sample.
+- **specular / bake** (`lighting.hlsli` direct term, or bake visibility): entrance bulbs (`shadowSlot` 0) light the
+  facade through their own canopy (+86 luma above the slab). Older than this pass; a per-light occluder or baked
+  visibility for static lights would fix both this and the fog haze.
+- **coordinator (contract):** the switch channel shares `flicker` (`light_desc.h`/`sky_fog.hlsli` line 80: channels
+  >= 4 are switches). Courtyard lamp 31 (playground) uses flicker channel 1 for its breathing, so `--switch street=0`
+  cannot turn it off. Entrance and stair lights (flicker -1/0) aren't on any switch either.
+- **post / specular (owner look):** the chandelier bulbs clip to flat white discs and the brass arms still exceed the
+  bloom threshold (visible in `bloom_only`). The filter itself is fine.
+- **qa (tools):** `tools/review/vram.py` failed twice on the first sample after F11 ("data in one of the performance
+  counter samples is not valid") and succeeded on retry. My driver retries; the tool should skip invalid samples.
+
+Added QA cameras in `data/scene.cfg`: `view.qa_gothic_hero_pair`, `view.qa_gothic_halo_behind`, `view.qa_gothic_canopy_top`.
+Restart: GPU_BUSY absent, then the two commands at the top of this section (delete a PNG to re-render just that one).
+
 ## Ingenuity
 
-- **Reuse:** meshcheck's pieces and contacts are the seed of the physics joint graph. A piece is a rigid part, a
-  contact is a joint candidate, and `"ext"` is the building that anchors it. Get it with
-  `meshcheck --contacts out.json` (472 pieces and 899 contacts today; schema in section 8.7). The physics track
-  (`src/physics/`) and the coordinator should know. `Analyse()` takes any triangle soup, so the street and props
-  can reuse it.
-- **Shortcut:** I avoided AABB-only contact. Boxes say a handle "touches" a door it hangs 2 cm in front of, which
-  is exactly the bug. Contact here is true vertex-to-triangle distance in both directions, then exact
-  triangle-to-triangle distance for unheld groups. The shortcut I took on purpose is that open edges are checked by
-  samples (at least every 0.1 m), not by face area. It breaks when an omitted face is covered only along its rim, so
-  a box skipping a face over a frame with a hole in the middle would pass. The fixed 2 mm tolerance also lets real
-  gaps under 2 mm through.
-- **How did they:** a 0.3 s test turns "you can see through the chair" into a list with names and coordinates,
-  without rendering a frame. It is a geometric proof that the omitted faces are covered and that every part is
-  held, and the same data is the attachment graph a physics system can break.
+- **Reuse:** meshcheck's pieces and contacts are the seed of the physics joint graph (`meshcheck --contacts out.json`,
+  472 pieces and 899 contacts; schema in section 8.7). Gothic pass: `review/qa/gothic/qa_gothic.py` gives every
+  light switch, debug view and occluder camera a pixel diff with a bounding box. The bake and fog tracks can rerun
+  it as a regression check, and `view.qa_gothic_canopy_top` is the test view for the fog light-shadow follow-up.
+- **Shortcut:** I avoided eyeballing and AABB-only contact. Switches are judged by signed pixel diffs (any brightened
+  pixel fails), bloom by texel-grid gradient ratios and local maxima, and contact by true triangle distance. Where it
+  breaks: the 2-luma threshold hides leaks under about 1 % of display range, a 2 mm contact gap passes, and open edges
+  are sampled every 0.1 m, so a face covered only along its rim passes.
+- **How did they:** one fixed-time run proves 6/6 byte-identical frames, and switches compose exactly
+  (living and hero diffs sum with 0 brightened pixels). 4K costs +258 MiB with under 6 MiB drift over 72 resizes. The
+  `meshcheck` test finds floating parts in 0.3 s without rendering a frame.
