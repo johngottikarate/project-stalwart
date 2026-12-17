@@ -262,3 +262,204 @@ Then:
 
 If the shared tree is still broken, reproduce the scratch method: export HEAD (`git archive HEAD | tar -x -C <scratch>`),
 copy in the qa files (plus the interior files to test the interior), copy `assets/third_party`, and build there.
+
+## 8. Mesh integrity check (`tools/meshcheck.cpp`, added 2026-12-16 evening)
+
+Why: the owner found two geometry bugs in the hero flat that every object-level check missed. Two brass handles of
+the stenka hung in mid-air 0.5 m below their doors, and the armchair's boxes skipped side faces that nothing
+covered. Both were inside a correct `LayoutBox`, so `layoutcheck` and `interiortest` could not see them. meshcheck
+works on the triangles themselves.
+
+```
+meshcheck [--cfg data/scene.cfg] [--limits data/realism_limits.cfg] [--contacts out.json] [--verbose] [--selftest]
+```
+
+The exit code is the number of failing checks, capped at 99 (100 means a usage error). It is registered as
+`[test.meshcheck]` in `tools/tests.cfg` with `ci = 1`.
+
+### 8.1 What it checks
+
+1. **Input.** It builds the flat exactly as `interiortest` does: `BuildBlock` for the flat's block, then
+   `BuildFacadeLife`, then `BuildInteriors`, with no AO bake. It takes every triangle whose three vertices carry
+   `VF_INDOOR`, from both the opaque and the transparent index lists. The building around the flat (panels, frames,
+   sills) is called "context" here: the non-indoor triangles within `context_margin` of the flat's bounds.
+2. **Pieces.** Vertices within 0.1 mm of each other are welded into one (a hashed snap grid with a 27-cell
+   neighbour search). The indoor triangles then split into connected pieces. Pieces are numbered in triangle order,
+   so the output is deterministic.
+3. **floating.** Each piece must be held by something.
+   - Two pieces touch when they come within `touch` (2 mm) of each other. The first pass tests every vertex
+     against nearby triangles in both directions, for indoor and context vertices alike.
+   - A union-find joins touching pieces into groups. A group passes only if it reaches the context geometry,
+     that is, the building.
+   - Groups that are still unheld get a second, exact pass: the full triangle-to-triangle distance. It is zero when
+     an edge crosses a face, and otherwise the minimum of 6 point-to-triangle and 9 segment-to-segment distances.
+     This catches a rod pushed through a box and crossed cylinders.
+   - Because the check follows groups to the building rather than looking at single pieces, a handle made of a bar
+     and two posts that touch each other but not the door still fails.
+4. **open.** After welding, an edge used by exactly one triangle is open. The scene pass culls back faces
+   (`renderer.cpp`), so through an open edge you can look into the solid.
+   - Each open edge is sampled at both ends, at its midpoint and at least every 0.1 m. Every sample must lie within
+     `open` (2 mm) of a triangle of another piece or of the context geometry. That is the only legitimate reason
+     to leave a face out.
+   - Collinear open edges of the same piece cover each other. That is a T-junction in a subdivided face, not a
+     hole. Corner edges of a real hole are not collinear, so they do not cover each other.
+   - Failures are grouped per piece.
+5. **Naming.** Every failure gives:
+   - the smallest `layoutBoxes` entry that contains the whole piece (clearances excluded), or else the smallest
+     that contains its centre, marked "centre only";
+   - the majority material;
+   - the triangle count;
+   - the centre and the AABB, in world and block-local coordinates;
+   - for floating groups, the gap to the nearest other geometry;
+   - for open pieces, the number and length of uncovered edges.
+
+   `--verbose` adds the first six uncovered edges of each piece, with the distance to the nearest other geometry
+   at each edge's midpoint.
+6. **Speed.** A dense CSR uniform grid with 5 cm cells covers the flat's bounds. Triangle boxes are grown by the
+   tolerance, so a point query reads only its own cell. Pairs already in the same group are skipped, which avoids
+   most distance tests.
+
+### 8.2 Tolerances and allow-list (`[mesh]` in `data/realism_limits.cfg`)
+
+| Key | Value | Meaning |
+|---|---|---|
+| `weld` | 0.0001 | Vertices closer than 0.1 mm are one vertex. |
+| `touch` | 0.002 | A piece is held within 2 mm. |
+| `open` | 0.002 | An omitted face must be covered within 2 mm. |
+| `sample_step` | 0.1 | Spacing of the samples along an open edge. |
+| `context_margin` | 0.05 | The building geometry that takes part. |
+
+Allow-list: one entry.
+
+- `open.glassware = material glassware`. The transparent pass draws both faces (`psoTransparent_` culls none), so
+  one sheet of glass or net reads from either side. It exempts 5 pieces: the two tulles and the three glass tulips
+  of the chandelier.
+- Risk: a glass jar that lost its bottom would also pass. No floating exemptions exist.
+- Entries that match nothing print `WARN ... remove it`. An entry without a reason is a config failure.
+
+Numeric overrides must parse completely. Welding, contact, edge tolerance and sample spacing require finite
+positive values. The context margin may also be zero. Invalid settings fail before any geometry checks.
+The grid includes points on its upper boundary, including when the margin is zero.
+
+The open-edge check looks for edges used once and samples them at discrete points. Edges shared by three or more
+triangles and defects between samples are outside its coverage. Keep the geometry and close-up render checks
+alongside it when judging a model's integrity.
+
+### 8.3 Self-test (runs first on every invocation; each mismatch is a failing check)
+
+| Case | Expected | Result |
+|---|---|---|
+| Handle tube whose ends stop 2 cm in front of its door | 1 floating, named `unit_handle` (smallest box) | ok |
+| The same handle touching the door face | pass | ok |
+| Box on the floor missing its +X face, nothing beside it | 1 open, named `seat` | ok |
+| Box whose omitted back and bottom faces are flush with wall and floor | pass | ok |
+| Two boxes touching each other, hovering 0.3 m up | 1 floating group | ok |
+| Closed box with a T-junction in its top | pass | ok |
+| Rod pushed through a closed box: no vertex near the other's faces | pass (exact pass) | ok |
+
+### 8.4 Run time (this PC; the CI runner is about 4 times slower)
+
+| Step | Time |
+|---|---|
+| Self-test | under 0.01 s |
+| Building the flat | 0.13–0.16 s |
+| Checking 56,814 indoor triangles (472 pieces, 5,647 open edges, 609k grid entries) | 0.18 s |
+| Total process time | 0.3–0.4 s |
+| With `--contacts` (full contact graph) | 0.4 s |
+
+The 10 s budget on CI leaves more than 20 times headroom.
+
+### 8.5 Proof that it catches the stenka handle bug
+
+I did not touch the shared tree. In a scratch copy (`%TEMP%/claude/.../scratchpad/handlebug`), I put the stenka
+`door` lambda in `src/geometry/interior_living.cpp` back to
+`std::min(0.5f * (ya + yb), F + 1.1f)` and built meshcheck there. It reported two extra failures:
+
+```
+FAIL [floating] living_stenka (furniture): 1 piece(s), 48 tris, metal; held by nothing (nearest other geometry 0.018 m); centre (15.067, 19.100, 4.410) ...
+FAIL [floating] living_stenka (furniture): 1 piece(s), 48 tris, metal; held by nothing (nearest other geometry 0.018 m); centre (15.067, 19.100, 4.490) ...
+```
+
+These are the two handle tubes at block-local y = 19.10 (F + 1.1 m), 18 mm in front of the open shelf. With the
+coordinator's clamp they are gone. In the shared file, `grep` still shows the clamped line, so it was never
+edited.
+
+### 8.6 Current findings in the hero flat
+
+Final run, 2026-12-16 late evening; the interior track is still editing. `meshcheck: FAIL (66 failing checks:
+7 floating, 59 open, 0 selftest; 472 pieces, 5 exempt)`. Log: `review/qa/tests/meshcheck.txt`, with `--verbose`
+edge details. The interior track owns all fixes; it was already fixing them while I wrote this. An hour earlier
+the count was 106 (10 floating, 96 open). Fixed since then: both radiators (30 fins open at top and bottom), the
+three stool seats (open and floating 9 mm), the clock hands, the sofa, and part of the table. Most remaining
+findings come from five root causes.
+
+| Root cause | Objects (failing pieces) | Fix |
+|---|---|---|
+| **A. `Kit::Sheet` two-sided sheets are not stitched at the rim.** The two faces lie 2 × halfThick apart (5 mm for curtains, about 3 mm for leaves), so the rim is a slit you can see through. | `kitchen_curtain_left` (2), `kitchen_curtain_right` (2), `living_curtain_left` (2), `living_curtain_right` (2), `kitchen_aloe` (18 leaves) | Stitch the rim in `Kit::Sheet` when `!oneSided`: one quad strip along the four borders. One change fixes all of them. |
+| **B. `Box` skip masks where nothing covers the face.** | `living_stenka` (12): door and drawer fronts skip their back face (F_PX), but the 3 mm gaps between doors and the open shelves leave the edges uncovered, and the carcass piece has 54 edges. `kitchen_sink_unit` (2), `kitchen_base_cabinet` (1, metal plinth strip), `kitchen_stove` (1, side panel at z 0.52–1.02), Also three pieces that only the `kitchen_room` box contains whole, because they span objects: a wood piece at x 9.09–9.65, y 18.00–18.83, z 1.03–2.33 (the sink unit carcass and plinth, edges 3 mm short), a stainless piece at y 18.69–18.85 (the sink top, edges 3–6 cm from cover), and a wood piece at x 9.07–9.35, z 0.32–2.36 (6 mm). | Drop the skip bit, or close the face where nothing stands against it. |
+| **C. Single-wall lathes and tubes ending off-axis.** | `kitchen_lamp` (shade rim; inner wall 1.5–3 mm off), `kitchen_tap` (4: spout and handle ends), `kitchen_gas_pipes` (1, valve), `kitchen_geranium` and `kitchen_aloe` pots (plaster rim) | End profiles on the axis (r = 0), or give vessels an inner wall that meets the outer one at the rim. |
+| **D. Shell gaps at reveals and the floor.** | `kitchen_room` wallpaper (75 edges): the door-reveal bottom at the floor, about 2.9 cm from the floor near (11.69–11.93, 18.00, 3.27), and window-reveal edges 1.5 cm from the board at y 18.85. `living_room` wallpaper (82 edges): the wall bottom along z = 1.52, x 12.32–13.06, has **no floor within 0.1 m**. `kitchen_window_board`, `living_window_board` (wood and plaster): board ends 5 cm from the reveal and a 1.5 cm slit under the board. `kitchen_table` (1, 11 edges): oilcloth corner edges. | Run reveals down to the floor and board faces, meet the floor under the walls, and close the board ends. |
+| **E. Floating by a few millimetres.** | `kitchen_kettle` (5 mm above the stove), `kitchen_fridge` top group (3 pieces, 4 mm), `kitchen_lamp` bulb and holder group (16 mm from the socket), `kitchen_geranium` leaves and stems (10 pieces, 3 mm), `living_crockery` (3 upright plates, 2–2.5 mm from the shelf and rail) | Seat each object on its holder: set y to the top of the support, or extend the stem into the part that holds it. |
+
+The armchair (the owner's second example) is no longer in the list. The interior track's rebuild closed it
+between my first and second runs, and an earlier run had 6 `living_armchair` open pieces.
+
+### 8.7 Contact graph export
+
+`meshcheck --contacts review/qa/meshcheck_contacts.json` writes a JSON file with two lists:
+
+- `pieces`: `id`, `object`, `kind`, `material`, `tris`, `group`, `held`, `min`, `max`.
+- `contacts`: `a`, `b`, `dist`, `at`, `crossing`. Here `b` is either a piece id or `"ext"`, the building.
+
+Current graph: 472 pieces, 899 contacts. 73 of them were found only by the exact triangle-triangle pass, and 4 are
+anchors to the building. In this mode the union-find no longer skips known pairs, so every touching pair is
+recorded, not just enough of them to decide pass or fail.
+
+Use the graph to find candidate joints for review. The reported distance for a pair found by the vertex probes
+can exceed its true minimum. The exact pass sets `crossing` when distance is within the contact tolerance,
+including separated surfaces. A contact alone does not establish a physical joint.
+
+### 8.8 Verification
+
+| Check | Result |
+|---|---|
+| `cmd //c "tools\\build.cmd build-qa"` | rc 0, 0 warnings. `meshcheck.cpp` was recompiled clean at /W4. |
+| `cmd /d /c "tools\\build.cmd build-qa meshcheck"` and `build-qa/meshcheck.exe --selftest` | Rebuilt at /W4 with zero warnings and passed all seven synthetic scenes. Seven numeric config probes failed as expected (invalid text, zero divisor, negative tolerance, nonfinite tolerance, range error, trailing text and negative margin). The zero-margin probe passed. |
+| `python -I tools/run_tests.py build-qa` | 11/12 passed. meshcheck fails on the 66 real findings above (106 earlier in the evening); every other test passes. |
+| `python -I tools/ci/check_pr.py --track qa --head WORKTREE` | rc 1, with no problem in qa files: `tools/meshcheck.cpp`, `data/realism_limits.cfg` and `[test.meshcheck]` pass the owner check, and the report item clears once this report is saved. The remaining items are other tracks' working-tree files: AGENTS.md, CLAUDE.md, WORKFLOW.md, tracks.json, check_pr.py, interior sources, interiortest, `[view.interior_living_armchair*]`. Log: `review/qa/tests/check_pr_meshcheck.txt`. |
+
+### 8.9 Restart point (meshcheck)
+
+Files:
+
+- `tools/meshcheck.cpp`: new.
+- `data/realism_limits.cfg`: `[mesh]` appended.
+- `tools/tests.cfg`: `[test.meshcheck]` appended.
+- `handoff/live/TASK-qa.md`.
+
+Nothing is committed. To re-run:
+
+```
+cmd //c "tools\\build.cmd build-qa meshcheck"
+cd build-qa && ./meshcheck.exe --verbose > ../review/qa/tests/meshcheck.txt; ./meshcheck.exe --contacts ../review/qa/meshcheck_contacts.json
+```
+
+meshcheck turns green when the interior track fixes causes A–E. If an exemption seems needed, add it to `[mesh]`
+with a reason rather than loosening `touch` or `open`.
+
+## Ingenuity
+
+- **Reuse:** meshcheck's pieces and contacts are the seed of the physics joint graph. A piece is a rigid part, a
+  contact is a joint candidate, and `"ext"` is the building that anchors it. Get it with
+  `meshcheck --contacts out.json` (472 pieces and 899 contacts today; schema in section 8.7). The physics track
+  (`src/physics/`) and the coordinator should know. `Analyse()` takes any triangle soup, so the street and props
+  can reuse it.
+- **Shortcut:** I avoided AABB-only contact. Boxes say a handle "touches" a door it hangs 2 cm in front of, which
+  is exactly the bug. Contact here is true vertex-to-triangle distance in both directions, then exact
+  triangle-to-triangle distance for unheld groups. The shortcut I took on purpose is that open edges are checked by
+  samples (at least every 0.1 m), not by face area. It breaks when an omitted face is covered only along its rim, so
+  a box skipping a face over a frame with a hole in the middle would pass. The fixed 2 mm tolerance also lets real
+  gaps under 2 mm through.
+- **How did they:** a 0.3 s test turns "you can see through the chair" into a list with names and coordinates,
+  without rendering a frame. It is a geometric proof that the omitted faces are covered and that every part is
+  held, and the same data is the attachment graph a physics system can break.
