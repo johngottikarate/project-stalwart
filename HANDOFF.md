@@ -25,6 +25,24 @@ The owner is happy with the current room detail and asked to make lighting the n
 
 Revisit the companion NVIDIA study's atmosphere, precomputed visibility, and split sharp/broad light responses. Apply the ideas through original Stalwart implementations. Use one light description to drive the bake, visible emitter, runtime direct light and fog contribution where practical. Review the two examples before rolling the look out to the district.
 
+## In progress (2026-12-17): gothic lighting pass, contract settled
+
+Branch `coordinator/gothic-lighting`. The shared lighting contract is committed; the bake, post and specular tracks
+(`docs/tracks.json`) build on it in parallel. Live state: `handoff/live/TASK.md` and each track's report.
+- **One light description.** `PointLight` gained an emitter `radius`, a shade (`axis`, `coneCos`, `coneSoft`,
+  `outside`) and `emitterTransmit`. `src/shared/light_desc.h` evaluates it and is compiled into both the shaders
+  (direct light, the visible emitter, fog halos) and C++ (the bake, `lighttest`). Zero fields keep the old behaviour,
+  so the contract alone changes no pixel of the living room or the entrance approach.
+- **Switched light channels.** 4 hero, 5 living, 6 street, 7 spare, from `FrameConstants.lightSwitch`, `[lights]`
+  and `--switch living=0,street=1`. The bake stores each channel separately so switching stays live.
+- **Debug views.** `--debug-view no_bloom|bloom_only|no_fog|fog_only|luminance|direct|indirect|specular|emissive|albedo`
+  and `--debug-light N` (one light only). The tracks implement each view in their own passes.
+- **Bake hooks.** `SceneGeometry::bake` is uploaded to `SLOT_BAKE`; `shaders/bake.hlsli` is the only reader.
+- **Street lamps** sit in their lenses (radius 0.16–0.18 m), aimed down (70 degree beam, 5 % spill) on the street circuit.
+- **Baseline.** `build-before/` is a frozen copy of bc9682f with its own data; every "before" comes from it.
+- Findings to fix: the facade cloud and banded lamp halo come from post.hlsl's 40 spiral taps over the 1/4 and
+  1/16 bloom textures; the chandelier arms glow from the 1/max(d^2, 0.04) falloff a few centimetres from the bulbs.
+
 ## Earlier checkpoint (2026-12-17): ingenuity answers must carry evidence
 
 The owner asked to tighten the ingenuity check. A review found the culture uneven: QA's answers were strong, while engine's and interior's were form-filling (interior had appended a second set), and five track reports had no section.

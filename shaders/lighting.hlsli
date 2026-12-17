@@ -8,6 +8,7 @@
 #define STALWART_LIGHTING_HLSLI
 
 #include "sky_fog.hlsli"
+#include "bake.hlsli"   // precomputed lighting hooks (bake track)
 #include "noise.hlsli"
 
 // ---- tunables -------------------------------------------------------------------------
@@ -35,13 +36,14 @@ struct Surface
     float  occl;      // ambient occlusion (vertex * texture)
     float  diffuseEnvBoost; // extra ambient scale (1 = none)
     bool   indoor;    // VF_INDOOR: lit only by indoor lights; the caller adds indoor ambient
+    float4 bake;      // precomputed lighting at this pixel (bake.hlsli BakeDiffuse); 0 = none
 };
 
 Surface DefaultSurface()
 {
     Surface s;
     s.albedo = 0.5; s.rough = 0.8; s.metal = 0.0; s.f0 = 0.04;
-    s.N = float3(0, 1, 0); s.occl = 1.0; s.diffuseEnvBoost = 1.0; s.indoor = false;
+    s.N = float3(0, 1, 0); s.occl = 1.0; s.diffuseEnvBoost = 1.0; s.indoor = false; s.bake = 0;
     return s;
 }
 
@@ -212,7 +214,7 @@ float3 AmbientLight(Surface s, float3 V, float3 Ngeo)
     float3 skyN = SkyRadiance(nUp, max(levels - 5.0, 0.0));
     float skyW = saturate(0.5 + 0.5 * s.N.y);
     float3 irr = lerp(g.groundColor, skyN, skyW);
-    float3 diffuse = s.albedo * (1.0 - s.metal) * irr * s.occl * s.diffuseEnvBoost;
+    float3 diffuse = s.albedo * (1.0 - s.metal) * BakeOutdoorIrradiance(s.bake, irr * s.occl) * s.diffuseEnvBoost;
 
     // Specular: roughness-chosen mip in the reflection direction.
     float3 R = reflect(-V, s.N);
@@ -239,20 +241,20 @@ float3 ShadeLit(Surface s, float3 wpos, float3 Ngeo, float3 V, float sunShadow, 
     StructuredBuffer<PointLight> lights = ResourceDescriptorHeap[SLOT_LIGHTS];
     [loop] for (uint i = 0; i < g.lightCount; ++i)
     {
+        if (g.debugLight >= 0 && int(i) != g.debugLight) continue;
         PointLight L = lights[i];
         if (s.indoor && L.indoor < 0.5) continue;  // street and stair lights stay outside
         float3 toL = L.pos - wpos;
         float d2 = dot(toL, toL);
-        float r2 = L.range * L.range;
-        if (d2 >= r2) continue;
-        float win = saturate(1.0 - Sq(d2 / r2));
-        win *= win;
+        float fall = LightFalloff(L, d2);          // light_desc.h: range window, sphere or legacy clamp
+        if (fall <= 0.0) continue;
         float dist = sqrt(d2);
         float3 Ldir = toL / max(dist, 1e-4);
-        float3 E = L.color * (L.intensity * LightFlicker(L.flickerChannel) * win / max(d2, 0.04));
+        float shade = LightShade(L, -Ldir.x, -Ldir.y, -Ldir.z);
+        float3 E = L.color * (L.intensity * LightFlicker(L.flickerChannel) * fall * shade);
         if (L.shadowSlot > 0.5)
             E *= LampShadow(wpos, Ngeo, pixel);
-        c += DirectBRDF(s, V, Ldir, E, LIGHT_SOURCE_RADIUS / (2.0 * max(dist, 0.1)));
+        c += DirectBRDF(s, V, Ldir, E, LightSourceRadius(L, LIGHT_SOURCE_RADIUS) / (2.0 * max(dist, 0.1)));
     }
     if (!s.indoor)
         c += AmbientLight(s, V, Ngeo);

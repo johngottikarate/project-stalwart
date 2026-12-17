@@ -119,6 +119,7 @@ private:
     uint32_t BloomW(uint32_t l) const { return std::max(1u, width_ >> (2 * (l + 1))); }
     uint32_t BloomH(uint32_t l) const { return std::max(1u, height_ >> (2 * (l + 1))); }
     ComPtr<ID3D12Resource> vertexBuffer_, indexBuffer_, materialBuffer_, lightBuffer_;
+    ComPtr<ID3D12Resource> bakeBuffer_;   // SLOT_BAKE (SceneGeometry::bake)
     std::vector<ComPtr<ID3D12Resource>> textures_;
     ComPtr<ID3D12Resource> sky_;
     D3D12_INDEX_BUFFER_VIEW ibv_ = {};

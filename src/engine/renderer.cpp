@@ -550,6 +550,8 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
         break;
     }
     MaterialGPU dummyMaterial = {};
+    const float4 dummyBake = {0, 0, 0, 0};   // header of an empty bake: bake.hlsli reads "no bake"
+    if (!scene.bake.empty()) Log("bake: %zu float4 (%.2f MB)", scene.bake.size(), scene.bake.size() * sizeof(float4) / 1048576.0);
     Vertex dummyVertex = {};
     uint32_t dummyIndex = 0;
     const auto& verts = scene.mesh.vertices;
@@ -568,6 +570,8 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
         {&lightBuffer_, scene.lights.empty() ? static_cast<const void*>(&dummyLight) : scene.lights.data(),
          sizeof(PointLight) * std::max<size_t>(scene.lights.size(), 1), kSrvState, L"Lights"},
         {&lampShadowData_, &lamp, sizeof(LampShadowGPU), kSrvState, L"LampShadowData"},
+        {&bakeBuffer_, scene.bake.empty() ? static_cast<const void*>(&dummyBake) : scene.bake.data(),
+         sizeof(float4) * std::max<size_t>(scene.bake.size(), 1), kSrvState, L"Bake"},
     };
 
     // Textures: TEXSET_COUNT*3 sets plus the sky.
@@ -672,6 +676,9 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
     sv.Buffer.NumElements = 1;
     sv.Buffer.StructureByteStride = sizeof(LampShadowGPU);
     device_->CreateShaderResourceView(lampShadowData_.Get(), &sv, SrvCpu(SLOT_LAMP_SHADOW_DATA));
+    sv.Buffer.NumElements = static_cast<UINT>(std::max<size_t>(scene.bake.size(), 1));
+    sv.Buffer.StructureByteStride = sizeof(float4);
+    device_->CreateShaderResourceView(bakeBuffer_.Get(), &sv, SrvCpu(SLOT_BAKE));
     for (size_t i = 0; i < textures_.size() && SLOT_TEXSET_BASE + i < SLOT_COUNT; ++i)
         device_->CreateShaderResourceView(textures_[i].Get(), nullptr, SrvCpu(static_cast<uint32_t>(SLOT_TEXSET_BASE + i)));
     device_->CreateShaderResourceView(sky_.Get(), nullptr, SrvCpu(SLOT_SKY));

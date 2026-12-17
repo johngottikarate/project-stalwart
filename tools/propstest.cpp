@@ -5,7 +5,7 @@
 // Walks up from the exe until data/scene.cfg exists, loads it, generates every [block.*] with the real
 // BuildBlock (into a context mesh), calls ComputeSite, then BuildProps into a fresh mesh, and validates:
 // finite attributes, unit normals, index range, winding (dot(cross(b - a, c - a), n) > 0), material ids,
-// exactly one PointLight with flickerChannel = 1 (others < 0), lamp light settings vs [scenery], the
+// exactly one PointLight with flickerChannel = 1 (the others on LIGHT_CHANNEL_STREET), lamp light settings vs [scenery], the
 // "playground" marker, no prop vertex inside a building footprint, no ground-level prop vertex on a
 // path, MAT_LAMP surfaces flagged VF_NO_SNOW. Prints counts per material and lamp spacing.
 //
@@ -468,7 +468,8 @@ int main(int argc, char** argv)
     {
         const PointLight& l = props.lights[i];
         if (l.flickerChannel == 1.0f) ++flick1;
-        else if (l.flickerChannel >= 0.0f) rep.Add(true, "light_flicker", "light %zu channel %.1f", i, l.flickerChannel);
+        else if (l.flickerChannel >= 0.0f && l.flickerChannel != static_cast<float>(LIGHT_CHANNEL_STREET))
+            rep.Add(true, "light_flicker", "light %zu channel %.1f (want 1 or the street circuit)", i, l.flickerChannel);
         if (std::fabs(l.range - rangeCfg) > 1e-4f || std::fabs(l.intensity - intCfg) > 1e-4f)
             rep.Add(true, "light_settings", "light %zu range %.2f intensity %.2f", i, l.range, l.intensity);
         if (std::fabs(l.color.x - 1.0f) > 1e-4f || std::fabs(l.color.y - 0.5f) > 1e-4f || std::fabs(l.color.z - 0.15f) > 1e-4f)

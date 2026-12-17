@@ -40,6 +40,8 @@ using uint = uint32_t;
 #define SLOT_BLOOM_QUARTER 20  // Texture2D<float4>  bright part of the HDR frame at 1/4 size (bloom.hlsl pass 4)
 #define SLOT_BLOOM_SIXTEENTH 21 // Texture2D<float4> the same at 1/16 size (bloom.hlsl pass 5)
 #define SLOT_LAMP_SHADOW_DATA 22 // StructuredBuffer<LampShadowGPU>, one element
+#define SLOT_BAKE          23  // StructuredBuffer<float4>: precomputed lighting (SceneGeometry::bake). Layout belongs to
+                               // shaders/bake.hlsli and src/geometry/light_bake.*; element 0 is its header.
 #define SLOT_COUNT         32
 
 // Static samplers (declared in the root signature):
@@ -105,8 +107,28 @@ using uint = uint32_t;
 #define VF_ALBEDO_OVERRIDE 512u // windowRect.rgb = linear albedo replacing the material tint; windowRect.a = roughness (0 = material's)
 #define VF_INDOOR       1024u // surface inside a modelled interior: no sky ambient, no sun, no snow or wetness
 
-// PointLight.flickerChannel: < 0 steady, 0..3 FrameConstants.flicker, LIGHT_CHANNEL_HERO follows heroWindowOn.
-#define LIGHT_CHANNEL_HERO 4
+// PointLight.flickerChannel is the light's level channel: < 0 steady (always 1), 0..3 FrameConstants.flicker,
+// 4..7 FrameConstants.lightSwitch.xyzw (switched groups). The bake stores each channel's contribution separately,
+// so switched and flickering lights stay independent after baking.
+#define LIGHT_CHANNEL_HERO   4   // hero window and the hero kitchen pendant (lightSwitch.x mirrors heroWindowOn)
+#define LIGHT_CHANNEL_LIVING 5   // the hero flat's living-room chandelier
+#define LIGHT_CHANNEL_STREET 6   // street and courtyard lamps on the district circuit
+#define LIGHT_CHANNEL_SPARE  7
+#define LIGHT_CHANNEL_COUNT  8
+
+// FrameConstants.debugView: isolate one part of the image (--debug-view NAME, docs/agent-reports/post.md).
+#define DEBUG_OFF         0
+#define DEBUG_NO_BLOOM    1   // post: no bloom or glare
+#define DEBUG_BLOOM_ONLY  2   // post: the bloom contribution alone
+#define DEBUG_NO_FOG      3   // scene and sky: fog transmittance 1, no in-scatter, no lamp halos
+#define DEBUG_FOG_ONLY    4   // scene and sky: in-scatter and lamp halos only
+#define DEBUG_LUMINANCE   5   // post: false-colour scene luminance in stops around middle grey
+#define DEBUG_DIRECT      6   // scene: sun and point lights only (no ambient, bake or emission)
+#define DEBUG_INDIRECT    7   // scene: ambient, bounce and bake only
+#define DEBUG_SPECULAR    8   // scene: specular terms only
+#define DEBUG_EMISSIVE    9   // scene: emitters only
+#define DEBUG_ALBEDO     10   // scene: base colour, unlit
+#define DEBUG_COUNT      11
 
 // ---------------------------------------------------------------------------
 // Vertex (112 bytes). Pulled in the vertex shader from SLOT_VERTICES via SV_VertexID.
@@ -129,13 +151,21 @@ struct MaterialGPU
     float3 emissive;      uint  kind;          // emissive radiance (linear); kind: 0 opaque, 1 glass, 2 emissive, 3 sealant
 };
 
+// One description of a light, used by the runtime direct light, the visible emitter, the fog halo and the bake
+// (src/shared/light_desc.h evaluates it identically in C++ and HLSL). Fields left zero keep the legacy behaviour:
+// radius 0 = point source with the old 0.2 m clamp and material emission; axis 0 = bare, the same in all directions.
 struct PointLight
 {
     float3 pos;    float range;      // metres
-    float3 color;  float intensity;  // linear colour, intensity in arbitrary radiance units
-    float  flickerChannel;           // < 0: steady; 0..3 FrameConstants.flicker; LIGHT_CHANNEL_HERO
+    float3 color;  float intensity;  // linear colour; intensity: irradiance at 1 m toward the brightest direction = color * intensity
+    float  flickerChannel;           // level channel (see LIGHT_CHANNEL_*): < 0 steady, 0..3 flicker, 4..7 switched groups
     float  indoor;                   // 1: inside a modelled interior. Outdoor lights (0) never light VF_INDOOR surfaces.
     float  shadowSlot;               // 0: unshadowed; n > 0: per-light shadow map n - 1 (reserved, engine)
+    float  radius;                   // emitter radius (m): bulb, tube or lens. > 0: sphere falloff and emitter radiance from this light
+    float3 axis;   float coneCos;    // shade or reflector: full intensity within acos(coneCos) of axis (unit); axis 0: bare
+    float  outside;                  // fraction of the intensity that leaves outside the cone (opal glass, reflector spill)
+    float  coneSoft;                 // width of the cone's edge in cosine (0: a 0.05 default)
+    float  emitterTransmit;          // share of the emitter's radiance seen through its shade or lens (0: 1)
     float  pad;
 };
 
@@ -162,6 +192,8 @@ struct FrameConstants
     float4 flicker;                            // four flicker channels 0..1 driven by the Director
     float  heroWindowOn;  uint lightCount;     float snowAmount; float grainStrength;
     float  frameIndex;    float vignette;      float wetness;    float skyRotation;  // radians around world up
+    float4 lightSwitch;                        // levels 0..1 of channels 4..7 (x = hero, mirrors heroWindowOn)
+    uint   debugView;     int debugLight;      float debugPad0;  float debugPad1;   // DEBUG_*; debugLight >= 0 keeps only that light
 };
 
 struct DrawConstants
@@ -175,7 +207,7 @@ struct DrawConstants
 #ifdef __cplusplus
 static_assert(sizeof(Vertex) == 112, "Vertex must be 112 bytes");
 static_assert(sizeof(MaterialGPU) == 48, "MaterialGPU must be 48 bytes");
-static_assert(sizeof(PointLight) == 48, "PointLight must be 48 bytes");
+static_assert(sizeof(PointLight) == 80, "PointLight must be 80 bytes");
 static_assert(sizeof(LampShadowGPU) == 6 * 64 + 32, "LampShadowGPU layout");
 static_assert(sizeof(FrameConstants) % 16 == 0, "FrameConstants must be 16-byte aligned");
 } // namespace sw

@@ -878,13 +878,21 @@ void BuildProps(const Config& cfg, const ScenerySite& site, MeshBuilder& b, Scen
             float lean = (cx.H(800, i) - 0.5f) * 0.02f;
             V3 lens = BuildLamp(cx, l, true, lean, cx.H(801, i));
             PointLight pl{};
-            pl.pos = {lens.x, lens.y - 0.3f, lens.z};
+            // One light description (src/shared/light_desc.h) drives the lens you see, the pool on the ground, the
+            // halo in the fog and the bake: a sphere the size of the 0.48 x 0.21 m lens (equal area, r = 0.18 m) just
+            // under it, aimed down by the reflector, on the district street circuit.
+            pl.pos = {lens.x, lens.y - 0.08f, lens.z};
             pl.range = lampRange;
             pl.color = {1.0f, 0.5f, 0.15f};
             pl.intensity = lampI;
+            pl.radius = 0.18f;
+            pl.axis = {0.0f, -1.0f, 0.0f};
+            pl.coneCos = 0.34f;          // full beam within 70 degrees of straight down
+            pl.coneSoft = 0.15f;
+            pl.outside = 0.05f;          // flat lens: little light above the horizon
             bool flick = !flickerGiven && HDist(l.base, playLamp.base) < 1e-3f;
             flickerGiven = flickerGiven || flick;
-            pl.flickerChannel = flick ? 1.0f : -1.0f;
+            pl.flickerChannel = flick ? 1.0f : static_cast<float>(LIGHT_CHANNEL_STREET);
             scene.lights.push_back(pl);
             cx.occupied.push_back({l.base.x - 0.4f, l.base.z - 0.4f, l.base.x + 0.4f, l.base.z + 0.4f});
         }

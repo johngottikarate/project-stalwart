@@ -1,0 +1,83 @@
+// light_desc.h - how light leaves a PointLight, written once and compiled twice: by C++ (the bake, tools/lighttest)
+// and by HLSL (the runtime direct light in lighting.hlsli, the fog halos in sky_fog.hlsli and the visible emitter in
+// scene.hlsl). Every consumer of a light calls these functions, so the bulb you see, the light it casts, its halo in
+// the fog and the bounce baked from it cannot disagree. Coordinator-owned contract; include after shader_shared.h.
+//
+// Units: intensity I is the irradiance at 1 m toward the brightest direction (colour * I), as in shader_shared.h.
+// A light with radius r is a sphere of radiance I / (pi r^2) (a sphere seen from any side has projected area pi r^2).
+#ifndef STALWART_LIGHT_DESC_H
+#define STALWART_LIGHT_DESC_H
+
+#ifdef __cplusplus
+#include <algorithm>
+#include <cmath>
+namespace sw {
+#define SWL_FN inline
+#define SWL_IN(T) const T&
+inline float SwlSaturate(float x) { return std::min(1.0f, std::max(0.0f, x)); }
+inline float SwlSqrt(float x) { return std::sqrt(x); }
+#else
+#define SWL_FN
+#define SWL_IN(T) T
+float SwlSaturate(float x) { return saturate(x); }
+float SwlSqrt(float x) { return sqrt(x); }
+#endif
+
+static const float kLightPi = 3.14159265f;
+static const float kLightLegacyMinD2 = 0.04f;     // radius 0: the old point-light clamp at 0.2 m
+static const float kLightDefaultConeSoft = 0.05f;
+
+// Irradiance per unit intensity at squared distance d2 (m^2), including the smooth range window
+// (1 - (d2/range^2)^2)^2. A light with a radius is evaluated as a sphere: 1 / (d2 + r^2), finite at the emitter.
+SWL_FN float LightFalloff(SWL_IN(PointLight) L, float d2)
+{
+    float r2 = L.range * L.range;
+    if (d2 >= r2) return 0.0f;
+    float q = d2 / r2;
+    float win = SwlSaturate(1.0f - q * q);
+    win *= win;
+    float denom = L.radius > 0.0f ? d2 + L.radius * L.radius : (d2 > kLightLegacyMinD2 ? d2 : kLightLegacyMinD2);
+    return win / denom;
+}
+
+// Relative intensity toward the unit direction (dx, dy, dz) that points FROM the light TO the receiver:
+// 1 inside the shade's cone, L.outside beyond it, with a smooth edge. A bare light (axis 0) returns 1.
+SWL_FN float LightShade(SWL_IN(PointLight) L, float dx, float dy, float dz)
+{
+    float al = L.axis.x * L.axis.x + L.axis.y * L.axis.y + L.axis.z * L.axis.z;
+    if (al < 1e-6f) return 1.0f;
+    float c = (dx * L.axis.x + dy * L.axis.y + dz * L.axis.z) / SwlSqrt(al);
+    float soft = L.coneSoft > 0.0f ? L.coneSoft : kLightDefaultConeSoft;
+    float t = SwlSaturate((c - (L.coneCos - soft)) / (2.0f * soft));
+    t = t * t * (3.0f - 2.0f * t);
+    return L.outside + (1.0f - L.outside) * t;
+}
+
+// Radiance of the visible emitter per unit colour and level: I / (pi r^2), times what its shade or lens lets through.
+// 0 for a light without a radius (the emitter then keeps its material's emissive value).
+SWL_FN float LightEmitterRadiance(SWL_IN(PointLight) L)
+{
+    if (L.radius <= 0.0f) return 0.0f;
+    float tr = L.emitterTransmit > 0.0f ? L.emitterTransmit : 1.0f;
+    return L.intensity * tr / (kLightPi * L.radius * L.radius);
+}
+
+// Radiant flux per unit colour (the integral of intensity over the sphere, ignoring the cone's soft edge):
+// 4 pi I for a bare light; 2 pi I [(1 - coneCos) + (1 + coneCos) * outside] for a shaded one. For energy checks.
+SWL_FN float LightFlux(SWL_IN(PointLight) L)
+{
+    float al = L.axis.x * L.axis.x + L.axis.y * L.axis.y + L.axis.z * L.axis.z;
+    if (al < 1e-6f) return 4.0f * kLightPi * L.intensity;
+    return 2.0f * kLightPi * L.intensity * ((1.0f - L.coneCos) + (1.0f + L.coneCos) * L.outside);
+}
+
+// Size used to widen specular highlights so a lamp reflects as a disc, not a pin-prick.
+SWL_FN float LightSourceRadius(SWL_IN(PointLight) L, float legacyRadius)
+{
+    return L.radius > 0.0f ? L.radius : legacyRadius;
+}
+
+#ifdef __cplusplus
+} // namespace sw
+#endif
+#endif
