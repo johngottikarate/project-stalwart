@@ -24,8 +24,12 @@ target_include_directories(stalwart_core PUBLIC src)
 target_compile_definitions(stalwart_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 target_compile_options(stalwart_core PUBLIC /W4 /permissive- /utf-8 /MP)
 
+# STALWART_PLATFORM (win32 | gdk_desktop | gdk_xbox) picks the engine's platform back ends; engine-owned.
+include(src/engine/platform.cmake)
 add_executable(stalwart WIN32 ${SW_ENGINE})
-target_link_libraries(stalwart PRIVATE stalwart_core d3d12 dxgi dxguid windowscodecs xinput)
+target_link_libraries(stalwart PRIVATE stalwart_core d3d12 dxgi dxguid windowscodecs ${SW_PLATFORM_LIBS})
+target_compile_definitions(stalwart PRIVATE ${SW_PLATFORM_DEFS})
+target_include_directories(stalwart BEFORE PRIVATE ${SW_PLATFORM_INCLUDES})
 # Engine track only, while geometry/director are unfinished: -DSW_DEV_STUBS=ON compiles
 # src/engine/dev_stubs.cpp stand-ins. Must stay OFF for the integrated build.
 option(SW_DEV_STUBS "Use engine-side stand-ins for BuildScene and Director" OFF)

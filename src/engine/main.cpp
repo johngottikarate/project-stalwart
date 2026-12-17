@@ -11,6 +11,7 @@
 #include "frame_setup.h"
 #include "image_io.h"
 #include "input_pad.h"
+#include "platform.h"
 #include "renderer.h"
 #include "window.h"
 #include <shellapi.h>
@@ -381,6 +382,9 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int)
     int code = 1;
     try
     {
+        // The platform runtime (Gaming Runtime on the GDK targets) outlives everything Run creates, input included.
+        const sw::PlatformRuntime platform;
+        sw::Log("platform: %s", sw::PlatformRuntime::Describe());
         code = sw::Run(exeDir);
     }
     catch (const std::exception& e)
