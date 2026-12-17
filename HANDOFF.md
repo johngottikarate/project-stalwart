@@ -5,7 +5,13 @@ The default branch is `main`. [Project repository](https://github.com/johngottik
 Reuse the local asset cache. If it is missing, ask the owner before running `python -I tools/fetch_assets.py`.
 Update it at the end of every session (what changed, what's verified, the restart point) and commit it.
 
-## Current checkpoint (2026-12-16): living-room close-up pass
+## Current checkpoint (2026-12-16): fullscreen inspection
+
+Press **F11** to fill the current monitor, including the taskbar area. Press **F11** again to restore the previous window placement. This uses the existing renderer resize path. See the [engine report](docs/agent-reports/engine.md).
+
+**Owner direction.** Finish and review the scene before building the physics sandbox. Keep the sense of awe of the early NVIDIA demos in the composition, lighting and reveals. Garry's Mod is a major reference for player freedom and experimentation in the later physics phase.
+
+## Earlier checkpoint (2026-12-16): living-room close-up pass
 
 The owner approved the updated room and asked for more depth in upholstery, pillows, books and decorations, including readable Russian book titles. The local `coordinator/living-room-detail` branch starts from `d9d4423` (merged [PR #3](https://github.com/johngottikarate/xbox-cli-demo/pull/3)). The geometry and fabric tracks worked in parallel. The coordinator built the soft props, integrated the changes and checked the close-ups.
 

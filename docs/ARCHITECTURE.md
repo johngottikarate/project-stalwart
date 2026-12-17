@@ -46,6 +46,7 @@ Each track writes its report to `docs/agent-reports/<track>.md`.
 | Action | Keyboard / mouse | Xbox controller (XInput) |
 |---|---|---|
 | Toggle free-roam | F | Y |
+| Toggle borderless fullscreen | F11 | none |
 | Move | WASD | left stick |
 | Look | hold right mouse button + move | right stick |
 | Down / up | Q / E | LT / RT |

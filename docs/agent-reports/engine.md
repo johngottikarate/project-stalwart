@@ -76,3 +76,15 @@ Files: `src/engine/{main,window,input_pad,renderer,image_io,frame_setup,log,dev_
 
 - None blocking.
 - Suggestion: `Config::Load` opens the path through a narrow `std::ifstream`. A project path with non-ASCII characters would fail. The engine passes UTF-8.
+
+## F11 fullscreen
+
+F11 uses the monitor's full desktop rectangle and removes the window frame. The second press restores the saved Win32 window placement, including its maximized state. The renderer uses the usual resize path and releases its old size-dependent resources before recreating them.
+
+The Windows integration build and all 12 registered tests passed. Three native transitions filled the exact 3840×2160 monitor and restored the previous window bounds. Holding F11 did not toggle on key repeat. A separate transition restored the maximized window. These checks used the current display setup.
+
+## Ingenuity
+
+- **Reuse** — fullscreen transitions and ordinary window resizes use the same swapchain resize and resource lifetime code.
+- **Shortcut** — the monitor fills via a borderless window, so the display mode remains under the desktop compositor and Win32 can restore the original placement.
+- **How did they** — the room stays live as the camera output fills the monitor, then returns to the same desktop placement on the next press.
