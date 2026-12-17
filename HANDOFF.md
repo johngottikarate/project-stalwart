@@ -5,7 +5,27 @@ The default branch is `main`. [Project repository](https://github.com/johngottik
 Reuse the local asset cache. If it is missing, ask the owner before running `python -I tools/fetch_assets.py`.
 Update it at the end of every session (what changed, what's verified, the restart point) and commit it.
 
-## Current checkpoint (2026-12-16): fullscreen inspection
+## Start here next session — gothic lighting pass
+
+The owner is happy with the current room detail and asked to make lighting the next scene milestone. Aim for a gothic winter evening in the existing Soviet microdistrict. Use deep, readable shadows, a cold exterior with warm pools of lamplight, and sharp or broad specular highlights governed by surface roughness. Keep the early NVIDIA tech-demo sense of spectacle. Finish and review the scene before beginning the physics engine.
+
+**Owner captures.** Local screenshot files under `C:\Users\Melst\OneDrive\Pictures\Screenshots 1\` show three reproducible review targets. Recreate these views with named cameras at fixed scene time.
+
+| Screenshot (2026-12-16) | What to investigate |
+|---|---|
+| `225854.png` | The streetlamp halo smears into horizontal bands. Separate atmosphere and bloom with debug views, then keep the emitter distinct inside the halo. |
+| `225845.png` | A bright blocky cloud obscures a patch of the facade. Isolate the responsible light or pass by toggling lamps, fog and bloom independently. Keep panel and window detail readable. |
+| `225834.png` | The chandelier's bulbs and shades clip, its arm reads as emissive, and the surrounding room looks evenly amber. Separate bulb emission, glass transmission and metal reflection. Preserve warm light falloff and readable shadowed corners. |
+
+**First deliverable.** Light one courtyard approach and the existing living room as a paired example. Run three subagents in parallel with separate ownership. The coordinator owns shared interfaces, integration, performance, and the handoff.
+
+1. **Precomputed lighting.** Inspect the existing AO bake, indoor lamp shadow cube and approximate room bounce. Prototype baked indirect diffuse and local occlusion for static surfaces, evaluating lightmaps versus probes or vertex data against the close-up views. Preserve switchable lighting through separate contributions and use the same scene data for baked and dynamic lighting. Document build time, storage, and what invalidates the bake.
+2. **Post and atmosphere.** Build a pronounced, tunable HDR post stack. Examine exposure and tone mapping, multi-scale bloom, fog scattering and color grading. Use debug outputs to trace the facade artifact before tuning. Keep bright fixtures shaped, dark materials readable, and exposure stable during playback and free roam.
+3. **Specular and independent review.** Tune material-specific response across glass, painted metal, wet paving, glaze and fabric. Check highlight motion and size from more than one angle. Validate the three screenshots at matched exposure and camera settings. Record all pass timings, resolution, dedicated VRAM at steady state and after repeated resizes, and repeatable fixed-time captures. Compare 1600×900 and native 3840×2160.
+
+Revisit the companion NVIDIA study's atmosphere, precomputed visibility, and split sharp/broad light responses. Apply the ideas through original Stalwart implementations. Use one light description to drive the bake, visible emitter, runtime direct light and fog contribution where practical. Review the two examples before rolling the look out to the district.
+
+## Earlier checkpoint (2026-12-16): fullscreen inspection
 
 Press **F11** to fill the current monitor, including the taskbar area. Press **F11** again to restore the previous window placement. This uses the existing renderer resize path. See the [engine report](docs/agent-reports/engine.md).
 
