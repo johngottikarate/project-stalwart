@@ -58,3 +58,4 @@ Newest last. One line per finished task: date (CT) · account · role or track �
 - 2026-12-18 10:52 CT · claude-2 · geometry (subagent) · plinth closed at all 14 stair-tower jambs; doorway, jamb and frame checks in geomtest · #32, `docs/agent-reports/geometry.md`
 - 2026-12-18 10:55 CT · claude-2 · street (subagent) · verge soil skirt: 0 exposed steps, wall rule in the step-cover check; walk ends at the door leaf · #33, `docs/agent-reports/street.md` §8.1
 - 2026-12-18 11:26 CT · claude-2 · coordinator · claude-3 added to the account list (checker, hand-over tools, docs); codex to be retired later · this PR
+- 2026-12-18 11:49 CT · claude-1 · coordinator · took over from claude-2; reviewed and rebased codex's switch-circuits and qa second-angle commits; owner's standing push rule and repo rename (project-stalwart) recorded · #35, this PR
