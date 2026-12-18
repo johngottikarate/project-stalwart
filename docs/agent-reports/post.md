@@ -99,6 +99,8 @@ The run-to-run spread was within 0.002 ms on every bloom pass. Why the 1/4 pass 
 reading: the first pass no longer computes a luma, soft knee and division per tap, so it is now nine bilinear reads
 and a weighted sum, and it is no longer bound by that dependent arithmetic.
 
+**Second close angle** (culture audit 2026-12-18): QA rendered the chandelier bulbs and their bloom and halo from `qa_gothic_chandelier_side`, the eye moved about 1.53 m sideways with the same target and 50° FOV, on the `13f2a22` build: `review/qa/chandelier-second-angle/` (full, emissive and fog-only frames for both angles; `quality-review.md` "Chandelier bulbs and halo from the second close angle"). The globes stay distinct from both angles. Bright cores clip in both, so the blend's "small sources keep their shape" holds from the side too, without removing the clipping.
+
 ### Gaps
 
 - The blurred copy is narrower than the references' (2 levels against 5-6): see contract request 3.
@@ -293,6 +295,6 @@ The composite, threshold and Karis rows were mismatches then; each now says what
 
 ## Ingenuity
 
-- **Reuse:** `src/shared/post_bloom.h` is the one place the blend lives, for HLSL and C++: `POST_BLOOM_BLEND` feeds the composite and `bloom_only` through one `k`, the engine can take it as the `[post] bloom_blend` default, and a future `tools/posttest.cpp` can test `PostBloomComposite` directly. The fog and halo work should know that bloom now conserves energy, so lamp halos must come from fog, not from bloom strength.
+- **Reuse:** `src/shared/post_bloom.h` is the one place the blend lives, for HLSL and C++: `POST_BLOOM_BLEND` feeds the composite and `bloom_only` through one `k`, the engine can take it as the `[post] bloom_blend` default, and `tools/posttest.cpp` tests `PostBloomComposite` directly (registered in `tools/tests.cfg`). The fog and halo work should know that bloom now conserves energy, so lamp halos must come from fog, not from bloom strength.
 - **Shortcut:** Avoided the obvious shortcut of keeping the threshold and just lowering the 0.64 strength, which only fits the lamp-heavy views and still adds light. The reference Karis firefly weight was also left off on purpose, because a simulation showed it removes 14-70 % of small lamps' light; where this breaks: a sub-pixel specular sparkle in motion is no longer damped, so if one shimmers, raise `POST_BLOOM_FIREFLY`.
 - **How did they:** The glow became fainter and cheaper at once. In the measured A/B, bloom + post at 3840x2160 fell from 0.431 ms to 0.290 ms, and the bloom's lift over the chandelier ceiling from 2.1 to 0.2 display levels. With `no_bloom` byte-identical between the builds, every one of those changes is the bloom alone, and a repeat capture is byte-identical.
