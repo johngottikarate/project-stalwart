@@ -149,7 +149,7 @@ and tell every track. Reports are in `docs/agent-reports/<track>.md`.
 ## Restart point
 
 1. Run `python -I tools/handoff/resume.py`. Wait out any active heartbeat, then start one subagent per open track it lists (`docs/WORKFLOW.md`, "When usage runs out"). Coordinator work stays with you: integration, timings, this file and the owner's questions.
-2. **State at hand-over (updated 2026-12-18 01:50 CT, claude-1 coordinator):**
+2. **State at hand-over (updated 2026-12-18 01:35 CT, claude-1 coordinator):**
    - **On `main`:** the gothic lighting pass, landed as #13–#20 (2026-12-17 23:10 CT to 2026-12-18 00:11 CT). The owner's shared checkout is on `main`; the merged branches, `coordinator/pr-split-integrated` and `refs/checkpoints/pr-split-source` were deleted with the owner's yes. Owner review package: `review/owner-2026-12-17/README.md`.
    - **Owner decisions from the review** (README "Owner decisions", 2026-12-17 22:35 CT): bloom switches to the reference-style blend (post); no global exposure change (revisit with auto-exposure); brass-arm reflection strength fixed for all lamps (specular); the three 4K-slow rooms are fixed before Milestone 1 sign-off; the darker living room stays.
    - **Review fixes in flight (2026-12-18), three stacked PRs:**
