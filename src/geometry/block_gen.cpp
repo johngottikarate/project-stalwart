@@ -545,7 +545,7 @@ private:
     // Stair tower: protrudes 0.3 m, half-floor-offset stairwell glazing, entrance, canopy, steps, lights.
     void StairTower(const Wall& w, int sec, float u0)
     {
-        const float P = 0.3f, s = sw_ * 0.5f;
+        const float P = entrance::kTowerOut, s = sw_ * 0.5f;
         // Entrance canopy: a cast slab out from the tower face, its under-face and top heights, and the bulb under it.
         const float canOut = 1.5f, canHalf = 1.4f, canUnder = 2.62f, canTop = 2.78f, bulbOut = 0.5f, bulbY = 2.42f;
         const float tu0 = u0 + s, tu1 = u0 + W_ - s, cu = u0 + 0.5f * W_;
@@ -554,7 +554,8 @@ private:
         std::vector<float> bnd{0.0f};
         for (int k = 0; k + 1 < floors_; ++k) bnd.push_back(plinth_ + (static_cast<float>(k) + 0.5f) * fh_ + 0.1f);
         bnd.push_back(Ttop);
-        UVRect door{cu - 0.65f, 0.45f, cu + 0.65f, 2.55f};
+        UVRect door{cu - entrance::kHalfWidth, entrance::kSill, cu + entrance::kHalfWidth, entrance::kHead};
+        const float leafD = entrance::kLeafD;
         const float stairSeed = H(tkey, 5);
 
         for (size_t i = 0; i + 1 < bnd.size(); ++i)
@@ -567,14 +568,14 @@ private:
                 BeginPanel(pm, w, u0, sv0, W_, sv1 - sv0, &door, key, -P);
                 b_.material = MAT_CONCRETE;
                 b_.Rect(At(w, tu0, sv0, -P), At(w, tu1, sv1, -P), w.N, {{At(w, door.u0, door.v0, -P), At(w, door.u1, door.v1, -P)}});
-                Reveal(w, door, -P, 0.1f);
+                Reveal(w, door, -P, leafD);
                 // Entrance door (two steel leaves) at the back of the recess.
                 b_.facade = false;
                 b_.material = MAT_RUST_METAL;
-                b_.Rect(At(w, door.u0, door.v0, 0.1f), At(w, door.u1, door.v1, 0.1f), w.N);
-                Bar(w, door.u0 + 0.05f, door.v0, cu - 0.006f, door.v1 - 0.05f, 0.06f, 0.1f);
-                Bar(w, cu + 0.006f, door.v0, door.u1 - 0.05f, door.v1 - 0.05f, 0.06f, 0.1f);
-                Bar(w, cu - 0.12f, 1.0f, cu - 0.09f, 1.2f, 0.035f, 0.06f); // handle
+                b_.Rect(At(w, door.u0, door.v0, leafD), At(w, door.u1, door.v1, leafD), w.N);
+                Bar(w, door.u0 + 0.05f, door.v0, cu - 0.006f, door.v1 - 0.05f, leafD - 0.04f, leafD);
+                Bar(w, cu + 0.006f, door.v0, door.u1 - 0.05f, door.v1 - 0.05f, leafD - 0.04f, leafD);
+                Bar(w, cu - 0.12f, 1.0f, cu - 0.09f, 1.2f, leafD - 0.065f, leafD - 0.04f); // handle
                 ResetState();
                 if (isMain_) AddMarker("entrance_" + std::to_string(sec), At(w, cu, 1.5f, 0.08f), w.N);
                 if (std::find(streetPorch_.begin(), streetPorch_.end(), sec) != streetPorch_.end())
@@ -690,7 +691,9 @@ private:
     }
 
     // gaps: u ranges the band must leave open. The stair towers have their own ground-floor wall in front
-    // of the facade, and a band running behind them would close the recessed entrance doors.
+    // of the facade, and a band running behind them would close the recessed entrance doors (on a real block
+    // the entrance floor is a step above the pavement, below the plinth top, so the doorway cuts the plinth).
+    // Each gap ends on a tower side face, which closes the band's cut end and its top ledge.
     void Plinth(const Wall& w, float ext, const std::vector<float>& ventU, const std::vector<std::pair<float, float>>& gaps = {})
     {
         ResetState();
@@ -758,7 +761,10 @@ private:
                 skip[static_cast<size_t>(col)] = true;
                 recCol_ = col;
                 StairTower(w, sec, u0);
-                towerGaps.push_back({u0, u0 + W_});
+                // The band stops on the tower's side faces (half a seam inside the bay), not on the bay line:
+                // ending it at the bay line left a 12.5 mm see-through slit beside every tower below the
+                // plinth top, where no panel or sealant closes the wall.
+                towerGaps.push_back({u0 + 0.5f * sw_, u0 + W_ - 0.5f * sw_});
                 info.entranceX.push_back(-L_ * 0.5f + u0 + 0.5f * W_);
                 continue;
             }
@@ -896,6 +902,43 @@ BlockInfo BuildBlock(const Config& cfg, const std::string& section, bool isMain,
     BlockInfo info = g.Run();
     b.xf = Xform{};
     return info;
+}
+
+// Same keys and clamps as BlockGen's constructor and LongWall's tower placement; geomtest checks every frame
+// against the built mesh (doorway clear, plinth closed at the jambs, entrance markers where the frames say).
+std::vector<EntranceFrame> EntranceFrames(const Config& cfg)
+{
+    std::vector<EntranceFrame> out;
+    for (const std::string& sec : cfg.SectionsWithPrefix("block."))
+    {
+        const float3 o = cfg.Vec3(sec, "origin", {0, 0, 0});
+        const Xform xf = Xform::RotY(cfg.Num(sec, "facing_degrees", 0), {o.x, o.y, o.z});
+        const int sections = std::max(1, cfg.Int(sec, "sections", 4)), bps = std::max(1, cfg.Int(sec, "bays_per_section", 6));
+        const int stairBay = cfg.Int(sec, "stair_bay", 2);
+        if (stairBay < 0 || stairBay >= bps) continue; // LongWall never meets the tower bay
+        const float W = std::max(2.0f, cfg.Num(sec, "panel_width", 3.0f)), sw = cfg.Num(sec, "seam_width", 0.025f);
+        const float L = static_cast<float>(sections * bps) * W;
+        std::vector<float> porches = cfg.List(sec, "street_porch");
+        for (int s = 0; s < sections; ++s)
+        {
+            EntranceFrame f;
+            f.block = sec;
+            f.section = s;
+            f.streetPorch = std::find(porches.begin(), porches.end(), static_cast<float>(s)) != porches.end();
+            const float cx = -0.5f * L + (static_cast<float>(s * bps + stairBay) + 0.5f) * W;
+            f.sill = xf.Point({cx, entrance::kSill, -entrance::kTowerOut});
+            f.right = Normalize(xf.Dir({1, 0, 0}));
+            f.out = Normalize(xf.Dir({0, 0, -1}));
+            f.halfWidth = entrance::kHalfWidth;
+            f.sillY = entrance::kSill;
+            f.headY = entrance::kHead;
+            f.recess = entrance::kTowerOut + entrance::kLeafD;
+            f.jamb = 0.5f * W - 0.5f * sw;
+            f.plinth = cfg.Num(sec, "plinth_height", 1.2f);
+            out.push_back(f);
+        }
+    }
+    return out;
 }
 
 } // namespace sw::geo

@@ -22,6 +22,7 @@
 // /alternatename fallback below supplies a stub, and the tool says so and exits 2 instead of
 // failing to link. --selftest needs nothing from the geometry track.
 #include "interfaces.h"
+#include "geometry/block_gen.h"
 #include <windows.h>
 #include <algorithm>
 #include <array>
@@ -200,6 +201,7 @@ struct Expect
 {
     int entrances = 0;
     std::vector<BlockFoot> blocks;
+    std::vector<geo::EntranceFrame> doorways; // every stair-tower entrance of every block (block_gen.h)
 };
 
 Expect ExpectFromConfig(const Config& cfg)
@@ -232,6 +234,7 @@ Expect ExpectFromConfig(const Config& cfg)
         f.litChance = cfg.Has(sec, "lit_window_chance") ? cfg.Num(sec, "lit_window_chance", 0) : -1.0f;
         e.blocks.push_back(f);
     }
+    e.doorways = geo::EntranceFrames(cfg);
     return e;
 }
 
@@ -296,6 +299,131 @@ std::vector<Pane> FindPanes(const Mesh& m)
         }
     }
     return panes;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Entrances: every stair-tower doorway must be open from the porch to the door leaf, and the plinth band
+// must close against the tower jambs (no see-through slit beside the tower). Frames come from the config
+// (geo::EntranceFrames), so a block generator that drifts from them fails here too.
+// ------------------------------------------------------------------------------------------------
+// Triangle vs axis-aligned box overlap (separating axis test, Akenine-Moller).
+bool TriBox(P3 a, P3 b, P3 c, P3 mn, P3 mx)
+{
+    const P3 ctr = (mn + mx) * 0.5f, h = (mx - mn) * 0.5f;
+    const P3 v[3] = {a - ctr, b - ctr, c - ctr};
+    auto comp = [](P3 p, int k) { return k == 0 ? p.x : (k == 1 ? p.y : p.z); };
+    for (int k = 0; k < 3; ++k)
+    {
+        const float lo = std::min({comp(v[0], k), comp(v[1], k), comp(v[2], k)});
+        const float hi = std::max({comp(v[0], k), comp(v[1], k), comp(v[2], k)});
+        if (lo > comp(h, k) || hi < -comp(h, k)) return false;
+    }
+    const P3 e[3] = {v[1] - v[0], v[2] - v[1], v[0] - v[2]};
+    const P3 n = Cross(e[0], e[1]);
+    if (std::fabs(Dot(n, v[0])) > h.x * std::fabs(n.x) + h.y * std::fabs(n.y) + h.z * std::fabs(n.z)) return false;
+    const P3 axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    for (const P3& ei : e)
+        for (const P3& u : axes)
+        {
+            const P3 ax = Cross(u, ei);
+            if (Dot(ax, ax) < 1e-18f) continue;
+            const float p0 = Dot(v[0], ax), p1 = Dot(v[1], ax), p2 = Dot(v[2], ax);
+            const float rr = h.x * std::fabs(ax.x) + h.y * std::fabs(ax.y) + h.z * std::fabs(ax.z);
+            if (std::min({p0, p1, p2}) > rr || std::max({p0, p1, p2}) < -rr) return false;
+        }
+    return true;
+}
+
+struct EntranceStats
+{
+    size_t frames = 0, clear = 0, rays = 0, closed = 0;
+};
+
+// Doorway frame coordinates: x along `right` from the doorway centre, y above the threshold, z into the
+// building from the tower face (the door leaf is at z = recess).
+EntranceStats CheckEntrances(const SceneGeometry& g, const std::vector<geo::EntranceFrame>& frames, Report& r)
+{
+    EntranceStats st;
+    const Mesh& m = g.mesh;
+    const size_t nv = m.vertices.size(), triEnd = m.indices.size() - m.indices.size() % 3;
+    for (const geo::EntranceFrame& f : frames)
+    {
+        ++st.frames;
+        const P3 o{f.sill.x, f.sill.y, f.sill.z}, R{f.right.x, f.right.y, f.right.z}, In{-f.out.x, -f.out.y, -f.out.z};
+        auto local = [&](const float3& w) {
+            const P3 d = ToP(w) - o;
+            return P3{Dot(d, R), d.y, Dot(d, In)};
+        };
+        const std::string name = Fmt("%s entrance %d", f.block.c_str(), f.section);
+        // Triangles near this entrance, in the doorway frame.
+        struct LT { P3 a, b, c; uint32_t mat; };
+        std::vector<LT> cand;
+        const float reach = f.jamb + 0.6f;
+        for (size_t t = 0; t < triEnd; t += 3)
+        {
+            const uint32_t i0 = m.indices[t], i1 = m.indices[t + 1], i2 = m.indices[t + 2];
+            if (i0 >= nv || i1 >= nv || i2 >= nv) continue;
+            const P3 a = local(m.vertices[i0].pos), b = local(m.vertices[i1].pos), c = local(m.vertices[i2].pos);
+            const P3 lo = PMin(a, PMin(b, c)), hi = PMax(a, PMax(b, c));
+            if (hi.x < -reach || lo.x > reach || hi.z < -0.5f || lo.z > f.recess + 0.5f || hi.y < -f.sillY - 0.1f ||
+                lo.y > f.headY - f.sillY + 0.5f)
+                continue;
+            cand.push_back({a, b, c, m.vertices[i0].material});
+        }
+        // 1. The clear opening from the tower face to just in front of the door hardware (handle 6.5 cm proud
+        //    of the leaf), 2 cm inside the reveals: nothing may cross it.
+        const P3 mn{-f.halfWidth + 0.02f, 0.02f, 0.005f}, mx{f.halfWidth - 0.02f, f.headY - f.sillY - 0.02f, f.recess - 0.07f};
+        size_t hits = 0;
+        for (const LT& t : cand)
+            if (TriBox(t.a, t.b, t.c, mn, mx))
+            {
+                if (!hits++)
+                {
+                    const P3 lo = PMin(t.a, PMin(t.b, t.c)), hi = PMax(t.a, PMax(t.b, t.c));
+                    r.Fail("entrance_doorway", "%s: %s triangle in the doorway, x %.2f..%.2f, %.2f..%.2f m above the sill, "
+                           "%.2f..%.2f m behind the tower face", name.c_str(), MatName(t.mat), lo.x, hi.x, lo.y, hi.y, lo.z, hi.z);
+                }
+            }
+        st.clear += hits ? 0 : 1;
+        // 2. Rays into the wall just outside each tower side, below the plinth top and above any porch slab:
+        //    the plinth face (4 cm proud of the facade) must stop them before the facade plane.
+        for (int side = -1; side <= 1; side += 2)
+            for (float e : {0.002f, 0.006f, 0.010f})
+                for (float y : {0.7f, 0.95f, f.plinth - 0.05f})
+                {
+                    ++st.rays;
+                    const float px = static_cast<float>(side) * (f.jamb + e), py = y - f.sillY;
+                    float best = 1e30f;
+                    for (const LT& t : cand)
+                    {
+                        // Ray along +z through (px, py): 2D point-in-triangle in x-y, then z by barycentrics.
+                        const float d = (t.b.x - t.a.x) * (t.c.y - t.a.y) - (t.c.x - t.a.x) * (t.b.y - t.a.y);
+                        if (std::fabs(d) < 1e-10f) continue; // parallel to the ray (the tower sides)
+                        const float u = ((px - t.a.x) * (t.c.y - t.a.y) - (t.c.x - t.a.x) * (py - t.a.y)) / d;
+                        const float v = ((t.b.x - t.a.x) * (py - t.a.y) - (px - t.a.x) * (t.b.y - t.a.y)) / d;
+                        if (u < -1e-5f || v < -1e-5f || u + v > 1 + 1e-5f) continue;
+                        const float z = t.a.z + u * (t.b.z - t.a.z) + v * (t.c.z - t.a.z);
+                        if (z >= -0.001f) best = std::min(best, z);
+                    }
+                    const float limit = f.recess - geo::entrance::kLeafD;
+                    if (best <= limit) ++st.closed;
+                    else
+                        r.Fail("entrance_jamb", "%s, %s jamb: nothing closes the wall %.3f m outside the tower side at y %.2f "
+                               "(first surface %s behind the tower face; the facade plane is at %.2f)", name.c_str(),
+                               side < 0 ? "left" : "right", e, y, best > 1e29f ? "none" : Fmt("%.2f m", best).c_str(), limit);
+                }
+        // 3. The main block's entrance markers sit where the frames say (At(w, cu, 1.5, 0.08) in StairTower).
+        if (f.block == "block.main")
+            for (const SceneGeometry::Marker& mk : g.markers)
+                if (mk.name == "entrance_" + std::to_string(f.section))
+                {
+                    const P3 q = local(mk.pos), want{0, 1.5f - f.sillY, f.recess - geo::entrance::kLeafD + 0.08f};
+                    if (Len(q - want) > 0.02f)
+                        r.Fail("entrance_frame", "%s: marker %s is %.3f m from where EntranceFrames puts it", name.c_str(),
+                               mk.name.c_str(), Len(q - want));
+                }
+    }
+    return st;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -511,6 +639,14 @@ void Validate(const SceneGeometry& g, const Expect& e, Report& r)
         if (std::fabs(frac - f.litChance) > tol)
             r.Warn("lit_fraction", "%s: %zu of %zu panes lit = %.3f, config lit_window_chance %.3f (tolerance %.3f)", f.name.c_str(),
                    lit, total, frac, f.litChance, tol);
+    }
+
+    // ---- entrances (every block): doorway open, plinth closed at the jambs, markers on the frames
+    if (!e.doorways.empty())
+    {
+        EntranceStats es = CheckEntrances(g, e.doorways, r);
+        std::printf("  entrances: %zu doorways, %zu clear; %zu jamb rays, %zu closed by the plinth\n", es.frames, es.clear, es.rays,
+                    es.closed);
     }
 }
 
@@ -1109,6 +1245,51 @@ private:
     }
 };
 
+// A stair-tower entrance by hand, in the block's courtyard frame (facade z = 0 facing -Z, tower face z = -0.3):
+// fault 0 clean, 1 the plinth band runs across the doorway, 2 the band stops on the bay line (slit beside the
+// tower), 3 the frame is shifted 0.1 m along the facade (generator and frames disagree).
+SceneGeometry DoorScene(int fault, geo::EntranceFrame& f)
+{
+    namespace en = geo::entrance;
+    const float T = en::kTowerOut, hw = en::kHalfWidth, sill = en::kSill, head = en::kHead, leaf = en::kLeafD;
+    const float jamb = 1.5f - 0.0125f, top = 2.8f, pl = 1.2f, pd = -0.04f;
+    const float end = fault == 2 ? 1.5f : jamb;
+    Synth s;
+    const P3 nF{0, 0, -1}, nL{-1, 0, 0}, nR{1, 0, 0}, nU{0, 1, 0}, nD{0, -1, 0};
+    // Tower face with the door opening, its reveals and the leaf.
+    s.Rect({-jamb, 0, -T}, {-hw, top, -T}, nF, MAT_CONCRETE, 0, nullptr);
+    s.Rect({hw, 0, -T}, {jamb, top, -T}, nF, MAT_CONCRETE, 0, nullptr);
+    s.Rect({-hw, 0, -T}, {hw, sill, -T}, nF, MAT_CONCRETE, 0, nullptr);
+    s.Rect({-hw, head, -T}, {hw, top, -T}, nF, MAT_CONCRETE, 0, nullptr);
+    s.Rect({-hw, sill, -T}, {-hw, head, leaf}, nR, MAT_CONCRETE, 0, nullptr);
+    s.Rect({hw, sill, -T}, {hw, head, leaf}, nL, MAT_CONCRETE, 0, nullptr);
+    s.Rect({-hw, sill, -T}, {hw, sill, leaf}, nU, MAT_CONCRETE, 0, nullptr);
+    s.Rect({-hw, head, -T}, {hw, head, leaf}, nD, MAT_CONCRETE, 0, nullptr);
+    s.Rect({-hw, sill, leaf}, {hw, head, leaf}, nF, MAT_RUST_METAL, 0, nullptr);
+    // Tower sides and the plinth band either side, 4 cm proud of the facade, with its top ledge.
+    s.Rect({-jamb, 0, -T}, {-jamb, top, 0}, nL, MAT_CONCRETE, 0, nullptr);
+    s.Rect({jamb, 0, -T}, {jamb, top, 0}, nR, MAT_CONCRETE, 0, nullptr);
+    s.Rect({-4, 0, pd}, {-end, pl, pd}, nF, MAT_CONCRETE, 0, nullptr);
+    s.Rect({end, 0, pd}, {4, pl, pd}, nF, MAT_CONCRETE, 0, nullptr);
+    s.Rect({-4, pl, pd}, {-end, pl, 0}, nU, MAT_CONCRETE, 0, nullptr);
+    s.Rect({end, pl, pd}, {4, pl, 0}, nU, MAT_CONCRETE, 0, nullptr);
+    if (fault == 1) s.Rect({-jamb, 0, pd}, {jamb, pl, pd}, nF, MAT_CONCRETE, 0, nullptr);
+    s.g.markers = {{"entrance_0", {0, 1.5f, 0.08f}, {0, 0, -1}}};
+    f = {};
+    f.block = "block.main";
+    f.section = 0;
+    f.sill = {fault == 3 ? 0.1f : 0.0f, sill, -T};
+    f.right = {1, 0, 0};
+    f.out = {0, 0, -1};
+    f.halfWidth = hw;
+    f.sillY = sill;
+    f.headY = head;
+    f.recess = T + leaf;
+    f.jamb = jamb;
+    f.plinth = pl;
+    return s.g;
+}
+
 int SelfTest(bool preview, const fs::path& outDir)
 {
     int failures = 0;
@@ -1212,6 +1393,29 @@ int SelfTest(bool preview, const fs::path& outDir)
         Report r;
         Validate(g, ex, r);
         check(r.HasHard(mu.expect), Fmt("%-18s <- %s", mu.expect, mu.what));
+    }
+
+    // Entrance checks on a hand-built doorway.
+    std::printf("\nEntrance (hand-built stair-tower doorway):\n");
+    {
+        const char* expect[4] = {nullptr, "entrance_doorway", "entrance_jamb", "entrance_frame"};
+        const char* what[4] = {"clean doorway passes", "plinth band across the doorway", "band stops on the bay line (slit)",
+                               "frame shifted 0.1 m along the facade"};
+        for (int fault = 0; fault < 4; ++fault)
+        {
+            geo::EntranceFrame f;
+            SceneGeometry g = DoorScene(fault, f);
+            Report r;
+            EntranceStats es = CheckEntrances(g, {f}, r);
+            if (fault == 0)
+            {
+                if (r.HardCategories()) r.Print();
+                check(r.HardCategories() == 0 && es.clear == 1 && es.closed == es.rays,
+                      Fmt("%s (%zu/%zu jamb rays closed)", what[0], es.closed, es.rays));
+            }
+            else
+                check(r.HasHard(expect[fault]), Fmt("%-18s <- %s", expect[fault], what[fault]));
+        }
     }
 
     // Rasteriser: render the synthetic elevation and probe known pixels.
