@@ -78,9 +78,11 @@ The lamps come from the props agent: 4 lamps, colour (1, 0.5, 0.15), range 22, *
 
 ## Ingenuity
 
-- **Reuse:** `ComputeSite` and `SiteBlocked` give every placer one answer to "is this spot free": building footprints, verges, footpaths, drive lanes and the `keep_clear` camera corridors. Trees, props and the street all place through it, and a future physics or spawning system should too, rather than keep its own list of no-go zones.
-- **Shortcut:** footprints are axis-aligned boxes. That is exact only for blocks rotated by 0, 90, 180 or 270°, and breaks for any other angle. The 7 cm verge step is hidden only by curbs, so broken stones are tipped or cracked, never removed. A missing stone would expose the step.
-- **How did they:** the ground is watertight without stitching. Grid lines are forced through every footprint, verge, playground and asphalt edge, with 1 m cells within 15 m of buildings and 6 m elsewhere, so the 26,114-vertex ground meets every curb exactly. `scenerytest` checks winding, normals, tangents and extents over all of it.
+- **Reuse:** `ComputeSite` supplies the footprints, verges and street plan used for the ground grid and by the seam check. Trees and props reuse `SiteBlocked` for placement. The street builder consumes the same `ScenerySite` and street plan (`src/geometry/scenery.cpp:770–799`).
+- **Shortcut:** Ground lines follow rectilinear plan boundaries. Footprint AABBs fit blocks rotated by multiples of 90°. The grid has height splits at raised verges and where ground drops below slabs. Curbs, slab sides, and the curved fillets use separate meshes. The ground-grid check does not certify contact with every stone.
+- **How did they:** `scenerytest` compares indexed ground-edge chains on the requested verge and street borders, including straight curb runs on those lines. It found 113 requested seams and 3,448 measured spans at a 1 mm tolerance, with zero missing or off-line spans, T-junction intervals, or missing required corners. The ground is not watertight in height: 482 spans exceeded the tolerance, with a worst step of 81.33 mm on the rear verge at z = 15 m. Moving one incident edge sideways by 5 mm yielded one missing span, and raising it by 5 mm yielded one height mismatch.
+
+The 1 mm tolerance exceeds float round-off at courtyard scale and resolves both the generator's 50 mm grid-line merge and its 30 mm slab undercut. Spans can overlap where a curb run and a plan border share a line. Ordinary `scenerytest` rejects broken plan topology and failed mutation checks while reporting existing height steps. `build-sendbacks\scenerytest.exe --strict-seams` also fails on height discontinuities. Curved curb faces, their physical overlap with the ground, and the spaces between individual stones are outside this test.
 
 ## References
 
