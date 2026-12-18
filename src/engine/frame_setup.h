@@ -35,9 +35,9 @@ struct EngineSettings
     float snow = 0.0f, wetness = 0.0f;
     // [textures]
     std::vector<std::string> texSetPrefixes;  // TEXSET_COUNT entries
-    // [lights] levels of the switched channels (LIGHT_CHANNEL_LIVING, _STREET, _SPARE); --switch overrides them.
+    // [lights] levels of the switched channels (LIGHT_CHANNEL_LIVING, _STREET, _STAIRWELL); --switch overrides them.
     // The hero channel follows the Director's hero window (FrameConstants.lightSwitch.x).
-    float living = 1.0f, street = 1.0f, spare = 0.0f;
+    float living = 1.0f, street = 1.0f, stairwell = 1.0f, heroSwitch = -1.0f;
     // [ppr] mirrored puddles (docs/design/puddles-ppr.md). Off by default; while the runtime is not built, enabled = 1
     // only logs that it stays off and FrameConstants.ppr stays zero.
     bool pprEnabled = false;
@@ -51,7 +51,8 @@ struct EngineSettings
 // "off", "no_bloom", ... "albedo" or a number -> DEBUG_*; fails on anything else.
 uint32_t DebugViewFromName(const std::string& name);
 const char* DebugViewName(uint32_t view);
-// "living=0,street=1,spare=0.5": sets the named switched channels; fails on an unknown name.
+// "living=0,street=1,stairwell=0.5": sets the named switched channels; fails on an unknown name.
+uint32_t LightCircuitFromName(const std::string& name);
 void ApplySwitchArg(EngineSettings& s, const std::string& text);
 
 EngineSettings ReadEngineSettings(const Config& cfg);

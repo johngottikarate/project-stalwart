@@ -47,7 +47,7 @@ static PointLight Bare(float intensity, float range, float radius)
     L.range = range;
     L.radius = radius;
     L.color = {1, 1, 1};
-    L.flickerChannel = -1.0f;
+    L.routing = LightRouting(LIGHT_CHANNEL_STREET, -1, false);
     return L;
 }
 
@@ -406,7 +406,7 @@ static void TestScene()
     for (size_t i = 0; i < scene.lights.size(); ++i)
     {
         const PointLight& L = scene.lights[i];
-        const float f[] = {L.pos.x, L.pos.y, L.pos.z, L.range, L.color.x, L.color.y, L.color.z, L.intensity, L.flickerChannel,
+        const float f[] = {L.pos.x, L.pos.y, L.pos.z, L.range, L.color.x, L.color.y, L.color.z, L.intensity,
                            L.indoor, L.shadowSlot, L.radius, L.axis.x, L.axis.y, L.axis.z, L.coneCos, L.outside, L.coneSoft, L.emitterTransmit};
         bool finite = true;
         for (float x : f) finite = finite && Finite(x);
@@ -419,12 +419,20 @@ static void TestScene()
         CHECK(L.coneCos >= -1.0f && L.coneCos <= 1.0f && L.outside >= 0.0f && L.outside <= 1.0f && L.coneSoft >= 0.0f && L.coneSoft < 1.0f,
               "light %zu: cone fields out of range (cos %.2f, outside %.2f, soft %.2f)", i, L.coneCos, L.outside, L.coneSoft);
         CHECK(L.emitterTransmit >= 0.0f && L.emitterTransmit <= 1.0f, "light %zu: emitterTransmit %.2f", i, L.emitterTransmit);
-        CHECK(L.flickerChannel < float(LIGHT_CHANNEL_COUNT) - 0.5f, "light %zu: channel %.0f >= %d", i, L.flickerChannel, LIGHT_CHANNEL_COUNT);
-        if (L.flickerChannel < 0.0f) ++steady;
-        else ++perChannel[static_cast<int>(L.flickerChannel + 0.5f)];
+        const uint32_t circuit = LightCircuit(L);
+        const int flicker = LightFlickerChannel(L);
+        const uint32_t group = LightBakeGroup(L);
+        const bool routeValid = (L.routing & ~63u) == 0u && group < 10u &&
+            BakeGroupCircuit(group) == circuit && BakeGroupFlicker(group) == flicker &&
+            (!LightBakeAnchor(L) || circuit == LIGHT_CHANNEL_STREET);
+        CHECK(routeValid, "light %zu: unsupported circuit/flicker pair %u/%d", i, circuit, flicker);
+        CHECK(LightModulate(1.0f, flicker < 0 ? 1.0f : 0.65f) == (flicker < 0 ? 1.0f : 0.65f),
+              "light %zu: the default circuit level changed its flicker", i);
+        ++perChannel[circuit];
+        if (flicker < 0) ++steady;
         if (L.radius > 0.0f) ++withRadius;
         if (al > 0.5f) ++shaded;
-        if (static_cast<int>(L.flickerChannel + 0.5f) == LIGHT_CHANNEL_STREET) ++street;
+        if (circuit == LIGHT_CHANNEL_STREET) ++street;
         const double le = LightEmitterRadiance(L);
         CHECK(Finite(static_cast<float>(le)) && le < 1e5, "light %zu: emitter radiance %g", i, le);
         maxEmitter = std::max(maxEmitter, le);
@@ -440,6 +448,8 @@ static void TestScene()
     for (int c = 0; c < LIGHT_CHANNEL_COUNT; ++c) std::printf(" %d", perChannel[c]);
     std::printf("; brightest emitter %.0f\n", maxEmitter);
     CHECK(street > 0, "no light is on the street circuit (LIGHT_CHANNEL_STREET)");
+    for (uint32_t circuit = LIGHT_CHANNEL_HERO; circuit <= LIGHT_CHANNEL_STAIRWELL; ++circuit)
+        CHECK(perChannel[circuit] > 0, "circuit %u has no lights", circuit);
     TestShadePlanes(scene);
 }
 

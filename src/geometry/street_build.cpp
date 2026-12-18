@@ -13,6 +13,7 @@
 // MAT_SNOW sub-kinds go to Vertex.extra.y (0 ploughed, 1 trodden, 2 water, 3 ice), read by street_mat.hlsli.
 // MAT_PAINTED_METAL colours use VF_ALBEDO_OVERRIDE (windowRect.rgb linear albedo, windowRect.a roughness).
 #include "geometry/slab_shade.h"
+#include "shared/light_desc.h"
 #include "geometry/street.h"
 #include <algorithm>
 #include <cmath>
@@ -410,7 +411,7 @@ private:
             L.range = cfg_.Num("street", "porch_light_range", 7.0f);
             L.color = {1.0f, 0.62f, 0.30f};
             L.intensity = cfg_.Num("block.main", "entrance_light_intensity", 2.5f);
-            L.flickerChannel = -1.0f;
+            L.routing = LightRouting(LIGHT_CHANNEL_STAIRWELL, -1, false);
             L.indoor = 0.0f;
             // The canopy hides it from everything above the soffit (slab_shade.h). The outline a ray must clear is
             // the drip edge's outer lower edge, open at the front and both sides; the lamp sits off-centre, so the
@@ -630,7 +631,7 @@ private:
                 L.coneCos = 0.34f;
                 L.coneSoft = 0.15f;
                 L.outside = 0.05f;
-                L.flickerChannel = static_cast<float>(LIGHT_CHANNEL_STREET);
+                L.routing = LightRouting(LIGHT_CHANNEL_STREET, -1, true);
                 L.indoor = 0.0f;
                 scene_.lights.push_back(L);
                 ++litLamps_;

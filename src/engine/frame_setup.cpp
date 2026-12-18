@@ -51,7 +51,7 @@ EngineSettings ReadEngineSettings(const Config& cfg)
     if (s.skyFile.empty()) Fail("data/scene.cfg: [sky] file is missing");
     s.living = cfg.Num("lights", "living", s.living);
     s.street = cfg.Num("lights", "street", s.street);
-    s.spare = cfg.Num("lights", "spare", s.spare);
+    s.stairwell = cfg.Num("lights", "stairwell", s.stairwell);
 
     s.pprEnabled = cfg.Int("ppr", "enabled", 0) != 0;
     s.pprPlane = cfg.Str("ppr", "plane");
@@ -244,7 +244,8 @@ FrameConstants BuildFrameConstants(const EngineSettings& s, const Director& dire
     fc.vignette = s.vignette;
     fc.wetness = s.wetness;
     fc.skyRotation = s.skyRotation;
-    fc.lightSwitch = {fc.heroWindowOn, s.living, s.street, s.spare};
+    if (s.heroSwitch >= 0.0f) fc.heroWindowOn = s.heroSwitch;
+    fc.lightSwitch = {fc.heroWindowOn, s.living, s.street, s.stairwell};
     fc.debugView = s.debugView;
     fc.debugLight = s.debugLight;
     // Mirrored puddles: disabled until the engine track builds the passes (docs/design/puddles-ppr.md). All zero,
@@ -274,6 +275,15 @@ uint32_t DebugViewFromName(const std::string& name)
 
 const char* DebugViewName(uint32_t view) { return view < DEBUG_COUNT ? kDebugViewNames[view] : "?"; }
 
+uint32_t LightCircuitFromName(const std::string& name)
+{
+    if (name == "hero") return LIGHT_CHANNEL_HERO;
+    if (name == "living") return LIGHT_CHANNEL_LIVING;
+    if (name == "street") return LIGHT_CHANNEL_STREET;
+    if (name == "stairwell") return LIGHT_CHANNEL_STAIRWELL;
+    Fail("unknown light circuit '" + name + "' (hero, living, street, stairwell)");
+}
+
 void ApplySwitchArg(EngineSettings& s, const std::string& text)
 {
     for (const std::string& part : SplitCommas(text))
@@ -284,8 +294,8 @@ void ApplySwitchArg(EngineSettings& s, const std::string& text)
         const float level = std::clamp(ToFloat(part.substr(eq + 1), "--switch"), 0.0f, 1.0f);
         if (name == "living") s.living = level;
         else if (name == "street") s.street = level;
-        else if (name == "spare") s.spare = level;
-        else Fail("--switch: unknown channel '" + name + "' (living, street, spare; the hero channel follows --hero)");
+        else if (name == "hero") s.heroSwitch = level;
+        else if (LightCircuitFromName(name) == LIGHT_CHANNEL_STAIRWELL) s.stairwell = level;
     }
 }
 

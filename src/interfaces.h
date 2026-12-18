@@ -54,6 +54,7 @@ struct SceneGeometry
 // Builds the courtyard scene from the [block.*], [scenery] and [weather] sections.
 // Bakes per-vertex ambient visibility (Vertex.ao) before returning.
 SceneGeometry BuildScene(const Config& cfg);
+SceneGeometry BuildScene(const Config& cfg, uint32_t droppedCircuit);
 
 // ---------------- Director track (src/director/*) ----------------
 struct InputState

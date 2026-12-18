@@ -73,24 +73,21 @@ float3 FogColor(float3 viewDir)
     return c + g.sunColor * (FOG_SUN_LOBE * sunLobe) * Luma(g.fogColor) * 4.0;
 }
 
-float LightFlicker(float channel)
+float SelectLightLevel(float4 levels, uint i)
 {
-    if (channel < 0.0) return 1.0;
-    uint ch = min(uint(channel + 0.5), uint(LIGHT_CHANNEL_COUNT - 1));
-    if (ch >= uint(LIGHT_CHANNEL_HERO)) return saturate(g.lightSwitch[ch - uint(LIGHT_CHANNEL_HERO)]);
-    return g.flicker[ch];
+    return i == 0u ? levels.x : (i == 1u ? levels.y : (i == 2u ? levels.z : levels.w));
 }
 
-// LightFlicker for a per-lane channel without a dynamic index into a constant vector
-// (which the compiler lowers to a scratch array). The eight channel levels are read
-// once per call with constant indices, so the values are LightFlicker's, bit for bit.
-float FogChannelLevel(float channel, float4 levels0, float4 levels1)
+float LightLevel(uint circuit, int flicker, float4 switches, float4 flickers)
 {
-    if (channel < 0.0) return 1.0;
-    uint ch = min(uint(channel + 0.5), uint(LIGHT_CHANNEL_COUNT - 1));
-    float4 v = ch >= 4u ? levels1 : levels0;
-    uint c = ch & 3u;
-    return c == 0u ? v.x : (c == 1u ? v.y : (c == 2u ? v.z : v.w));
+    return LightModulate(SelectLightLevel(switches, circuit - LIGHT_CHANNEL_HERO),
+                         flicker < 0 ? 1.0 : SelectLightLevel(flickers, uint(flicker)));
+}
+
+float LightLevel(PointLight light)
+{
+    return LightCaptureMuted(light) ? 0.0 : LightLevel(LightCircuit(light), LightFlickerChannel(light),
+                                                       g.lightSwitch, g.flicker);
 }
 
 // The shared chord integral evaluates the emitter radius, range window and
@@ -124,8 +121,6 @@ float3 LightInScatter(float3 camPos, float3 endPos)
     float maxLen = asfloat(WaveActiveMax(asuint(len)));
     uint rank = WavePrefixCountBits(true);
     uint activeLanes = WaveActiveCountBits(true);
-    float4 levels0 = float4(LightFlicker(0.0), LightFlicker(1.0), LightFlicker(2.0), LightFlicker(3.0));
-    float4 levels1 = float4(LightFlicker(4.0), LightFlicker(5.0), LightFlicker(6.0), LightFlicker(7.0));
 
     // Blocks of 64 lights, so the scene's 34 take one pass: each lane tests two lights whose
     // loads are issued together (the second index is clamped so the load is always in
@@ -157,7 +152,7 @@ float3 LightInScatter(float3 camPos, float3 endPos)
             PointLight L = lights[i];
             if (!FogChordMayHit(L.pos, L.range, camPos, dir, len)) continue;
             if (g.debugLight >= 0 && int(i) != g.debugLight) continue;
-            float level = L.intensity * FogChannelLevel(L.flickerChannel, levels0, levels1);
+            float level = L.intensity * LightLevel(L);
             if (level <= 0.0) continue;
             float integral = FogLightChord(L, camPos, dir, len);
             if (integral <= 0.0) continue;

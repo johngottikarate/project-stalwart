@@ -6,7 +6,7 @@
 #include <vector>
 
 namespace sw::geo {
-void BuildLightBake(SceneGeometry& scene, const Config& cfg);
+void BuildLightBake(SceneGeometry& scene, const Config& cfg, uint32_t droppedCircuit = 0);
 
 // Mean diffuse reflectance of one [material.*] section, linear RGB: what the surface reflects on average.
 // The measured `albedo` where the section declares one; otherwise `tint` (default 0.45), which is the colour of a

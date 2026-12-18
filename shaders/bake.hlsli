@@ -4,7 +4,7 @@
 // lightmaps without touching scene.hlsl, lighting.hlsli or interior_mat.hlsli.
 //
 //   BakeVertex(vertexId, v)        vertex shader: fetch what the pixel needs; combine channels with their levels
-//                                  (LightFlicker(channel)) here or in the pixel shader, so switched lights stay live
+//                                  (LightLevel) here or in the pixel shader, so switched lights stay live
 //   BakeDiffuse(b, wpos, Ngeo)     pixel shader: rgb = baked irradiance (no albedo), a = trust 0..1 (0: no bake here)
 //   BakeOutdoorIrradiance(bake, approx)          the sky ambient irradiance (already occluded) a surface receives
 //   BakeIndoorAmbient(bake, diffuseAlbedo, approx) the indoor ambient radiance (bounce, window light) of a VF_INDOOR surface
@@ -13,7 +13,7 @@
 #ifndef STALWART_BAKE_HLSLI
 #define STALWART_BAKE_HLSLI
 #include "common.hlsli"
-#include "sky_fog.hlsli"   // LightFlicker: per-channel levels
+#include "sky_fog.hlsli"   // LightLevel: independent switch and flicker
 
 struct BakeInterp
 {
@@ -43,16 +43,23 @@ BakeInterp BakeVertex(uint vertexId, Vertex v)
         if (uint(g.debugLight) < g.lightCount)
         {
             StructuredBuffer<PointLight> lights = ResourceDescriptorHeap[SLOT_LIGHTS];
-            float channel = lights[g.debugLight].flickerChannel;
-            uint group = channel < 0.0 ? 1 : 2 + min(uint(channel + 0.5), uint(LIGHT_CHANNEL_COUNT - 1));
-            light = BakeUnpack(groups[group]) * LightFlicker(channel);
+            PointLight source = lights[g.debugLight];
+            light = BakeUnpack(groups[LightBakeGroup(source)]) * LightLevel(source);
         }
     }
     else
     {
-        light = BakeUnpack(groups[0]) + BakeUnpack(groups[1]);
-        [unroll] for (uint i = 0; i < LIGHT_CHANNEL_COUNT; ++i)
-            light += BakeUnpack(groups[i + 2]) * LightFlicker(float(i));
+        float street = saturate(g.lightSwitch.z);
+        float stairs = saturate(g.lightSwitch.w);
+        float3 steady = street == stairs ? BakeUnpack(groups[4]) * street
+                    : BakeUnpack(groups[1]) * street + BakeUnpack(groups[9]) * stairs;
+        light = BakeUnpack(groups[0]) + steady;
+        [unroll] for (uint group = 2; group <= 8; ++group)
+        {
+            if (group == 4u || group == 5u) continue;
+            light += BakeUnpack(groups[group]) *
+                     LightLevel(BakeGroupCircuit(group), BakeGroupFlicker(group), g.lightSwitch, g.flicker);
+        }
     }
     b.irr = float4(light, 1);
     return b;

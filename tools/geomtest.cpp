@@ -23,6 +23,7 @@
 // failing to link. --selftest needs nothing from the geometry track.
 #include "interfaces.h"
 #include "geometry/block_gen.h"
+#include "shared/light_desc.h"
 #include <windows.h>
 #include <algorithm>
 #include <array>
@@ -582,13 +583,13 @@ void Validate(const SceneGeometry& g, const Expect& e, Report& r)
     for (size_t i = 0; i < g.lights.size(); ++i)
     {
         const PointLight& l = g.lights[i];
-        if (!Finite(l.pos) || !Finite(l.color) || !Finite(l.range) || !Finite(l.intensity) || !Finite(l.flickerChannel) ||
+        if (!Finite(l.pos) || !Finite(l.color) || !Finite(l.range) || !Finite(l.intensity) ||
             !(l.range > 0) || l.intensity < 0 || l.color.x < 0 || l.color.y < 0 || l.color.z < 0 ||
-            l.flickerChannel > static_cast<float>(LIGHT_CHANNEL_COUNT - 1))  // 0..3 flicker signals, 4..7 switched groups
+            LightFlickerChannel(l) > 3)
             r.Fail("light_invalid", "light %zu pos %s range %.2f intensity %.2f colour %s flicker %.1f", i, FmtP(l.pos).c_str(),
-                   l.range, l.intensity, FmtP(l.color).c_str(), l.flickerChannel);
-        ch0 |= l.flickerChannel == 0.0f;
-        ch1 |= l.flickerChannel == 1.0f;
+                   l.range, l.intensity, FmtP(l.color).c_str(), static_cast<float>(LightFlickerChannel(l)));
+        ch0 |= static_cast<float>(LightFlickerChannel(l)) == 0.0f;
+        ch1 |= static_cast<float>(LightFlickerChannel(l)) == 1.0f;
     }
     if (!ch0) r.Fail("lights_flicker", "no light uses flickerChannel 0 (stairwell tube), %zu lights", g.lights.size());
     if (!ch1) r.Fail("lights_flicker", "no light uses flickerChannel 1 (sodium lamp), %zu lights", g.lights.size());
@@ -724,10 +725,10 @@ void PrintStats(const SceneGeometry& g)
         const PointLight& l = g.lights[i];
         std::printf("  %4zu  (%7.2f, %6.2f, %7.2f)   (%5.2f, %5.2f, %5.2f)   %6.2f  %6.2f  %s\n", i, l.pos.x, l.pos.y, l.pos.z,
                     l.color.x, l.color.y, l.color.z, l.range, l.intensity,
-                    l.flickerChannel < 0 ? "steady" : Fmt("ch %.0f", l.flickerChannel).c_str());
+                    static_cast<float>(LightFlickerChannel(l)) < 0 ? "steady" : Fmt("ch %.0f", static_cast<float>(LightFlickerChannel(l))).c_str());
     }
     int byCh[5] = {};
-    for (const PointLight& l : g.lights) ++byCh[l.flickerChannel < 0 ? 4 : std::clamp(static_cast<int>(l.flickerChannel), 0, 3)];  // hero (4) counts with 3
+    for (const PointLight& l : g.lights) ++byCh[static_cast<float>(LightFlickerChannel(l)) < 0 ? 4 : std::clamp(static_cast<int>(static_cast<float>(LightFlickerChannel(l))), 0, 3)];  // hero (4) counts with 3
     std::printf("  steady %d, ch0 %d, ch1 %d, ch2 %d, ch3 %d\n", byCh[4], byCh[0], byCh[1], byCh[2], byCh[3]);
 
     std::printf("\nMarkers: %zu\n", g.markers.size());
@@ -976,7 +977,7 @@ void DrawMarkersAndLights(Image& img, const SceneGeometry& g, const OrthoView& v
         float sx, sy, d;
         v.Project(ToP(l.pos), 1, sx, sy, d);
         if (d < v.dNear || d > v.dFar) continue;
-        RGB c = l.flickerChannel == 0 ? RGB{0.2f, 0.95f, 1.0f} : l.flickerChannel == 1 ? RGB{1.0f, 0.55f, 0.1f} : RGB{1.0f, 1.0f, 0.2f};
+        RGB c = static_cast<float>(LightFlickerChannel(l)) == 0 ? RGB{0.2f, 0.95f, 1.0f} : static_cast<float>(LightFlickerChannel(l)) == 1 ? RGB{1.0f, 0.55f, 0.1f} : RGB{1.0f, 1.0f, 0.2f};
         int cx = static_cast<int>(sx), cy = static_cast<int>(sy);
         for (int j = -2; j <= 2; ++j)
             for (int i = -2; i <= 2; ++i)
@@ -1206,11 +1207,11 @@ public:
         l0.range = 6;
         l0.color = {0.8f, 0.9f, 1.0f};
         l0.intensity = 1;
-        l0.flickerChannel = 0;
+        l0.routing = LightRouting(LIGHT_CHANNEL_STAIRWELL, 0, false);
         l1 = l0;
         l1.pos = {-4, 4, -4};
         l1.color = {1.0f, 0.6f, 0.2f};
-        l1.flickerChannel = 1;
+        l1.routing = LightRouting(LIGHT_CHANNEL_STREET, 1, true);
         s.g.lights = {l0, l1};
         const float3 out{0, 0, -1}, up{0, 1, 0};
         s.g.markers = {{"hero_window", {-1.5f, 1.575f, 0.155f}, out},
@@ -1379,7 +1380,7 @@ int SelfTest(bool preview, const fs::path& outDir)
              std::erase_if(g.markers, [](const SceneGeometry::Marker& m) { return m.name == "entrance_0"; });
          }},
         {"lights_flicker", "every light steady", [](SceneGeometry& g) {
-             for (PointLight& l : g.lights) l.flickerChannel = -1;
+             for (PointLight& l : g.lights) l.routing = LightRouting(LightCircuit(l), -1, LightBakeAnchor(l));
          }},
         {"light_invalid", "a light with zero range", [](SceneGeometry& g) { g.lights[0].range = 0; }},
         {"bounds", "declared bounds too small", [](SceneGeometry& g) { g.boundsMax.y = 1.0f; }},

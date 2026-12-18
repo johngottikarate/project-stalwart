@@ -23,6 +23,36 @@ float SwlSaturate(float x) { return saturate(x); }
 float SwlSqrt(float x) { return sqrt(x); }
 #endif
 
+// Low two bits select the switch. Bits 2..4 encode flicker + 1 (zero is steady).
+// The bake-anchor bit preserves the existing courtyard receiver footprint.
+SWL_FN uint LightRouting(uint circuit, int flicker, bool bakeAnchor)
+{
+    return (circuit - LIGHT_CHANNEL_HERO) | (uint(flicker + 1) << 2u) | (bakeAnchor ? 32u : 0u);
+}
+SWL_FN uint LightCircuit(SWL_IN(PointLight) light) { return LIGHT_CHANNEL_HERO + (light.routing & 3u); }
+SWL_FN int LightFlickerChannel(SWL_IN(PointLight) light) { return int((light.routing >> 2u) & 7u) - 1; }
+SWL_FN bool LightBakeAnchor(SWL_IN(PointLight) light) { return (light.routing & 32u) != 0u; }
+SWL_FN bool LightCaptureMuted(SWL_IN(PointLight) light) { return (light.routing & 64u) != 0u; }
+SWL_FN float LightModulate(float circuit, float flicker) { return SwlSaturate(circuit) * flicker; }
+
+// Retain the three rows and legacy summation order for the scene's used pairs.
+// Slot 4 holds the legacy combined steady sum; slot 5 is spare. Slot 1 keeps statue bounce independently
+// from the street poles in slot 8, so their default packing does not change.
+SWL_FN uint LightBakeGroup(SWL_IN(PointLight) light)
+{
+    int flicker = LightFlickerChannel(light);
+    if (flicker >= 0) return 2u + uint(flicker);
+    uint circuit = LightCircuit(light);
+    return circuit == LIGHT_CHANNEL_STREET && !LightBakeAnchor(light) ? 1u : 2u + circuit;
+}
+SWL_FN uint BakeGroupCircuit(uint group)
+{
+    if (group == 1u || group == 3u) return LIGHT_CHANNEL_STREET;
+    if (group == 2u) return LIGHT_CHANNEL_STAIRWELL;
+    return group - 2u;
+}
+SWL_FN int BakeGroupFlicker(uint group) { return group >= 2u && group <= 3u ? int(group - 2u) : -1; }
+
 static const float kLightPi = 3.14159265f;
 static const float kLightLegacyMinD2 = 0.04f;     // radius 0: the old point-light clamp at 0.2 m
 static const float kLightDefaultConeSoft = 0.05f;

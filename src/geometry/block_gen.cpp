@@ -4,6 +4,7 @@
 // Every facade is described by a Wall: u runs to the right as seen from outside, v is height above
 // ground and d is depth behind the facade plane (positive into the building).
 #include "geometry/block_gen.h"
+#include "shared/light_desc.h"
 #include "geometry/interior_plan.h"
 #include "geometry/slab_shade.h"
 #include <algorithm>
@@ -159,7 +160,7 @@ private:
         l.range = range;
         l.color = F3(color);
         l.intensity = intensity;
-        l.flickerChannel = flicker;
+        l.routing = LightRouting(LIGHT_CHANNEL_STAIRWELL, static_cast<int>(flicker), false);
         l.indoor = 0.0f;
         l.shadowSlot = 0.0f;
         scene_.lights.push_back(l);

@@ -83,7 +83,7 @@ float3 NearestIndoorLamp(float3 wpos, out float3 lampPos)
         if (d2 < best)
         {
             best = d2;
-            col = lights[i].color * LightFlicker(lights[i].flickerChannel);
+            col = lights[i].color * LightLevel(lights[i]);
             lampPos = lights[i].pos;
         }
     }
@@ -101,7 +101,7 @@ int FixtureLamp(float3 wpos, int channel, out PointLight bulb)
     [loop] for (uint i = LightLoopBegin(true); i < LightLoopEnd(true); ++i)
     {
         PointLight L = lights[i];
-        if (L.indoor < 0.5 || int(L.flickerChannel) != channel) continue;
+        if (L.indoor < 0.5 || int(LightCircuit(L)) != channel) continue;
         float3 dv = L.pos - wpos;
         float d2 = dot(dv, dv);
         if (d2 < best)
@@ -341,7 +341,7 @@ float3 FitterShadowFill(float3 wpos, float3 N)
         float fill = lerp(IM_FITTER_FLOOR, 1.0, smoothstep(IM_FITTER_UMBRA, IM_FITTER_EDGE, fromVertical));
         float3 Ldir = -toP * rsqrt(max(d2, 1e-6));
         float beam = LightShadeAt(L, -Ldir.x, -Ldir.y, -Ldir.z, wpos.y);
-        return L.color * (L.intensity * LightFlicker(L.flickerChannel) * LightFalloff(L, d2) * beam) *
+        return L.color * (L.intensity * LightLevel(L) * LightFalloff(L, d2) * beam) *
                saturate(dot(N, Ldir)) * fill;
     }
     return 0;
@@ -406,7 +406,7 @@ float4 ShadeFixtureGlass(float3 wpos, float3 V, Surface s, float3 tint, bool tul
         // preserves the thin tulip and opaque bell at the fixture's small near-field distances.
         float scatter = irradiance * (tulip ? 0.055 : 0.36) / PI;
         float shoulder = (tulip ? 0.65 : 2.4);
-        transmittedGlow = tint * bulb.color * LightFlicker(bulb.flickerChannel) *
+        transmittedGlow = tint * bulb.color * LightLevel(bulb) *
                           (scatter / (1.0 + scatter / shoulder)) * coverage;
     }
     s.albedo = 0.0;

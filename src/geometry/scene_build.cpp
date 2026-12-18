@@ -6,6 +6,7 @@
 #include "geometry/mesh_builder.h"
 #include "geometry/scenery.h"
 #include "interfaces.h"
+#include "shared/light_desc.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -13,6 +14,11 @@
 namespace sw {
 
 SceneGeometry BuildScene(const Config& cfg)
+{
+    return BuildScene(cfg, 0);
+}
+
+SceneGeometry BuildScene(const Config& cfg, uint32_t droppedCircuit)
 {
     using Clock = std::chrono::steady_clock;
     const auto t0 = Clock::now();
@@ -77,7 +83,12 @@ SceneGeometry BuildScene(const Config& cfg)
     ao.rays = std::max(1, cfg.Int("weather", "ao_rays", 48));
     ao.maxDistance = cfg.Num("weather", "ao_distance", ao.maxDistance);
     geo::AoStats st = geo::BakeAmbientVisibility(scene.mesh, ao);
-    geo::BuildLightBake(scene, cfg);
+    geo::BuildLightBake(scene, cfg, droppedCircuit);
+    // Preserve fixture ownership, light order and static shadow resources in
+    // reference captures. The dropped sources never contribute to the bake.
+    if (droppedCircuit != 0)
+        for (auto& light : scene.lights)
+            if (LightCircuit(light) == droppedCircuit) light.routing |= 64u;
     const auto t2 = Clock::now();
 
     const double genS = std::chrono::duration<double>(t1 - t0).count();
