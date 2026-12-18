@@ -6,11 +6,13 @@ The owner asked for one independent check on the whole process: is the culture t
 
 - **One auditor role, shared by the three accounts.** There is no separate auditor per account. Whichever account the owner starts it on takes the role for that audit, and the role passes between accounts the way coordination does. Rotating is a strength: each account checks the others' work with fresh eyes. Say in the report which account audited and which accounts did most of the work audited; if they are the same, say so, and recommend another account for the next audit.
 - **The auditor's hand-over.** Continuity between audits lives in `docs/audits/LOG.md` and the previous report: start by reading both, recheck every "For the coordinator" action it listed (done, partly, not done) and fill in the Trend section from it. Within one audit, keep `handoff/live/TASK-audit.md` current (Status, current step, findings so far with evidence, next step), so an audit cut off by a usage limit is finished by the next account instead of restarted. If `TASK-audit.md` exists and is not `Status: done`, continue it. Set it to done when the report is written.
-- **An account that is not coordinating right now.** A coordinator auditing its own work is not an audit. `resume.py` shows who is active.
+- **An account that is not coordinating right now.** A coordinator auditing its own work is not an audit. Run `python -I tools/handoff/resume.py --read-only` to see who is active and read current hand-over state. The report is for inspection. The auditor never starts track agents.
 - **When:** at the end of each milestone, before the owner starts a fresh coordinator session, or whenever the owner asks.
-- **Read-only.** The auditor reads files, git history and pull requests, and runs only `resume.py`, `check_pr.py` and git/gh read commands. It does not build, render, use the GPU, edit other files, commit, push or start a track agent. Besides its `handoff/live/TASK-audit.md` hand-over, its whole output is two files: `docs/audits/<YYYY-MM-DD>-<HHMM>.md` (CT) and one line appended to `docs/audits/LOG.md`. The coordinator commits them in its next PR.
+- **Read-only investigation.** The auditor reads files, git history and pull requests, and runs `resume.py --read-only`, `check_pr.py` and git/gh read commands. Its only writes are the heartbeat below, `handoff/live/TASK-audit.md`, its audit report, and one line each in `docs/audits/LOG.md` and the task log in `docs/TEAM.md`. It never builds, renders, uses the GPU, deletes files, commits or pushes. The coordinator commits the audit outputs in its next PR.
 - **Evidence, not impressions.** Every finding names its proof: `file:line`, a commit, a PR or a command and its output. A finding with no evidence is left out. Praise needs evidence too.
-- **Heartbeat** as `--agent auditor --track audit --account <name>`, so no one mistakes it for a coordinator.
+- **Heartbeat.** Run `python -I tools/handoff/checkpoint.py --heartbeat-only --agent auditor --track audit --account <name>` with the account nickname given by the owner. This updates `handoff/live/active/auditor.txt`.
+- **Separate from delegation.** An active owner-started audit is independent even if the coordinator's resume report lists its open task. Leave it with the active auditor.
+- **Claude Code hooks.** The read-only flags apply to the commands themselves. The project hooks in `.claude/settings.json` can separately take full checkpoints after tool use or when a session stops. Use a session without those automatic checkpoint hooks when the audit must remain read-only.
 
 ## Part A: is the culture alive?
 
@@ -48,8 +50,8 @@ List every confusion you find, with evidence, who it affects and a proposed fix 
 2. **Scorecard:** Part A as a table: item, grade, evidence.
 3. **Confusions:** Part B, each with evidence, who it affects and the proposed fix.
 4. **What is going well:** up to three things, with evidence.
-5. **For the coordinator:** at most five concrete actions, most important first. The next coordinator session reads this section at its start.
+5. **For the coordinator:** at most five concrete actions, most important first. Put suggested wording for `HANDOFF.md` or other shared files here. The auditor never edits those files to apply its suggestions. The next coordinator session reads this section at its start.
 6. **For the owner:** only decisions that are truly theirs, each as a question.
 7. **Trend:** compared with the previous audit, what got better and what got worse.
 
-Then append one line to `docs/audits/LOG.md`: date CT · account · verdict in a few words · counts of living, slipping and missing · number of confusions.
+Then append one line to `docs/audits/LOG.md`: date CT · account · verdict in a few words · counts of living, slipping and missing · number of confusions. Add one line to the task log in `docs/TEAM.md` as `auditor`.

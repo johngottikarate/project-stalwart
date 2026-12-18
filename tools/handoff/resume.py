@@ -2,13 +2,14 @@
 
   python -I tools/handoff/resume.py           refresh STATE.md (takes a checkpoint) and print
                                               the open task notes and the state
+  python -I tools/handoff/resume.py --read-only  print the full live report without writing files
   python -I tools/handoff/resume.py --brief   print a few lines only if a task is open
                                               (used by the Claude Code SessionStart hook;
                                               changes nothing)
 
 A task is open while handoff/live/TASK*.md exists and does not say "Status: done".
 
-Both forms also report:
+All forms also report:
   activity   agents whose heartbeat (handoff/live/active/*.txt, written by checkpoint.py) or edits are
              recent: another agent may still be working in this folder, so wait before editing
   tracks     every track with uncommitted changes or an open task note, and any track that has changes
@@ -45,11 +46,17 @@ def field_block(text, heading):
 ACTIVE_WINDOW_MIN = 15  # a heartbeat or edit newer than this means someone may still be working
 
 
-def load_checkpoint_module():
-    spec = importlib.util.spec_from_file_location("sw_checkpoint", ROOT / "tools" / "handoff" / "checkpoint.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+def load_checkpoint_module(read_only=False):
+    try:
+        spec = importlib.util.spec_from_file_location("sw_checkpoint", ROOT / "tools" / "handoff" / "checkpoint.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.READ_ONLY_GIT = read_only
+        return mod
+    except Exception:
+        if read_only:
+            raise
+        return None
 
 
 def age_min(ts):
@@ -90,10 +97,11 @@ def newest_edit(files):
     return best
 
 
-def track_lines(files, tasks):
+def track_lines(files, tasks, ck):
     """Tracks with uncommitted work, and whether each keeps its own task note."""
+    if ck is None:
+        return []
     try:
-        ck = load_checkpoint_module()
         tracks = ck.load_tracks()
     except Exception:  # never let the report fail because of a helper
         return []
@@ -144,9 +152,9 @@ def budget_lines(open_tasks):
     return out
 
 
-def coordination_report(tasks, open_tasks):
+def coordination_report(tasks, open_tasks, ck):
     try:
-        files = load_checkpoint_module().changed_files()
+        files = ck.changed_files() if ck is not None else []
     except Exception:
         files = []
     lines = []
@@ -160,10 +168,13 @@ def coordination_report(tasks, open_tasks):
         lines += ["  " + l for l in act]
     else:
         lines.append(f"Activity: no heartbeat or edit in the last {ACTIVE_WINDOW_MIN} min; safe to take over.")
-    tl = track_lines(files, tasks)
+    tl = track_lines(files, tasks, ck)
     if tl:
-        lines.append("Tracks with unfinished work (coordinator: start one subagent per open track, "
-                     "docs/WORKFLOW.md \"When usage runs out\"; do no track work yourself):")
+        if ck.READ_ONLY_GIT:
+            lines.append("Tracks with unfinished work:")
+        else:
+            lines.append("Tracks with unfinished work (coordinator: start one subagent per open track, "
+                         "docs/WORKFLOW.md \"When usage runs out\"; do no track work yourself):")
         lines += ["  " + l for l in tl]
     bl = budget_lines(open_tasks)
     if bl:
@@ -177,8 +188,12 @@ def main():
         stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser()
     ap.add_argument("--brief", action="store_true")
+    ap.add_argument("--read-only", action="store_true",
+                    help="report live state without writing files or creating a checkpoint")
     a = ap.parse_args()
 
+    if a.read_only:
+        sys.dont_write_bytecode = True
     tasks = sorted(LIVE.glob("TASK*.md"))
     open_tasks = [t for t in tasks if status_of(read(t)) != "done"]
 
@@ -196,16 +211,19 @@ def main():
                 print("  Current step: " + " ".join(cur.split())[:400])
             if nxt:
                 print("  Next: " + " ".join(nxt.split())[:400])
-        for line in coordination_report(tasks, open_tasks):
+        for line in coordination_report(tasks, open_tasks, load_checkpoint_module(a.read_only)):
             print(line)
-        print("Before anything else, run `python -I tools/handoff/resume.py`, read its output, "
+        full_command = "python -I tools/handoff/resume.py" + (" --read-only" if a.read_only else "")
+        print(f"Before anything else, run `{full_command}`, read its output, "
               "check the files it lists, then continue from the current step. "
               "Approvals recorded there were for the previous session: ask the owner again "
               "before pushes, merges, installs or deletions.")
         return 0
 
-    subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "handoff" / "checkpoint.py"),
-                    "--agent", "resume", "--quiet"], cwd=ROOT, check=False)
+    if not a.read_only:
+        subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "handoff" / "checkpoint.py"),
+                        "--agent", "resume", "--quiet"], cwd=ROOT, check=False)
+    ck = load_checkpoint_module(a.read_only)
     if open_tasks:
         for t in open_tasks:
             print(f"===== {t.relative_to(ROOT).as_posix()} =====")
@@ -215,11 +233,14 @@ def main():
     else:
         print("No task notes in handoff/live/. Start from HANDOFF.md.\n")
     print("===== coordination =====")
-    for line in coordination_report(tasks, open_tasks):
+    for line in coordination_report(tasks, open_tasks, ck):
         print(line)
     print()
     state = LIVE / "STATE.md"
-    if state.exists():
+    if a.read_only:
+        print("===== live state (read-only) =====")
+        print(ck.state_report())
+    elif state.exists():
         print("===== handoff/live/STATE.md =====")
         print(read(state))
     return 0
