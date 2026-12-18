@@ -236,6 +236,7 @@ GPU "passes total" in ms (medians), the paired on−off delta, and the two PPR t
   - the projected square at half the radius: 1 failure, "every visible disc point lies inside resolveBounds";
   - never skipping a disc behind the camera: 1 failure.
 - `run_tests` 20/20. Build `build-ppr-passes` with 0 warnings.
+- **Determinism with PPR on.** `tools/rendertest.py` cannot run from a worktree (no assets) and is not in the registry, so I checked by hand with the same method: warm-up 2 against 7 gives the same sha256 for the puddle camera (`227414bf…`) and for `entrance_approach` (`b888af10…`) (`review/engine/ppr/det_*.png`). The `InterlockedMin` winner does not depend on thread order.
 
 ### References
 - Cichocki, *Optimized pixel-projected reflections for planar reflectors*, SIGGRAPH 2017 Advances (https://advances.realtimerendering.com/s2017/PixelProjectedReflectionsAC_v_1.92_withNotes.pdf): scatter through the plane with `InterlockedMin` so the nearest source wins regardless of thread order, then a resolve that fills holes from neighbours. I kept its two-pass shape and the coverage limits (on-screen sources only).
@@ -244,7 +245,7 @@ GPU "passes total" in ms (medians), the paired on−off delta, and the two PPR t
 - Génin, *Screen space planar reflections in Ghost Recon Wildlands* (https://remi-genin.github.io/posts/screen-space-planar-reflections-in-ghost-recon-wildlands/): at a hole, prefer the farther neighbour so foreground objects do not grow. My fill rule takes that idea, with the nearest kept when depths agree.
 
 ### Not verified
-- **Debug layer.** It is enabled when the SDK layers exist, but its messages go to the debugger, not to `stalwart.log`. No validation output was read, so the barrier sequence is checked by reading and by correct images only.
+- **Debug layer.** It is not installed on this machine ("D3D12 debug layer not available" in the log). No validation output was read, so the barrier sequence is checked by reading and by correct images only.
 - **F11 leaks.** No repeated-toggle memory measurement. Resize resets and recreates the map by reading only; no VRAM counter was compared.
 - **Motion.** No moving camera: popping and shimmer across a walk are not reviewed.
 - **Resolution coverage.** Odd sizes are covered by `pprframetest` but were not rendered.
@@ -254,7 +255,7 @@ GPU "passes total" in ms (medians), the paired on−off delta, and the two PPR t
 
 ## Restart point
 
-**Mirrored puddles (2026-12-18):** two local commits on `engine/ppr-passes` (`../stalwart-ppr-passes`), not pushed. Variants `ppr_base`, `ppr_off` and `ppr_on` (`args.txt`) are in `review/perf/variants/` of the shared tree. Re-check the 4K `entrance_approach` delta with more runs.
+**Mirrored puddles (2026-12-18):** on by default since the second commit (`[ppr] enabled = 1`, `plane = entrance_2_approach`, the owner's hero disc). Two local commits on `engine/ppr-passes` (`../stalwart-ppr-passes`), not pushed. Variants `ppr_base`, `ppr_off` and `ppr_on` (`args.txt`) are in `review/perf/variants/` of the shared tree. Re-check the 4K `entrance_approach` delta with more runs.
 
 **The GDK port is paused at phase 1 by the owner's decision (PC only, 2026-12-17).** The win32 build is done and measured (table above), and nothing is half-edited.
 
