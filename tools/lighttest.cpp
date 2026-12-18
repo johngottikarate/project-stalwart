@@ -4,17 +4,22 @@
 //   1. the maths: emitter radiance, sphere falloff, the legacy clamp, the cone shade and the flux formula
 //      (against numeric integration over the sphere);
 //   2. every light BuildScene produces: finite fields, range > radius, unit or zero axis, a known level channel,
-//      a finite emitter, and the street circuit actually on LIGHT_CHANNEL_STREET.
+//      a finite emitter, and the street circuit actually on LIGHT_CHANNEL_STREET;
+//   3. every light with a shade plane (shadeY) against the scene's own triangles: the plane sits 1 cm over the slab
+//      it hangs under, and every point on or over that slab which the slab hides from the bulb gets no light.
 // Usage: lighttest [--no-scene]. Exit code = number of failures.
 #include "interfaces.h"
 #include "shared/light_desc.h"
+#include "geometry/slab_shade.h"
 
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <vector>
 #include <windows.h>
 
 using namespace sw;
@@ -139,8 +144,221 @@ static void TestMaths()
             CHECK(Near(NumericFlux(L), LightFlux(L), 2e-3), "cone %.2f flux %g vs numeric %g", cc, LightFlux(L), NumericFlux(L));
         }
     }
+    // The shade plane (shadeY): bare below it, the full shade from one band above it, LightShade itself without one.
+    {
+        PointLight L = Bare(1.0f, 10.0f, 0.1f);
+        L.axis = {0, -1, 0};
+        L.coneCos = 0.5f;
+        L.coneSoft = 0.1f;
+        L.outside = 0.2f;
+        bool same = true;
+        const float dirs[4][3] = {{0, 1, 0}, {0, -1, 0}, {0.866f, -0.5f, 0}, {0.6f, 0.0f, 0.8f}};
+        for (const auto& d : dirs)
+            for (float y : {-3.0f, 0.0f, 0.004f, 2.0f, 40.0f})
+                same = same && std::bit_cast<uint32_t>(LightShadeAt(L, d[0], d[1], d[2], y)) ==
+                               std::bit_cast<uint32_t>(LightShade(L, d[0], d[1], d[2]));
+        CHECK(same, "shadeY 0 must give LightShade itself, bit for bit, at every height");
+        L.shadeY = 3.0f;
+        CHECK(LightShadeAt(L, 0, 1, 0, 2.9f) == 1.0f && LightShadeAt(L, 0, 1, 0, -5.0f) == 1.0f,
+              "a receiver below shadeY must see the bare light, got %g", LightShadeAt(L, 0, 1, 0, 2.9f));
+        CHECK(LightShadeAt(L, 0, 1, 0, 3.0f) == 1.0f, "a receiver at shadeY must still see the bare light");
+        CHECK(Near(LightShadeAt(L, 0, 1, 0, 3.0f + kLightShadeYBand), LightShade(L, 0, 1, 0), 1e-5) &&
+              LightShadeAt(L, 0, 1, 0, 3.1f) == LightShade(L, 0, 1, 0),
+              "a receiver above the band must see the full shade, got %g", LightShadeAt(L, 0, 1, 0, 3.0f + kLightShadeYBand));
+        CHECK(Near(LightShadeAt(L, 0, 1, 0, LightShadeSplitY(L)), 0.6, 1e-6), "the band's middle must be half shaded, got %g",
+              LightShadeAt(L, 0, 1, 0, LightShadeSplitY(L)));
+        // The fog splits its chord at LightShadeSplitY: over any span across the band, the hard split must carry the
+        // same weight as the band (the smoothstep is point-symmetric about the split).
+        double excess = 0.0, prev = 1.0;
+        bool monotonic = true;
+        const int n = 200000;
+        const double y0 = L.shadeY - 0.05, y1 = L.shadeY + 0.07, dy = (y1 - y0) / n;
+        for (int i = 0; i < n; ++i)
+        {
+            const double y = y0 + (i + 0.5) * dy;
+            const double shade = LightShadeAt(L, 0, 1, 0, static_cast<float>(y));   // 1 below, `outside` 0.2 above
+            excess += ((1.0 - shade) / 0.8 - (y >= LightShadeSplitY(L) ? 1.0 : 0.0)) * dy;
+            monotonic = monotonic && shade <= prev + 1e-7;
+            prev = shade;
+        }
+        CHECK(std::fabs(excess) < 2e-6, "the hard split at LightShadeSplitY must integrate like the band: %g m", excess);
+        CHECK(monotonic, "the shade must fade in monotonically across the band");
+    }
+    // The entrance canopy's shade (slab_shade.h on block_gen.cpp's slab: 2.8 x 1.5 m, soffit 2.62, top 2.78, bulb
+    // 0.5 m out at 2.42): soffit lit, slab top dark, the facade 0.3 m over the slab dark. It also matches the analytic
+    // cut of a centred bulb (the soft edge from the nearest edge's elevation to the far corners').
+    {
+        PointLight L = Bare(2.5f, 7.0f, 0.0f);
+        L.pos = {0.0f, 2.42f, -0.5f};
+        const geo::V3 outline[4] = {{-1.4f, 2.62f, 0.0f}, {-1.4f, 2.62f, -1.5f}, {1.4f, 2.62f, -1.5f}, {1.4f, 2.62f, 0.0f}};
+        geo::ShadeUnderSlab(L, outline, 0.16f, 2.62f);
+        auto at = [&](float x, float y, float z) {
+            const float dx = x - L.pos.x, dy = y - L.pos.y, dz = z - L.pos.z, l = std::sqrt(dx * dx + dy * dy + dz * dz);
+            return LightShadeAt(L, dx / l, dy / l, dz / l, y);
+        };
+        CHECK(Near(L.shadeY, 2.63, 1e-6), "the plane must sit 1 cm over the soffit, got %g", L.shadeY);
+        CHECK(at(0.0f, 2.62f, -0.5f) == 1.0f && at(1.2f, 2.62f, -1.4f) == 1.0f && at(-1.3f, 2.62f, -0.1f) == 1.0f,
+              "the soffit must see the bare bulb");
+        float top = 0.0f, facade = 0.0f;
+        for (float x = -1.4f; x <= 1.4f; x += 0.05f)
+            for (float z = -1.5f; z <= 0.0f; z += 0.05f) top = std::max(top, at(x, 2.78f, z));
+        for (float x = -1.4f; x <= 1.4f; x += 0.05f) facade = std::max(facade, at(x, 2.78f + 0.3f, 0.0f));
+        CHECK(top == 0.0f, "the slab top must get no light, got %g", top);
+        CHECK(facade == 0.0f, "the facade 0.3 m over the slab must get no light, got %g", facade);
+        const float rise = 0.2f, nearEdge = 1.0f, farCorner = std::hypot(1.0f, 1.4f);
+        const float cNear = -rise / std::hypot(rise, nearEdge), cFar = -rise / std::hypot(rise, farCorner);
+        // The fit tilts a little toward the wall (the outline is open on three sides, deeper in front than behind).
+        std::printf("  entrance canopy: fitted axis (%.4f %.4f %.4f), cone %.4f +- %.4f; analytic straight-down cut %.4f .. %.4f\n",
+                    L.axis.x, L.axis.y, L.axis.z, L.coneCos, L.coneSoft, cNear, cFar);
+        CHECK(L.axis.y < -0.985f && std::fabs(L.axis.x) < 1e-4f && L.coneCos - L.coneSoft >= cNear - 1e-4f &&
+              std::fabs(L.coneCos + L.coneSoft - cFar) < 0.02f,
+              "a centred bulb's fitted cone (%.4f +- %.4f) must stay near the slab's analytic cut (%.4f .. %.4f)", L.coneCos,
+              L.coneSoft, cNear, cFar);
+    }
     CHECK(Near(LightSourceRadius(Bare(1, 1, 0.16f), 0.18f), 0.16, 1e-6) && Near(LightSourceRadius(Bare(1, 1, 0), 0.18f), 0.18, 1e-6),
           "highlight size must use the radius, or the legacy size without one");
+}
+
+// ---- the shade plane against the scene's triangles ----------------------------------------------------------------
+struct Tri { double a[3], e1[3], e2[3], ny; };
+
+static double DotD(const double* a, const double* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+static void CrossD(const double* a, const double* b, double* c)
+{
+    c[0] = a[1] * b[2] - a[2] * b[1];
+    c[1] = a[2] * b[0] - a[0] * b[2];
+    c[2] = a[0] * b[1] - a[1] * b[0];
+}
+
+// First hit (Moller-Trumbore) along o + t d for t in (1e-5, tMax): distance, or -1. *ny: the triangle's |normal.y|.
+static double FirstHit(const std::vector<Tri>& tris, const double* o, const double* d, double tMax, double* ny)
+{
+    double best = -1.0;
+    for (const Tri& t : tris)
+    {
+        double p[3], q[3], s[3];
+        CrossD(d, t.e2, p);
+        const double det = DotD(t.e1, p);
+        if (std::fabs(det) < 1e-14) continue;
+        const double inv = 1.0 / det;
+        for (int k = 0; k < 3; ++k) s[k] = o[k] - t.a[k];
+        const double u = DotD(s, p) * inv;
+        if (u < 0.0 || u > 1.0) continue;
+        CrossD(s, t.e1, q);
+        const double v = DotD(d, q) * inv;
+        if (v < 0.0 || u + v > 1.0) continue;
+        const double dist = DotD(t.e2, q) * inv;
+        if (dist > 1e-5 && dist < tMax && (best < 0.0 || dist < best))
+        {
+            best = dist;
+            *ny = t.ny;
+        }
+    }
+    return best;
+}
+
+// Every light with a shade plane hangs under a real slab: cast up from the bulb, the first surface is a soffit
+// 1 cm under shadeY. Then down-rays over a 5 x 5 m grid find every top surface just over the plane whose segment to
+// the bulb first enters a horizontal underside (the slab or its drip edge, not a wall): those points, and the air
+// up to 2.5 m over them, must get no light from the bulb. Finally the directions that leave the slab's outline into
+// open space above the plane report how much of the bulb they keep (the cone's fit, not a pass/fail number).
+static void TestShadePlanes(const SceneGeometry& scene)
+{
+    int planes = 0;
+    for (size_t li = 0; li < scene.lights.size(); ++li)
+    {
+        const PointLight& L = scene.lights[li];
+        if (L.shadeY == 0.0f) continue;
+        ++planes;
+        const double c[3] = {L.pos.x, L.pos.y, L.pos.z};
+        const double reach = 4.5;
+        std::vector<Tri> tris;
+        for (size_t i = 0; i + 2 < scene.mesh.indices.size(); i += 3)
+        {
+            const float3& a = scene.mesh.vertices[scene.mesh.indices[i]].pos;
+            const float3& b = scene.mesh.vertices[scene.mesh.indices[i + 1]].pos;
+            const float3& d = scene.mesh.vertices[scene.mesh.indices[i + 2]].pos;
+            const double mn[3] = {std::min({a.x, b.x, d.x}) - c[0], std::min({a.y, b.y, d.y}) - c[1], std::min({a.z, b.z, d.z}) - c[2]};
+            const double mx[3] = {std::max({a.x, b.x, d.x}) - c[0], std::max({a.y, b.y, d.y}) - c[1], std::max({a.z, b.z, d.z}) - c[2]};
+            if (mn[0] > reach || mn[1] > reach || mn[2] > reach || mx[0] < -reach || mx[1] < -reach || mx[2] < -reach) continue;
+            Tri t{{a.x, a.y, a.z}, {b.x - a.x, b.y - a.y, b.z - a.z}, {d.x - a.x, d.y - a.y, d.z - a.z}, 0.0};
+            double n[3];
+            CrossD(t.e1, t.e2, n);
+            const double nl = std::sqrt(DotD(n, n));
+            if (nl < 1e-12) continue;
+            t.ny = std::fabs(n[1]) / nl;
+            tris.push_back(t);
+        }
+        double ny = 0.0;
+        const double up[3] = {0, 1, 0};
+        const double soffit = FirstHit(tris, c, up, 2.0, &ny);
+        CHECK(soffit > 0.0 && std::fabs(L.pos.y + soffit + geo::kShadePlaneAboveUnderside - L.shadeY) < 2e-3,
+              "light %zu: shadeY %.3f must sit 1 cm over the surface above the bulb (found at %.3f)", li, L.shadeY,
+              soffit > 0.0 ? L.pos.y + soffit : -1.0);
+        CHECK(LightShadeAt(L, 0, 1, 0, static_cast<float>(L.pos.y + soffit)) == 1.0f, "light %zu: the soffit must be lit", li);
+
+        // Over the slab.
+        int tested = 0, lit = 0;
+        float worst = 0.0f;
+        for (double gx = -2.5; gx <= 2.5; gx += 0.1)
+            for (double gz = -2.5; gz <= 2.5; gz += 0.1)
+            {
+                const double o[3] = {c[0] + gx, L.shadeY + 3.0, c[2] + gz}, down[3] = {0, -1, 0};
+                const double t = FirstHit(tris, o, down, 6.0, &ny);
+                if (t < 0.0) continue;
+                const double topY = o[1] - t;
+                if (topY < L.shadeY + kLightShadeYBand || topY > L.shadeY + 0.5) continue;
+                for (double h : {0.0, 0.1, 0.5, 2.5})
+                {
+                    const double pnt[3] = {o[0], topY + h + 1e-4, o[2]};
+                    double dir[3] = {pnt[0] - c[0], pnt[1] - c[1], pnt[2] - c[2]};
+                    const double len = std::sqrt(DotD(dir, dir));
+                    for (double& x : dir) x /= len;
+                    const double hit = FirstHit(tris, c, dir, len - 1e-3, &ny);
+                    if (hit < 0.0 || ny < 0.9 || c[1] + dir[1] * hit < L.pos.y + 0.05) continue;   // not under a slab
+                    const float sh = LightShadeAt(L, static_cast<float>(dir[0]), static_cast<float>(dir[1]),
+                                                  static_cast<float>(dir[2]), static_cast<float>(pnt[1]));
+                    ++tested;
+                    lit += sh > 0.0f ? 1 : 0;
+                    worst = std::max(worst, sh);
+                }
+            }
+        CHECK(tested >= 200, "light %zu: only %d points found over its slab", li, tested);
+        CHECK(lit == 0, "light %zu: %d of %d points that its slab hides still get light (worst shade %g)", li, lit, tested, worst);
+
+        // Open space above the plane, beyond the slab's outline: what the cone keeps of the bulb there (truth 1). And
+        // the directions the slab blocks, whose rays go on above the plane behind it (truth 0): what leaks there.
+        double keep = 0.0, leak = 0.0;
+        int open = 0, dark = 0, blocked = 0;
+        for (int az = 0; az < 360; az += 2)
+            for (int el = 1; el <= 45; ++el)
+            {
+                const double a = az * 3.14159265358979 / 180.0, e = el * 3.14159265358979 / 180.0;
+                const double dir[3] = {std::cos(e) * std::cos(a), std::sin(e), std::cos(e) * std::sin(a)};
+                const float sh = LightShade(L, static_cast<float>(dir[0]), static_cast<float>(dir[1]), static_cast<float>(dir[2]));
+                const double hit = FirstHit(tris, c, dir, reach, &ny);
+                if (hit >= 0.0)
+                {
+                    // On the slab (its soffit, drip edge or faces), not a wall under it: the rest of the ray is hidden.
+                    if (c[1] + dir[1] * hit >= L.shadeY - 0.07)
+                    {
+                        leak += sh;
+                        ++blocked;
+                    }
+                    continue;
+                }
+                if (c[1] + dir[1] * reach < L.shadeY + kLightShadeYBand) continue;   // still under the plane there
+                keep += sh;
+                dark += sh < 0.5f ? 1 : 0;
+                ++open;
+            }
+        std::printf("  light %zu at (%.2f %.2f %.2f): soffit %.3f, shadeY %.3f, cone %.4f +- %.4f; %d points over the slab "
+                    "dark (worst %g); %d open directions above the plane keep %.3f of the bulb on average, %d under half; "
+                    "%d directions into the slab leak %.3f\n",
+                    li, L.pos.x, L.pos.y, L.pos.z, L.pos.y + soffit, L.shadeY, L.coneCos, L.coneSoft, tested, worst, open,
+                    open ? keep / open : 0.0, dark, blocked, blocked ? leak / blocked : 0.0);
+    }
+    CHECK(planes > 0, "no light has a shade plane: the entrance canopies should");
 }
 
 static fs::path ExeDir()
@@ -211,6 +429,7 @@ static void TestScene()
     for (int c = 0; c < LIGHT_CHANNEL_COUNT; ++c) std::printf(" %d", perChannel[c]);
     std::printf("; brightest emitter %.0f\n", maxEmitter);
     CHECK(street > 0, "no light is on the street circuit (LIGHT_CHANNEL_STREET)");
+    TestShadePlanes(scene);
 }
 
 int main(int argc, char** argv)

@@ -106,5 +106,6 @@ constexpr float kGlasswareClear = 0.04f;
 constexpr float kGlasswareLiquid = 0.35f;
 constexpr float kGlasswareTulle = 0.75f;
 constexpr float kGlasswareOpal = 0.95f;
+constexpr float kGlasswareTulip = 0.99f;
 
 } // namespace sw::geo::interior

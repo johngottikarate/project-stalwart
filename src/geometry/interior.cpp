@@ -8,6 +8,7 @@
 #include "geometry/interior.h"
 #include "geometry/ao_bake.h"
 #include "geometry/interior_rooms.h"
+#include "shared/light_desc.h"
 #include <cmath>
 #include <cstdio>
 
@@ -275,7 +276,7 @@ void BuildInteriors(const Config& cfg, const std::vector<BlockInfo>& blocks, Mes
         for (const Room& r : plan.rooms) k.LayoutRaw(r.name + "_room", "room", r.inner.mn, r.inner.mx);
     }
 
-    // Lamps: both follow the hero window's on/off channel; the kitchen pendant casts the lamp shadow.
+    // The pendant and chandelier use separate switched channels.
     const float3 lampColour = cfg.Vec3("interior", "lamp_colour", {kDefaultLampColour[0], kDefaultLampColour[1], kDefaultLampColour[2]});
     PointLight kl{};
     kl.pos = F3(plan.xf.Point(kitchen.lamp));
@@ -284,27 +285,43 @@ void BuildInteriors(const Config& cfg, const std::vector<BlockInfo>& blocks, Mes
     kl.intensity = cfg.Num("interior", "lamp_intensity", 4.5f);
     kl.flickerChannel = static_cast<float>(LIGHT_CHANNEL_HERO);
     kl.indoor = 1.0f;
+    kl.radius = 0.028f;
+    kl.axis = {0, -1, 0};
+    kl.coneCos = 0.79f;
+    kl.coneSoft = 0.05f;
+    kl.outside = 0.5f;
+    kl.emitterTransmit = std::clamp(cfg.Num("interior", "lamp_emitter_transmit", 0.014f), 0.001f, 1.0f);
     kl.shadowSlot = cfg.Int("interior", "lamp_shadow", 1) != 0 ? 1.0f : 0.0f;   // engine's static lamp shadow cube
     scene.lights.push_back(kl);
     PointLight ll = kl;
-    ll.pos = F3(plan.xf.Point(living.lamp + V3{0, cfg.Num("interior", "living_light_above_hub", 0.08f), 0}));
     ll.range = cfg.Num("interior", "living_lamp_range", 3.2f);
-    ll.intensity = cfg.Num("interior", "living_lamp_intensity", 3.5f);
+    ll.intensity = cfg.Num("interior", "living_lamp_intensity", 3.5f) / 3.0f;
+    ll.flickerChannel = LIGHT_CHANNEL_LIVING;
+    ll.radius = 0.022f;
+    ll.axis = {0, 1, 0};
+    ll.coneCos = 0.70f;
+    ll.coneSoft = 0.15f;
+    ll.outside = 0.8f;
+    ll.emitterTransmit = std::clamp(cfg.Num("interior", "living_emitter_transmit", 0.02f), 0.001f, 1.0f);
     ll.shadowSlot = 0.0f;   // one shadow cube in the engine; kept short so it barely reaches past its walls
-    scene.lights.push_back(ll);
+    const uint64_t chandelierSeed = HashU(HashU(plan.seed, 2), 61);
+    const float startAngle = Hash01(chandelierSeed, 3) * 2.0f * kPi;
+    for (int arm = 0; arm < 3; ++arm)
+    {
+        const float angle = startAngle + static_cast<float>(arm) * (2.0f * kPi / 3.0f);
+        ll.pos = F3(plan.xf.Point(living.lamp + V3{0.24f * std::cos(angle), 0.095f, 0.24f * std::sin(angle)}));
+        scene.lights.push_back(ll);
+    }
 
     // Per-vertex indoor data (see the top of this file).
     const float rho = cfg.Num("interior", "bounce_albedo", 0.35f);
     float bounce[2];
-    // Light that leaves each fixture, relative to a bare bulb of the same intensity: the kitchen's opal bell
-    // passes about half outside its open rim (shaders/interior_mat.hlsli IM_OPAL_TRANSMIT, IM_BELL_RIM).
-    const float intens[2] = {kl.intensity * cfg.Num("interior", "lamp_flux_factor", 0.55f),
-                             ll.intensity * cfg.Num("interior", "living_lamp_flux_factor", 1.0f)};
+    const float flux[2] = {LightFlux(kl), 3.0f * LightFlux(ll)};
     for (int r = 0; r < 2; ++r)
     {
         const V3 e = plan.rooms[static_cast<size_t>(r)].inner.mx - plan.rooms[static_cast<size_t>(r)].inner.mn;
         const float area = 2.0f * (e.x * e.z + e.x * e.y + e.y * e.z);
-        bounce[r] = 4.0f * kPi * rho * intens[r] / (area * (1.0f - rho));
+        bounce[r] = rho * flux[r] / (area * (1.0f - rho));
     }
     float winArea[2] = {0, 0};
     for (const Opening& o : plan.openings)
@@ -329,7 +346,7 @@ void BuildInteriors(const Config& cfg, const std::vector<BlockInfo>& blocks, Mes
         const V3 c{0.5f * (r.inner.mn.x + r.inner.mx.x), r.inner.mn.y + kEyeHeight, 0.5f * (r.inner.mn.z + r.inner.mx.z)};
         scene.markers.push_back({"interior_" + r.name, F3(plan.xf.Point(c)), F3(toWindow)});
     }
-    std::printf("[interior] %s section %d floor %d: %zu verts, %zu tris, %zu pane verts made real, 2 lights\n", plan.block.c_str(),
+    std::printf("[interior] %s section %d floor %d: %zu verts, %zu tris, %zu pane verts made real, 4 lights\n", plan.block.c_str(),
                 plan.section, plan.floor, scene.mesh.vertices.size() - v0, tris, panes);
 }
 
