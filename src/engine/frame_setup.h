@@ -68,9 +68,17 @@ ViewOverride ReadView(const Config& cfg, const std::string& name, const SceneGeo
 // "ex,ey,ez,tx,ty,tz[,fov]"
 ViewOverride ParseCameraArg(const std::string& text);
 
+// The light buffer's size and the span [indoorBegin, indoorEnd) that holds every indoor light (begin == end: none).
+// FrameConstants.lightCount / indoorLightBegin / indoorLightEnd; indoor-only shader loops walk the span.
+struct LightCounts
+{
+    uint32_t count = 0, indoorBegin = 0, indoorEnd = 0;
+};
+LightCounts CountLights(const std::vector<PointLight>& lights);
+
 // Fills every FrameConstants field for this frame.
 FrameConstants BuildFrameConstants(const EngineSettings& s, const Director& director, const DirectX::XMFLOAT4X4& sunViewProj,
-                                   uint32_t lightCount, uint32_t width, uint32_t height, uint64_t frameIndex,
+                                   const LightCounts& lights, uint32_t width, uint32_t height, uint64_t frameIndex,
                                    const ViewOverride& view = {});
 
 } // namespace sw

@@ -174,8 +174,25 @@ ViewOverride ParseCameraArg(const std::string& text)
     return v;
 }
 
+LightCounts CountLights(const std::vector<PointLight>& lights)
+{
+    LightCounts c;
+    c.count = static_cast<uint32_t>(lights.size());
+    bool any = false;
+    for (uint32_t i = 0; i < c.count; ++i)
+    {
+        // ShadeLit skips indoor < 0.5, MirrorLights and interior_mat test indoor > 0.5 / < 0.5: count 0.5 as indoor so
+        // the span covers every light any indoor loop can use (a wider span costs iterations, never a difference).
+        if (lights[i].indoor < 0.5f) continue;
+        if (!any) c.indoorBegin = i;
+        c.indoorEnd = i + 1;
+        any = true;
+    }
+    return c;
+}
+
 FrameConstants BuildFrameConstants(const EngineSettings& s, const Director& director, const XMFLOAT4X4& sunViewProj,
-                                   uint32_t lightCount, uint32_t width, uint32_t height, uint64_t frameIndex,
+                                   const LightCounts& lights, uint32_t width, uint32_t height, uint64_t frameIndex,
                                    const ViewOverride& view)
 {
     FrameConstants fc = {};
@@ -210,7 +227,9 @@ FrameConstants BuildFrameConstants(const EngineSettings& s, const Director& dire
     fc.age = director.Age();
     fc.flicker = director.Flicker();
     fc.heroWindowOn = view.heroWindowOn >= 0.0f ? view.heroWindowOn : director.HeroWindowOn();
-    fc.lightCount = lightCount;
+    fc.lightCount = lights.count;
+    fc.indoorLightBegin = lights.indoorBegin;
+    fc.indoorLightEnd = lights.indoorEnd;
     fc.snowAmount = s.snow;
     fc.grainStrength = s.grain;
     fc.frameIndex = static_cast<float>(frameIndex % 16777216ull);

@@ -75,7 +75,7 @@ float3 NearestIndoorLamp(float3 wpos, out float3 lampPos)
     float best = 1e9;
     float3 col = 0;
     lampPos = wpos + float3(0, 1, 0);
-    [loop] for (uint i = 0; i < g.lightCount; ++i)
+    [loop] for (uint i = LightLoopBegin(true); i < LightLoopEnd(true); ++i)
     {
         if (lights[i].indoor < 0.5) continue;
         float3 dv = lights[i].pos - wpos;
@@ -98,7 +98,7 @@ int FixtureLamp(float3 wpos, int channel, out PointLight bulb)
     float best = 1e9;
     int owner = -1;
     bulb = (PointLight)0;
-    [loop] for (uint i = 0; i < g.lightCount; ++i)
+    [loop] for (uint i = LightLoopBegin(true); i < LightLoopEnd(true); ++i)
     {
         PointLight L = lights[i];
         if (L.indoor < 0.5 || int(L.flickerChannel) != channel) continue;
@@ -329,7 +329,7 @@ void ShadeInteriorMaterial(PixelIn pin, inout float3 albedo, inout float rough, 
 float3 FitterShadowFill(float3 wpos, float3 N)
 {
     StructuredBuffer<PointLight> lights = ResourceDescriptorHeap[SLOT_LIGHTS];
-    [loop] for (uint i = 0; i < g.lightCount; ++i)
+    [loop] for (uint i = LightLoopBegin(true); i < LightLoopEnd(true); ++i)
     {
         PointLight L = lights[i];
         if (L.shadowSlot < 0.5 || L.indoor < 0.5 || (g.debugLight >= 0 && int(i) != g.debugLight)) continue;

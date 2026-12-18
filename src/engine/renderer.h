@@ -109,6 +109,7 @@ private:
 
     ComPtr<ID3D12RootSignature> rootSig_;
     ComPtr<ID3D12PipelineState> psoShadow_, psoLampShadow_, psoScene_, psoSky_, psoTransparent_, psoPost_, psoBloom_;
+    ComPtr<ID3D12PipelineState> psoScenePrepass_;   // scene VS, no PS: depth for the EQUAL scene draw
 
     ComPtr<ID3D12Resource> backbuffers_[kFrames];
     ComPtr<ID3D12Resource> hdr_, depth_, shadowMap_;
@@ -125,6 +126,7 @@ private:
     D3D12_INDEX_BUFFER_VIEW ibv_ = {};
     uint32_t indexCount_ = 0;        // opaque triangles: shadow and scene passes
     uint32_t transparentCount_ = 0;  // after them in the same buffer: transparent pass only
+    uint32_t reversedStart_ = 0;     // after those: the opaque triangles in reverse order (shaded scene draw)
 
     ComPtr<ID3D12Resource> constants_;  // kFrames x 512 bytes, persistently mapped
     uint8_t* constantsPtr_ = nullptr;
