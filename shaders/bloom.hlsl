@@ -1,9 +1,5 @@
-// bloom.hlsl - bloom downsample, so the glare in post.hlsl reads smooth, fully covered images.
-//   pass 4: HDR frame -> 1/4 size. Keeps only the bright part (after exposure) and averages every
-//           source pixel, weighted down by brightness, so one very bright pixel can't flash alone.
-//   pass 5: 1/4 -> 1/16 size, plain box average.
-// Each output texel averages the 4x4 source block under it with four bilinear taps (each tap sits
-// on a pixel corner and so averages a 2x2 block), so a lit window can never fall between samples.
+// bloom.hlsl - smooth, overlapping downsample for both bloom scales.
+// Pass 4 extracts bright regions after exposure; pass 5 widens their spread.
 #include "common.hlsli"
 
 static const float BLOOM_THRESHOLD = 0.9;   // after exposure
@@ -38,21 +34,24 @@ float4 PSMain(BloomVSOut i) : SV_Target
     uint sw, sh;
     src.GetDimensions(sw, sh);
     const float2 srcSize = float2(sw, sh);
-    const float2 base = floor(i.pos.xy) * 4.0;
+    const float2 dstSize = max(float2(sw / 4u, sh / 4u), 1.0);
+    const float2 center = i.pos.xy / dstSize;
 
     float3 sum = 0;
     float wsum = 0;
-    [unroll] for (int y = 0; y < 2; ++y)
+    [unroll] for (int y = -1; y <= 1; ++y)
     {
-        [unroll] for (int x = 0; x < 2; ++x)
+        [unroll] for (int x = -1; x <= 1; ++x)
         {
-            float2 uv = (base + float2(1 + 2 * x, 1 + 2 * y)) / srcSize;
+            // Keep adjacent footprints overlapping and center the resampling grid
+            // across the whole frame, including sizes not divisible by sixteen.
+            float2 uv = center + float2(x, y) * (1.75 / srcSize);
             float3 c = src.SampleLevel(sClamp, uv, 0).rgb;
-            float w = 1.0;
+            float w = float((2 - abs(x)) * (2 - abs(y)));
             if (first)
             {
                 c = BrightPart(c * g.exposure);
-                w = 1.0 / (1.0 + FIREFLY_WEIGHT * Luma(c));
+                w /= 1.0 + FIREFLY_WEIGHT * Luma(c);
             }
             sum += c * w;
             wsum += w;
