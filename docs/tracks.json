@@ -18,14 +18,15 @@
           "*"
         ]
       },
-      "note": "Shared contract and integration: src/shared, src/interfaces.h, src/config.*, CMakeLists.txt, scene_build.cpp, the shader hooks, CI and process files."
+      "note": "Shared contract and integration: src/shared, src/interfaces.h, src/config.*, CMakeLists.txt, scene_build.cpp, the shader hooks, CI and process files. Mirrored-puddle contract (2026-12-18): src/shared/ppr_shared.h, FrameConstants.ppr, SceneGeometry::PuddlePlane, slots 24-26."
     },
     "engine": {
       "report": "docs/agent-reports/engine.md",
       "paths": [
         "src/engine/*",
         "tools/rendertest.py",
-        "tools/padtest.cpp"
+        "tools/padtest.cpp",
+        "shaders/reflect_plane.hlsl"
       ],
       "sections": {
         "data/scene.cfg": [
@@ -33,12 +34,14 @@
           "sky",
           "sun",
           "fog",
-          "textures"
+          "textures",
+          "ppr"
         ],
         "tools/tests.cfg": [
           "test.padtest"
         ]
-      }
+      },
+      "note": "Mirrored puddles (docs/design/puddles-ppr.md): shaders/reflect_plane.hlsl (ProjectCS, ResolveCS), the compute PSOs, the winner map and SceneHDR UAV, barriers, timers and the [ppr] settings."
     },
     "director": {
       "report": "docs/agent-reports/director.md",
@@ -212,7 +215,8 @@
         "tools/meshcheck.cpp",
         "tools/review/*",
         "data/realism_limits.cfg",
-        "docs/standards/*"
+        "docs/standards/*",
+        "tools/pprtest.cpp"
       ],
       "sections": {
         "data/scene.cfg": [
@@ -221,9 +225,11 @@
         ],
         "tools/tests.cfg": [
           "test.layoutcheck",
-          "test.meshcheck"
+          "test.meshcheck",
+          "test.pprtest"
         ]
-      }
+      },
+      "note": "Mirrored puddles: tools/pprtest.cpp tests src/shared/ppr_shared.h against a scalar reference; the puddle review cameras are [view.qa_ppr_*]."
     },
     "bake": {
       "report": "docs/agent-reports/bake.md",

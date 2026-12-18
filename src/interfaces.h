@@ -31,6 +31,15 @@ struct SceneGeometry
     struct Marker { std::string name; float3 pos; float3 normal; };
     std::vector<Marker> markers;
 
+    // Flat standing water that a planar reflection can mirror (docs/design/puddles-ppr.md). CPU only: the engine picks
+    // the one active plane ([ppr] plane) and sends it as FrameConstants.ppr.planeDisc. The track that builds a water
+    // disc pushes its record together with the mesh, from the same numbers. Empty: no puddle can reflect.
+    //   id      stable across runs with the same data/scene.cfg (e.g. "entrance_2_approach"); unique in the scene
+    //   center  disc centre; center.y is the exact water level the mesh was built at (world metres)
+    //   radius  the visible water disc's radius (metres), not the settled dip's
+    struct PuddlePlane { std::string id; float3 center; float radius = 0; };
+    std::vector<PuddlePlane> puddles;
+
     // Semantic layout for validation tools (world metres). The engine ignores it.
     // Box kinds: "room", "furniture", "appliance", "fixture", "clearance" (must stay empty: walking space,
     // door and drawer swings, chair pull-out), "parking_bay", "bin_area", "snow_store", "play_area".

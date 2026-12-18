@@ -46,7 +46,9 @@ foreach(tool ${SW_TOOLS})
 endforeach()
 
 # ---------------- Shaders (DXC from the Windows SDK) ----------------
-# Convention: shaders/<name>.hlsl defines VSMain and, unless it is depth-only, PSMain.
+# Convention: a graphics shader shaders/<name>.hlsl defines VSMain and, unless it is depth-only, PSMain; they build to
+# <name>.vs.cso / <name>.ps.cso. A compute shader defines one or more `void <Entry>CS(` entry points (e.g.
+# reflect_plane.hlsl ProjectCS, ResolveCS); each builds at cs_6_6 to <name>.<Entry>CS.cso.
 find_program(DXC dxc HINTS "$ENV{WindowsSdkVerBinPath}/x64" "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64" REQUIRED)
 set(SW_SHADER_OUT ${CMAKE_BINARY_DIR}/shaders)
 file(MAKE_DIRECTORY ${SW_SHADER_OUT})
@@ -56,20 +58,36 @@ set(SW_CSO)
 foreach(src ${SW_HLSL})
   get_filename_component(name ${src} NAME_WE)
   file(READ ${src} body)
-  set(stages vs)
+  # Each build is "<profile>|<entry>|<output suffix>".
+  set(builds)
+  string(FIND "${body}" "VSMain" has_vs)
+  if(NOT has_vs EQUAL -1)
+    list(APPEND builds "vs_6_6|VSMain|vs")
+  endif()
   string(FIND "${body}" "PSMain" has_ps)
   if(NOT has_ps EQUAL -1)
-    list(APPEND stages ps)
+    list(APPEND builds "ps_6_6|PSMain|ps")
   endif()
-  foreach(stage ${stages})
-    string(TOUPPER ${stage} STAGE)
-    set(out ${SW_SHADER_OUT}/${name}.${stage}.cso)
+  string(REGEX MATCHALL "void[ \t]+[A-Za-z0-9_]+CS[ \t]*\\(" cs_decls "${body}")
+  foreach(decl ${cs_decls})
+    string(REGEX REPLACE "void[ \t]+([A-Za-z0-9_]+CS)[ \t]*\\(" "\\1" entry "${decl}")
+    list(APPEND builds "cs_6_6|${entry}|${entry}")
+  endforeach()
+  if(NOT builds)
+    message(FATAL_ERROR "${src}: no VSMain, PSMain or <Entry>CS entry point")
+  endif()
+  foreach(build ${builds})
+    string(REPLACE "|" ";" parts "${build}")
+    list(GET parts 0 profile)
+    list(GET parts 1 entry)
+    list(GET parts 2 suffix)
+    set(out ${SW_SHADER_OUT}/${name}.${suffix}.cso)
     add_custom_command(OUTPUT ${out}
-      COMMAND ${DXC} -nologo -T ${stage}_6_6 -E ${STAGE}Main -HV 2021 -O3 -Zpr
+      COMMAND ${DXC} -nologo -T ${profile} -E ${entry} -HV 2021 -O3 -Zpr
               -I ${CMAKE_SOURCE_DIR}/src/shared -I ${CMAKE_SOURCE_DIR}/shaders
               -Fo ${out} ${src}
       DEPENDS ${src} ${SW_HLSLI}
-      COMMENT "dxc ${name}.${stage}")
+      COMMENT "dxc ${name}.${suffix}")
     list(APPEND SW_CSO ${out})
   endforeach()
 endforeach()

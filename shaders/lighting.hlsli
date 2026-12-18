@@ -88,7 +88,7 @@ Surface DefaultSurface()
 }
 
 // ---- debug views (DEBUG_* in shader_shared.h). Views below DEBUG_DIRECT belong to post: the scene renders normally.
-bool DebugScene()     { return g.debugView >= DEBUG_DIRECT && g.debugView < DEBUG_COUNT; }
+bool DebugScene()     { return g.debugView >= DEBUG_DIRECT && g.debugView <= DEBUG_ALBEDO; }  // not DEBUG_PPR_CONFIDENCE
 bool DebugKeepDirect()   { return !DebugScene() || g.debugView == DEBUG_DIRECT || g.debugView == DEBUG_SPECULAR; }
 bool DebugKeepIndirect() { return !DebugScene() || g.debugView == DEBUG_INDIRECT || g.debugView == DEBUG_SPECULAR; }
 bool DebugKeepEmissive() { return !DebugScene() || g.debugView == DEBUG_EMISSIVE; }
