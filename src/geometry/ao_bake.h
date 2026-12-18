@@ -1,10 +1,34 @@
 // ao_bake.h - baked per-vertex ambient visibility (the study's "occlusion stored with the mesh" idea).
 // Owned by the AO agent. Interface fixed by the coordinator; BuildScene() calls it last.
 #pragma once
+#include "geometry/geo_util.h"
 #include "interfaces.h"
+#include "geometry/light_bake.h"
 #include <cstddef>
+#include <memory>
 
 namespace sw::geo {
+
+struct MeshRayHit
+{
+    float distance = 0;
+    float u = 0, v = 0;       // weights of the second and third indexed vertices
+    uint32_t triangle = 0;   // index of the triangle in Mesh::indices (in groups of three)
+};
+
+// Immutable copy of the mesh acceleration data. Use unit ray directions and distances in metres.
+class MeshRayCaster
+{
+public:
+    explicit MeshRayCaster(const Mesh& mesh, bool omitEmitters = false);
+    ~MeshRayCaster();
+    bool Closest(V3 origin, V3 direction, float maxDistance, MeshRayHit& hit) const;
+    bool Occluded(V3 origin, V3 direction, float maxDistance) const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 struct AoSettings
 {

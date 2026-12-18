@@ -238,6 +238,7 @@ struct Bvh
 {
     std::vector<Node> nodes;
     std::vector<Tri> tris;
+    std::vector<uint32_t> sourceTriangles;
 };
 
 inline bool BoxHit(const Node& nd, V3 o, V3 inv, float tmax, float& tEntry)
@@ -253,7 +254,8 @@ inline bool BoxHit(const Node& nd, V3 o, V3 inv, float tmax, float& tEntry)
 
 // Returns the closest hit distance in (kTMin, tmax), or -1. With anyHit the first hit found is
 // returned (not necessarily the closest).
-float Trace(const Bvh& bvh, V3 o, V3 d, float tmax, bool anyHit)
+template<bool TrackHit = false>
+float Trace(const Bvh& bvh, V3 o, V3 d, float tmax, bool anyHit, MeshRayHit* details = nullptr)
 {
     if (bvh.nodes.empty()) return -1.0f;
     auto rcp = [](float v) { return 1.0f / (std::fabs(v) > 1e-20f ? v : std::copysign(1e-20f, v)); };
@@ -295,6 +297,8 @@ float Trace(const Bvh& bvh, V3 o, V3 d, float tmax, bool anyHit)
                     best = t;
                     hit = true;
                     if (anyHit) return best;
+                    if constexpr (TrackHit)
+                        *details = {t, u, v, bvh.sourceTriangles[nd.link + k]};
                 }
             }
         }
@@ -387,31 +391,25 @@ float BakeVertex(const Bvh& bvh, const BakeParams& bp, V3 pos, V3 nrm, uint64_t 
 using Clock = std::chrono::steady_clock;
 double Seconds(Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double>(b - a).count(); }
 
-AoStats BakeImpl(Mesh& mesh, const AoSettings& s, bool falloff, size_t* uniqueOut)
+Bvh BuildBvh(const Mesh& mesh, bool parallel, bool omitEmitters, bool keepSourceTriangles)
 {
-    const auto tStart = Clock::now();
-    AoStats st;
-    st.vertices = mesh.vertices.size();
-    st.triangles = mesh.indices.size() / 3;
-    if (uniqueOut) *uniqueOut = 0;
-    if (mesh.vertices.empty()) return st;
-
-    unsigned threads = s.threads > 0 ? static_cast<unsigned>(s.threads) : std::thread::hardware_concurrency();
-    threads = std::max(1u, threads);
-
-    // ---- 1. triangles ----
     const size_t nv = mesh.vertices.size();
+    const size_t triangleCount = mesh.indices.size() / 3;
     std::vector<Tri> raw;
     std::vector<V3> cen;
     std::vector<Box> boxes;
-    raw.reserve(st.triangles);
-    cen.reserve(st.triangles);
-    boxes.reserve(st.triangles);
+    std::vector<uint32_t> sourceTriangles;
+    raw.reserve(triangleCount);
+    cen.reserve(triangleCount);
+    boxes.reserve(triangleCount);
+    if (keepSourceTriangles) sourceTriangles.reserve(triangleCount);
     auto P = [&](uint32_t i) { const auto& p = mesh.vertices[i].pos; return V3{p.x, p.y, p.z}; };
-    for (size_t t = 0; t < st.triangles; ++t)
+    for (size_t t = 0; t < triangleCount; ++t)
     {
         uint32_t i0 = mesh.indices[3 * t], i1 = mesh.indices[3 * t + 1], i2 = mesh.indices[3 * t + 2];
         if (i0 >= nv || i1 >= nv || i2 >= nv) continue;
+        const uint32_t material = mesh.vertices[i0].material;
+        if (omitEmitters && (material == MAT_BULB || material == MAT_LAMP)) continue;
         V3 a = P(i0), b = P(i1), c = P(i2);
         V3 e1 = b - a, e2 = c - a;
         V3 cr = Cross(e1, e2);
@@ -422,6 +420,7 @@ AoStats BakeImpl(Mesh& mesh, const AoSettings& s, bool falloff, size_t* uniqueOu
         bx.Grow(a); bx.Grow(b); bx.Grow(c);
         boxes.push_back(bx);
         cen.push_back((a + b + c) * (1.0f / 3.0f));
+        if (keepSourceTriangles) sourceTriangles.push_back(static_cast<uint32_t>(t));
     }
 
     // ---- 2. BVH ----
@@ -432,12 +431,33 @@ AoStats BakeImpl(Mesh& mesh, const AoSettings& s, bool falloff, size_t* uniqueOu
         std::vector<uint32_t> idx(nt);
         for (uint32_t i = 0; i < nt; ++i) idx[i] = i;
         bvh.nodes.reserve(static_cast<size_t>(nt) * 2 / 3 + 16);
-        BuildInput in{cen.data(), boxes.data(), idx.data(), threads > 1};
+        BuildInput in{cen.data(), boxes.data(), idx.data(), parallel};
         BuildRec(in, 0, nt, 0, bvh.nodes);
         bvh.tris.resize(nt);
         for (uint32_t i = 0; i < nt; ++i) bvh.tris[i] = raw[idx[i]];
+        if (keepSourceTriangles)
+        {
+            bvh.sourceTriangles.resize(nt);
+            for (uint32_t i = 0; i < nt; ++i) bvh.sourceTriangles[i] = sourceTriangles[idx[i]];
+        }
     }
-    raw = {}; cen = {}; boxes = {};
+    return bvh;
+}
+
+AoStats BakeImpl(Mesh& mesh, const AoSettings& s, bool falloff, size_t* uniqueOut)
+{
+    const auto tStart = Clock::now();
+    AoStats st;
+    const size_t nv = mesh.vertices.size();
+    st.vertices = nv;
+    st.triangles = mesh.indices.size() / 3;
+    if (uniqueOut) *uniqueOut = 0;
+    if (nv == 0) return st;
+
+    unsigned threads = s.threads > 0 ? static_cast<unsigned>(s.threads) : std::thread::hardware_concurrency();
+    threads = std::max(1u, threads);
+
+    const Bvh bvh = BuildBvh(mesh, threads > 1, false, false);
     st.bvhNodes = bvh.nodes.size();
     st.bvhSeconds = Seconds(tStart, Clock::now());
 
@@ -532,6 +552,33 @@ AoStats BakeImpl(Mesh& mesh, const AoSettings& s, bool falloff, size_t* uniqueOu
 }
 
 } // namespace
+
+struct MeshRayCaster::Impl
+{
+    Impl(const Mesh& mesh, bool omitEmitters)
+        : bvh(BuildBvh(mesh, std::thread::hardware_concurrency() > 1, omitEmitters, true))
+    {
+    }
+
+    Bvh bvh;
+};
+
+MeshRayCaster::MeshRayCaster(const Mesh& mesh, bool omitEmitters)
+    : impl_(std::make_unique<Impl>(mesh, omitEmitters))
+{
+}
+
+MeshRayCaster::~MeshRayCaster() = default;
+
+bool MeshRayCaster::Closest(V3 origin, V3 direction, float maxDistance, MeshRayHit& hit) const
+{
+    return Trace<true>(impl_->bvh, origin, direction, maxDistance, false, &hit) > 0.0f;
+}
+
+bool MeshRayCaster::Occluded(V3 origin, V3 direction, float maxDistance) const
+{
+    return Trace(impl_->bvh, origin, direction, maxDistance, true) > 0.0f;
+}
 
 AoStats BakeAmbientVisibility(Mesh& mesh, const AoSettings& settings)
 {
