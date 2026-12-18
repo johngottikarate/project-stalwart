@@ -30,13 +30,8 @@ static const float IM_PARQUET_W = 0.07, IM_PARQUET_L = 0.35;
 static const float IM_GLASS_DUST = 0.035;        // base dust film on the panes (coverage)
 static const float IM_PANE_TRANSMISSION = 0.84;  // two panes of drawn glass, normal incidence
 static const float IM_GLASSWARE_LIQUID = 0.25, IM_GLASSWARE_TULLE = 0.5, IM_GLASSWARE_OPAL = 0.9;   // sub-kinds in .a
+static const float IM_GLASSWARE_TULIP = 0.98;
 static const float3 IM_DEFAULT_LAMP = float3(1.0, 0.56, 0.22);
-// Opal (milk) glass lampshade around the shadowed pendant (interior_parts.cpp PendantLamp). Opal glass passes
-// roughly half the light and scatters it almost uniformly; its luminance is that transmitted irradiance over pi.
-// The cap keeps the shade below the bulb's own emission (material.bulb emissive 6) so the bulb still reads
-// through the glass as the brightest point.
-static const float IM_OPAL_TRANSMIT = 0.5;
-static const float IM_OPAL_MAX = 3.0;
 // The bakelite fitter over the bulb (outer edge 0.056 m out, 0.090 m above the bulb centre) is the only opaque
 // part of the fixture near the light, so the shadow cube puts a hard-edged dark disc on the ceiling within
 // atan(0.056 / 0.090) of the vertical. A 56 mm bulb behind a 112 mm fitter leaves a true umbra only within about
@@ -45,11 +40,6 @@ static const float IM_OPAL_MAX = 3.0;
 static const float IM_FITTER_EDGE = 0.557;       // radians from the vertical
 static const float IM_FITTER_UMBRA = 0.21;
 static const float IM_FITTER_FLOOR = 0.35;
-// The bell is open below: direct light leaves unfiltered within atan(0.12 / 0.155) of straight down (the rim
-// seen from the bulb) and through the glass (IM_OPAL_TRANSMIT) everywhere else. The glass is transparent
-// geometry, so ShadeLit delivers the bare bulb in all directions; IndoorAmbient takes the glass's share back.
-static const float IM_BELL_RIM = 0.659;          // radians from straight down
-static const float IM_BELL_RIM_SOFT = 0.08;      // the bulb's size softens the rim's edge
 
 int InteriorPattern(float seed) { return int(floor(saturate(seed) * IM_PATTERN_SLOTS)); }
 
@@ -100,28 +90,28 @@ float3 NearestIndoorLamp(float3 wpos, out float3 lampPos)
     return col;
 }
 
-// Nearest indoor light: colour times switch state, and its intensity (luminous shades).
-float3 NearestIndoorLampI(float3 wpos, out float3 lampPos, out float intensity)
+// Fixture glass uses the nearest bulb on its own circuit. Lookup is independent of debug isolation,
+// so toggling one source cannot make another bulb take over the disconnected shade.
+int FixtureLamp(float3 wpos, int channel, out PointLight bulb)
 {
     StructuredBuffer<PointLight> lights = ResourceDescriptorHeap[SLOT_LIGHTS];
     float best = 1e9;
-    float3 col = 0;
-    intensity = 0;
-    lampPos = wpos + float3(0, 1, 0);
+    int owner = -1;
+    bulb = (PointLight)0;
     [loop] for (uint i = 0; i < g.lightCount; ++i)
     {
-        if (lights[i].indoor < 0.5) continue;
-        float3 dv = lights[i].pos - wpos;
+        PointLight L = lights[i];
+        if (L.indoor < 0.5 || int(L.flickerChannel) != channel) continue;
+        float3 dv = L.pos - wpos;
         float d2 = dot(dv, dv);
         if (d2 < best)
         {
             best = d2;
-            col = lights[i].color * LightFlicker(lights[i].flickerChannel);
-            lampPos = lights[i].pos;
-            intensity = lights[i].intensity;
+            owner = int(i);
+            bulb = L;
         }
     }
-    return col;
+    return owner;
 }
 
 // ---- surfaces -----------------------------------------------------------------------------
@@ -342,43 +332,17 @@ float3 FitterShadowFill(float3 wpos, float3 N)
     [loop] for (uint i = 0; i < g.lightCount; ++i)
     {
         PointLight L = lights[i];
-        if (L.shadowSlot < 0.5 || L.indoor < 0.5) continue;
+        if (L.shadowSlot < 0.5 || L.indoor < 0.5 || (g.debugLight >= 0 && int(i) != g.debugLight)) continue;
         float3 toP = wpos - L.pos;
         float d2 = dot(toP, toP);
-        float r2 = L.range * L.range;
-        if (d2 >= r2 || toP.y <= 0.0) return 0;
+        if (d2 >= L.range * L.range || toP.y <= 0.0) return 0;
         float fromVertical = atan2(length(toP.xz), toP.y);
         if (fromVertical >= IM_FITTER_EDGE) return 0;
-        float fill = lerp(IM_FITTER_FLOOR, 1.0, smoothstep(IM_FITTER_UMBRA, IM_FITTER_EDGE, fromVertical)) * IM_OPAL_TRANSMIT;
-        float win = saturate(1.0 - Sq(d2 / r2));
-        win *= win;
+        float fill = lerp(IM_FITTER_FLOOR, 1.0, smoothstep(IM_FITTER_UMBRA, IM_FITTER_EDGE, fromVertical));
         float3 Ldir = -toP * rsqrt(max(d2, 1e-6));
-        return L.color * (L.intensity * LightFlicker(L.flickerChannel) * win / max(d2, 0.04)) * saturate(dot(N, Ldir)) * fill;
-    }
-    return 0;
-}
-
-// Direct light of the shadowed pendant that the opal glass absorbs or turns back into the shade: subtracted
-// from what ShadeLit added for directions outside the bell's open rim.
-float3 OpalGlassLoss(Surface s, PixelIn pin, float3 V)
-{
-    StructuredBuffer<PointLight> lights = ResourceDescriptorHeap[SLOT_LIGHTS];
-    [loop] for (uint i = 0; i < g.lightCount; ++i)
-    {
-        PointLight L = lights[i];
-        if (L.shadowSlot < 0.5 || L.indoor < 0.5) continue;
-        float3 toL = L.pos - pin.wpos;
-        float d2 = dot(toL, toL);
-        float r2 = L.range * L.range;
-        if (d2 >= r2) return 0;
-        float dist = sqrt(d2);
-        float fromDown = acos(clamp(toL.y / max(dist, 1e-4), -1.0, 1.0));   // the point seen from the lamp, 0 = straight below
-        float covered = smoothstep(IM_BELL_RIM - IM_BELL_RIM_SOFT, IM_BELL_RIM + IM_BELL_RIM_SOFT, fromDown);
-        if (covered <= 0.0) return 0;
-        float win = saturate(1.0 - Sq(d2 / r2));
-        win *= win;
-        float3 E = L.color * (L.intensity * LightFlicker(L.flickerChannel) * win / max(d2, 0.04)) * LampShadow(pin.wpos, pin.Ng, 0);
-        return DirectBRDF(s, V, toL / max(dist, 1e-4), E, LIGHT_SOURCE_RADIUS / (2.0 * max(dist, 0.1))) * ((1.0 - IM_OPAL_TRANSMIT) * covered);
+        float beam = LightShadeAt(L, -Ldir.x, -Ldir.y, -Ldir.z, wpos.y);
+        return L.color * (L.intensity * LightFlicker(L.flickerChannel) * LightFalloff(L, d2) * beam) *
+               saturate(dot(N, Ldir)) * fill;
     }
     return 0;
 }
@@ -399,13 +363,14 @@ float3 IndoorAmbient(Surface s, PixelIn pin, float3 V)
     float3 sky = SkyRadiance(float3(0, 0.35, 0) + pin.Ng * 0.0 + normalize(float3(0, 0.35, -1)), max(levels - 3.0, 0.0));
     float3 day = sky * (pin.panelSize.y * 1.4 + 0.01);
     float3 E = (bounce + day) * lerp(0.25, 1.0, ao);
+    E = E * (1.0 - saturate(s.bake.a)) + s.bake.rgb;
     float3 c = diffAlb * E;
-    c += diffAlb * FitterShadowFill(pin.wpos, s.N);
-    c -= OpalGlassLoss(s, pin, V);
+    if (DebugKeepDirect()) c += diffAlb * FitterShadowFill(pin.wpos, s.N);
     // Glossy surfaces mirror the lit room: approximate it as a uniform environment of the bounce level.
     float NoV = max(dot(s.N, V), 1e-4);
     float3 F0 = lerp(s.f0.xxx, s.albedo, s.metal);
     float3 roomL = (bounce * 0.45 + day * 0.5);
+    roomL = roomL * (1.0 - saturate(s.bake.a)) + 0.48 * s.bake.rgb;
     c += roomL * EnvBRDFApprox(F0, s.rough, NoV) * SpecularOcclusion(NoV, ao, s.rough);
     if (pin.material == MAT_FABRIC)
     {
@@ -420,11 +385,45 @@ float3 IndoorAmbient(Surface s, PixelIn pin, float3 V)
 }
 
 // ---- transparent --------------------------------------------------------------------------
+float4 ShadeFixtureGlass(float3 wpos, float3 V, Surface s, float3 tint, bool tulip)
+{
+    PointLight bulb;
+    int owner = FixtureLamp(wpos, tulip ? LIGHT_CHANNEL_LIVING : LIGHT_CHANNEL_HERO, bulb);
+    float NoV = saturate(dot(s.N, V));
+    float F = FresnelSchlick(0.04.xxx, NoV).x;
+    float transmission = tulip ? 0.86 : 0.14;
+    float coverage = 1.0 - transmission * (1.0 - F);
+    float3 transmittedGlow = 0.0;
+    if (DebugKeepDirect() && g.debugView != DEBUG_SPECULAR &&
+        owner >= 0 && (g.debugLight < 0 || owner == g.debugLight))
+    {
+        float3 toGlass = wpos - bulb.pos;
+        float d2 = dot(toGlass, toGlass);
+        float3 fromBulb = toGlass * rsqrt(max(d2, 1e-8));
+        float beam = LightShadeAt(bulb, fromBulb.x, fromBulb.y, fromBulb.z, wpos.y);
+        float irradiance = bulb.intensity * LightFalloff(bulb, d2) * beam * abs(dot(s.N, fromBulb));
+        // The mesh represents transmission; this term is only its diffuse scatter. A shoulder
+        // preserves the thin tulip and opaque bell at the fixture's small near-field distances.
+        float scatter = irradiance * (tulip ? 0.055 : 0.36) / PI;
+        float shoulder = (tulip ? 0.65 : 2.4);
+        transmittedGlow = tint * bulb.color * LightFlicker(bulb.flickerChannel) *
+                          (scatter / (1.0 + scatter / shoulder)) * coverage;
+    }
+    s.albedo = 0.0;
+    s.rough = tulip ? 0.18 : 0.33;
+    // The captive bulb is already visible through the glass and supplies the scatter above.
+    // Reflection of the other bulbs is bounded by the same emitter cap as opaque materials.
+    float3 reflected = MirrorLights(s, wpos, V, true, owner);
+    return float4(transmittedGlow + reflected, coverage);
+}
+
 float4 ShadeTransparent(PixelIn pin, float3 V, float sunShadow, float3 albedo, float rough)
 {
     bool camFront = dot(pin.Ng, V) >= 0.0;
     float3 Nf = camFront ? pin.Ng : -pin.Ng;
     float fp = InteriorFootprint(pin.wpos, pin.Ng);
+    if (g.debugView == DEBUG_ALBEDO)
+        return float4(albedo * 0.5, 0.5);
 
     if (pin.material == MAT_GLASS)
     {
@@ -451,7 +450,9 @@ float4 ShadeTransparent(PixelIn pin, float3 V, float sunShadow, float3 albedo, f
             refl = SkyRadiance(R, 0.0) * horizon;
             Surface gs = DefaultSurface();
             gs.albedo = 0; gs.rough = 0.04; gs.N = N;
+            gs.specAA = 0.0;
             if (dot(pin.Ng, g.sunDir) > 0.0) refl += DirectBRDF(gs, V, g.sunDir, g.sunColor * sunShadow, 0.0) / max(F, 0.04);
+            refl += MirrorLights(gs, pin.wpos, V, false) / max(F, 0.04);   // street lamps as discs of their lens size
             dustLit = SkyRadiance(float3(0, 1, 0), max(SkyMipCount() - 3.0, 0.0)) * 0.45 + g.sunColor * saturate(dot(N, g.sunDir)) * sunShadow * 0.15;
         }
         else
@@ -460,7 +461,10 @@ float4 ShadeTransparent(PixelIn pin, float3 V, float sunShadow, float3 albedo, f
             float3 lampPos;
             float3 lamp = NearestIndoorLamp(pin.wpos, lampPos);
             float3 Ld = normalize(lampPos - pin.wpos);
-            refl = lamp * (0.06 + 2.0 * pow(saturate(dot(R, Ld)), 400.0));
+            // the room's bulbs mirrored in the night-black pane, each its real size (sphere lights, emitter cap)
+            Surface gs = DefaultSurface();
+            gs.albedo = 0; gs.rough = 0.04; gs.N = N; gs.indoor = true;
+            refl = lamp * 0.06 + MirrorLights(gs, pin.wpos, V, true) / max(F, 0.04);
             dustLit = lamp * 0.12 + SkyRadiance(float3(0, 1, 0), max(SkyMipCount() - 3.0, 0.0)) * 0.2;
         }
         float a = 1.0 - (1.0 - F) * IM_PANE_TRANSMISSION * (1.0 - dust);
@@ -478,22 +482,7 @@ float4 ShadeTransparent(PixelIn pin, float3 V, float sunShadow, float3 albedo, f
     float kind = pin.windowRect.a;
 
     if (kind >= IM_GLASSWARE_OPAL)
-    {
-        // Opal glass shade: the bulb's light scattered through the glass (both faces glow), a faint sheen of
-        // the room on the outside, nearly opaque.
-        float3 lampPos;
-        float I;
-        float3 lamp = NearestIndoorLampI(pin.wpos, lampPos, I);
-        float3 dv = lampPos - pin.wpos;
-        float d2 = max(dot(dv, dv), 0.0025);
-        float x = IM_OPAL_TRANSMIT * I / (PI * d2);
-        float3 glow = albedo * lamp * (x / (1.0 + x / IM_OPAL_MAX));
-        s.albedo = albedo;
-        s.rough = 0.3;
-        float3 amb = albedo * lamp * max(pin.panelSize.x, 0.0);   // the room's bounce light on the outside
-        float a = 0.92 + 0.06 * (1.0 - NoV);
-        return float4((glow + amb) * a + lamp * 0.05 * F, a);
-    }
+        return ShadeFixtureGlass(pin.wpos, V, s, albedo, kind >= IM_GLASSWARE_TULIP);
 
     if (kind >= IM_GLASSWARE_TULLE)
     {

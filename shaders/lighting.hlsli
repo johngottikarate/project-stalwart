@@ -26,6 +26,22 @@ static const float2 POISSON16[16] =
     float2( 0.6411,  0.7435), float2(-0.2771,  0.3679), float2( 0.9477, -0.3009), float2( 0.0857, -0.9804)
 };
 
+// Specular response per material (specular track, docs/agent-reports/specular.md):
+// - Sphere lights. Every point light is a sphere of radius LightSourceRadius (light_desc.h). Specular uses the point on
+//   the sphere nearest the reflected ray (representative point) and rescales the lobe by (a / a')^2, so a lamp mirrors as
+//   a disc of its real size on smooth surfaces and as a broad soft sheen on rough ones, with the same energy.
+// - Emitter cap. A reflection can never be brighter than the emitter it mirrors times Fresnel: the specular of each
+//   light is clamped to F * LightEmitterRadiance (the radiance scene.hlsl gives the visible bulb or lens). This is the
+//   physical bound, and it removes the single-pixel fireflies that bloom would otherwise smear into blocks.
+// - Specular anti-aliasing. Surface.specAA is the variance of the shading normal across the pixel, added to alpha^2
+//   (normal-distribution filtering after Kaplanyan et al. 2016 / Tokuyoshi and Kaplanyan 2019), so thin tubes, wires
+//   and bumpy normals widen their highlight instead of sparkling as the camera moves.
+// - Two lobes where a surface has two interfaces: a water film or glaze (coat: sharp, its own normal and f0) over a
+//   rougher base (broad). Light the coat reflects does not reach the base.
+// - Cloth: a sheen lobe (the inverted "Charlie" distribution of Estevez and Kulla 2017 with the Neubelt and Pettineo
+//   2013 visibility) instead of a GGX highlight.
+// - Metals: Schlick with an edge tint at 82 degrees (Hoffman's reparameterisation of Lazanyi's model), so aluminium and
+//   brass keep their slight darkening before the grazing white.
 struct Surface
 {
     float3 albedo;
@@ -37,6 +53,14 @@ struct Surface
     float  diffuseEnvBoost; // extra ambient scale (1 = none)
     bool   indoor;    // VF_INDOOR: lit only by indoor lights; the caller adds indoor ambient
     float4 bake;      // precomputed lighting at this pixel (bake.hlsli BakeDiffuse); 0 = none
+    float  specAA;    // normal variance over the pixel, added to alpha^2 (0 = none)
+    float  coat;      // coverage of a smooth top layer (water film, glaze) 0..1
+    float  coatRough; // its perceptual roughness
+    float  coatF0;    // its reflectance at normal incidence (water 0.02, glaze 0.045)
+    float3 coatN;     // its normal (water lies flatter than the bumps under it)
+    float  sheen;     // cloth sheen weight 0..1; > 0 replaces the GGX highlight of the base
+    float  sheenRough;// sheen lobe roughness (velvet ~0.3, cotton ~0.6)
+    float3 edgeTint;  // metals: reflectance at 82 degrees relative to Schlick's (1 = plain Schlick)
 };
 
 Surface DefaultSurface()
@@ -44,14 +68,36 @@ Surface DefaultSurface()
     Surface s;
     s.albedo = 0.5; s.rough = 0.8; s.metal = 0.0; s.f0 = 0.04;
     s.N = float3(0, 1, 0); s.occl = 1.0; s.diffuseEnvBoost = 1.0; s.indoor = false; s.bake = 0;
+    s.specAA = 0.0; s.coat = 0.0; s.coatRough = 0.05; s.coatF0 = 0.02; s.coatN = float3(0, 1, 0);
+    s.sheen = 0.0; s.sheenRough = 0.5; s.edgeTint = 1.0;
     return s;
 }
+
+// ---- debug views (DEBUG_* in shader_shared.h). Views below DEBUG_DIRECT belong to post: the scene renders normally.
+bool DebugScene()     { return g.debugView >= DEBUG_DIRECT && g.debugView < DEBUG_COUNT; }
+bool DebugKeepDirect()   { return !DebugScene() || g.debugView == DEBUG_DIRECT || g.debugView == DEBUG_SPECULAR; }
+bool DebugKeepIndirect() { return !DebugScene() || g.debugView == DEBUG_INDIRECT || g.debugView == DEBUG_SPECULAR; }
+bool DebugKeepEmissive() { return !DebugScene() || g.debugView == DEBUG_EMISSIVE; }
+float DebugDiffuseScale() { return g.debugView == DEBUG_SPECULAR ? 0.0 : 1.0; }
 
 // ---- BRDF -----------------------------------------------------------------------------
 float3 FresnelSchlick(float3 F0, float VoH)
 {
     float f = pow(1.0 - saturate(VoH), 5.0);
     return F0 + (1.0 - F0) * f;
+}
+
+// Schlick with a tint at mu = 1/7 (about 82 degrees): F = Schlick - a mu (1 - mu)^6 with a chosen so that
+// F(1/7) = tint * Schlick(1/7). tint 1 reproduces Schlick exactly.
+float3 FresnelEdgeTint(float3 F0, float3 tint, float VoH)
+{
+    const float mb = 1.0 / 7.0;
+    const float omb = 1.0 - mb;
+    float3 s82 = F0 + (1.0 - F0) * pow(omb, 5.0);
+    float3 a = s82 * (1.0 - tint) / (mb * pow(omb, 6.0));
+    float c = saturate(VoH);
+    float oc = 1.0 - c;
+    return saturate(F0 + (1.0 - F0) * pow(oc, 5.0) - a * c * pow(oc, 6.0));
 }
 
 float D_GGX(float NoH, float a)
@@ -69,22 +115,127 @@ float V_SmithApprox(float NoV, float NoL, float a)
     return 0.5 / max(gv + gl, 1e-5);
 }
 
-// Reflected radiance for one light with pi-premultiplied irradiance E (already times NoL? no).
+// Inverted (sheen) distribution of Estevez and Kulla 2017 and the cloth visibility of Neubelt and Pettineo 2013.
+float D_Sheen(float NoH, float a)
+{
+    float inv = 1.0 / max(a, 0.05);
+    float sin2 = saturate(1.0 - NoH * NoH);
+    return (2.0 + inv) * pow(sin2, 0.5 * inv) / (2.0 * PI);
+}
+float V_Sheen(float NoV, float NoL) { return 1.0 / max(4.0 * (NoL + NoV - NoL * NoV), 1e-4); }
+
+// GGX alpha of a perceptual roughness, widened by the pixel's normal variance.
+float SpecAlpha(float rough, float specAA)
+{
+    float a = max(rough * rough, 0.002);
+    return sqrt(min(a * a + specAA, 1.0));
+}
+
+// Normal-distribution filtering for specular anti-aliasing (Kaplanyan et al. 2016; Tokuyoshi and Kaplanyan 2019):
+// the change of the shading normal across the pixel is treated as extra slope variance and added to alpha^2, capped.
+// Call from uniform control flow (screen-space derivatives).
+static const float SPEC_AA_VARIANCE  = 0.15;   // screen-space variance scale (sigma^2 of the pixel filter)
+static const float SPEC_AA_THRESHOLD = 0.20;   // cap on the added alpha^2, so a tube's silhouette is not made matte
+float SpecularAAVariance(float3 N)
+{
+    float3 dx = ddx(N), dy = ddy(N);
+    return min(2.0 * SPEC_AA_VARIANCE * (dot(dx, dx) + dot(dy, dy)), SPEC_AA_THRESHOLD);
+}
+
+// Direction toward the point of a sphere (centre toL, radius r) nearest the ray R (Karis 2013, sign corrected).
+float3 SphereSpecDir(float3 toL, float3 R, float r)
+{
+    float3 centerToRay = dot(toL, R) * R - toL;
+    float len = length(centerToRay);
+    float3 p = toL + centerToRay * saturate(r / max(len, 1e-6));
+    // A receiver within the sphere can have its representative point at the receiver itself.
+    return dot(p, p) > 1e-8 ? normalize(p) : toL * rsqrt(max(dot(toL, toL), 1e-8));
+}
+
+// One GGX lobe for a light seen through the sphere: D * V * NoL with the sphere normalisation, F separately.
+float GGXSphereLobe(float3 N, float3 V, float3 Lc, float3 Ls, float a, float widen, out float VoH)
+{
+    float NoL = saturate(dot(N, Lc));
+    float3 halfDir = V + Ls;
+    float3 H = halfDir * rsqrt(max(dot(halfDir, halfDir), 1e-8));
+    float NoV = max(dot(N, V), 1e-4);
+    float NoH = saturate(dot(N, H));
+    VoH = saturate(dot(V, H));
+    float aw = saturate(a + widen);
+    float norm = (a / aw) * (a / aw);
+    return D_GGX(NoH, a) * V_SmithApprox(NoV, NoL, a) * norm * NoL;
+}
+
+// Reflected radiance of one light. toL: vector to the light centre; E: pi-premultiplied irradiance at the surface
+// (colour * intensity * falloff * shade * level); radius: emitter radius (0: a point); emit: radiance of the visible
+// emitter toward this surface (0: no cap). Diffuse uses the centre direction, specular the representative point.
+float3 LightBRDF(Surface s, float3 V, float3 toL, float3 E, float radius, float3 emit)
+{
+    float dist = length(toL);
+    float3 Lc = toL / max(dist, 1e-4);
+    float NoL = saturate(dot(s.N, Lc));
+    float widen = radius / (2.0 * max(dist, radius + 1e-3));
+
+    // base lobe: GGX, or cloth sheen
+    float3 F0 = lerp(s.f0.xxx, s.albedo, s.metal);
+    float3 spec = 0;
+    float3 Fb = 0;
+    if (NoL > 0.0)
+    {
+        float3 R = reflect(-V, s.N);
+        float3 Ls = radius > 0.0 ? SphereSpecDir(toL, R, radius) : Lc;
+        float VoH;
+        if (s.sheen > 0.0)
+        {
+            float3 H = normalize(V + Lc);
+            float NoV = max(dot(s.N, V), 1e-4);
+            float sh = D_Sheen(saturate(dot(s.N, H)), s.sheenRough) * V_Sheen(NoV, NoL) * NoL;
+            spec = s.sheen * sqrt(max(s.albedo, 0.0)) * sh;
+            Fb = s.sheen * 0.1;
+        }
+        else
+        {
+            float a = SpecAlpha(s.rough, s.specAA);
+            float lobe = GGXSphereLobe(s.N, V, Lc, Ls, a, widen, VoH);
+            Fb = s.metal > 0.0 ? FresnelEdgeTint(F0, lerp(1.0, s.edgeTint, s.metal), VoH) : FresnelSchlick(F0, VoH);
+            spec = lobe * Fb;
+        }
+    }
+    float3 diff = s.albedo * (1.0 - s.metal) * (1.0 - Fb) * NoL;
+
+    // coat lobe: water film or glaze over the base; what it reflects does not reach the base
+    float3 coatSpec = 0;
+    float Fc = 0;
+    if (s.coat > 0.0)
+    {
+        float NoLc = saturate(dot(s.coatN, Lc));
+        if (NoLc > 0.0)
+        {
+            float3 Rc = reflect(-V, s.coatN);
+            float3 Lsc = radius > 0.0 ? SphereSpecDir(toL, Rc, radius) : Lc;
+            float VoHc;
+            float lobe = GGXSphereLobe(s.coatN, V, Lc, Lsc, SpecAlpha(s.coatRough, s.specAA), widen, VoHc);
+            Fc = s.coat * FresnelSchlick(s.coatF0.xxx, VoHc).x;
+            coatSpec = lobe * Fc;
+        }
+        float NoVc = saturate(dot(s.coatN, V));
+        float through = 1.0 - s.coat * FresnelSchlick(s.coatF0.xxx, NoVc).x;
+        spec *= through;
+        diff *= through;
+    }
+
+    float3 specRad = PI * (spec + coatSpec) * E;
+    if (any(emit > 0.0))   // a mirror image is never brighter than its emitter times Fresnel
+        specRad = min(specRad, emit * max(max(Fb, Fc), 0.02));
+    return diff * E * DebugDiffuseScale() + specRad;
+}
+
+// Reflected radiance for one light with pi-premultiplied irradiance E arriving from the unit direction L.
+// alphaWiden: the old source-size widening (radius / (2 distance)), kept for callers outside this file.
 float3 DirectBRDF(Surface s, float3 V, float3 L, float3 E, float alphaWiden)
 {
-    float NoL = saturate(dot(s.N, L));
-    if (NoL <= 0.0) return 0;
-    float3 H = normalize(V + L);
-    float NoV = max(dot(s.N, V), 1e-4);
-    float NoH = saturate(dot(s.N, H));
-    float VoH = saturate(dot(V, H));
-    float a = max(s.rough * s.rough, 0.002);
-    a = saturate(a + alphaWiden);
-    float3 F0 = lerp(s.f0.xxx, s.albedo, s.metal);
-    float3 F = FresnelSchlick(F0, VoH);
-    float3 spec = D_GGX(NoH, a) * V_SmithApprox(NoV, NoL, a) * F;
-    float3 diff = s.albedo * (1.0 - s.metal) * (1.0 - F);
-    return (diff + PI * spec) * E * NoL;
+    // A distant source of angular radius ~2 alphaWiden: same as a sphere of that size at unit distance.
+    return LightBRDF(s, V, L, E, 2.0 * alphaWiden, 0.0);
 }
 
 // ---- sun shadow -----------------------------------------------------------------------
@@ -216,47 +367,108 @@ float3 AmbientLight(Surface s, float3 V, float3 Ngeo)
     float3 irr = lerp(g.groundColor, skyN, skyW);
     float3 diffuse = s.albedo * (1.0 - s.metal) * BakeOutdoorIrradiance(s.bake, irr * s.occl) * s.diffuseEnvBoost;
 
-    // Specular: roughness-chosen mip in the reflection direction.
+    // Specular: roughness-chosen mip in the reflection direction (alpha widened by the pixel's normal variance).
+    float roughAA = sqrt(SpecAlpha(s.rough, s.specAA));
     float3 R = reflect(-V, s.N);
-    float mip = sqrt(saturate(s.rough)) * max(levels - 4.0, 0.0);
+    float mip = sqrt(saturate(roughAA)) * max(levels - 4.0, 0.0);
     float3 env = SkyRadiance(R, mip);
     float horizon = saturate(1.0 + 1.2 * dot(R, Ngeo));
     horizon *= horizon;
     float urban = lerp(URBAN_HORIZON_OCCL, 1.0, smoothstep(-0.05, 0.45, R.y));
     float3 F0 = lerp(s.f0.xxx, s.albedo, s.metal);
-    float so = SpecularOcclusion(NoV, s.occl, s.rough);
-    float3 spec = env * EnvBRDFApprox(F0, s.rough, NoV) * (horizon * urban * so);
-    return diffuse + spec;
+    float so = SpecularOcclusion(NoV, s.occl, roughAA);
+    float3 envBRDF = s.sheen > 0.0 ? s.sheen * sqrt(max(s.albedo, 0.0)) * 0.12 * (1.0 - NoV) : EnvBRDFApprox(F0, roughAA, NoV);
+    float3 spec = env * envBRDF * (horizon * urban * so);
+
+    if (s.coat > 0.0)
+    {   // the film or glaze mirrors the sky sharply; what it reflects does not reach the base
+        float NoVc = max(dot(s.coatN, V), 1e-4);
+        float roughC = sqrt(SpecAlpha(s.coatRough, s.specAA));
+        float3 Rc = reflect(-V, s.coatN);
+        float hc = saturate(1.0 + 1.2 * dot(Rc, Ngeo));
+        float uc = lerp(URBAN_HORIZON_OCCL, 1.0, smoothstep(-0.05, 0.45, Rc.y));
+        float3 Ec = EnvBRDFApprox(s.coatF0.xxx, roughC, NoVc) * s.coat;
+        float3 envC = SkyRadiance(Rc, sqrt(saturate(roughC)) * max(levels - 4.0, 0.0));
+        float through = 1.0 - Ec.x;
+        spec = spec * through + envC * Ec * (hc * hc * uc * SpecularOcclusion(NoVc, s.occl, roughC));
+        diffuse *= through;
+    }
+    return diffuse * DebugDiffuseScale() + spec;
 }
 
 // ---- full direct + ambient ------------------------------------------------------------
-float3 ShadeLit(Surface s, float3 wpos, float3 Ngeo, float3 V, float sunShadow, float2 pixel = float2(0, 0))
+// The radiance a light's emitter shows toward wpos (light_desc.h), times level and shade: the cap for its reflection.
+float3 LightEmitCap(PointLight L, float level, float shade)
+{
+    float r = LightSourceRadius(L, LIGHT_SOURCE_RADIUS);
+    float tr = L.emitterTransmit > 0.0 ? L.emitterTransmit : 1.0;
+    return L.color * (L.intensity * level * shade * tr / (PI * r * r));
+}
+
+// One point light on a surface, as ShadeLit adds it (without the shadow cube): for callers that must add or remove
+// exactly what ShadeLit added for a light (e.g. light a shade glass takes back).
+float3 PointLightRadiance(Surface s, PointLight L, float3 wpos, float3 V)
+{
+    float3 toL = L.pos - wpos;
+    float d2 = dot(toL, toL);
+    float fall = LightFalloff(L, d2);
+    if (fall <= 0.0) return 0;
+    float3 Ldir = toL * rsqrt(max(d2, 1e-8));
+    float shade = LightShadeAt(L, -Ldir.x, -Ldir.y, -Ldir.z, wpos.y);
+    float level = LightFlicker(L.flickerChannel);
+    float3 E = L.color * (L.intensity * level * fall * shade);
+    return LightBRDF(s, V, toL, E, LightSourceRadius(L, LIGHT_SOURCE_RADIUS), LightEmitCap(L, level, shade));
+}
+
+// Specular images of every point light on one side of a pane (indoor or outdoor lights), with their real sizes and
+// the emitter cap: street lamps mirrored in window glass from outside, the room's bulbs in the night-black pane from
+// inside. s should be a smooth dielectric with albedo 0 (only the specular term is non-zero then).
+float3 MirrorLights(Surface s, float3 wpos, float3 V, bool indoorLights, int exclude = -1)
 {
     float3 c = 0;
-    // Sun (no light from behind the geometric surface).
-    // Interiors are behind solid walls: no sun and no sky ambient (indoor ambient comes from the caller).
-    if (!s.indoor && dot(Ngeo, g.sunDir) > 0.0)
-        c += DirectBRDF(s, V, g.sunDir, g.sunColor * sunShadow, 0.0);
-
+    if (!DebugKeepDirect()) return c;
     StructuredBuffer<PointLight> lights = ResourceDescriptorHeap[SLOT_LIGHTS];
     [loop] for (uint i = 0; i < g.lightCount; ++i)
     {
+        if (int(i) == exclude) continue;
         if (g.debugLight >= 0 && int(i) != g.debugLight) continue;
         PointLight L = lights[i];
-        if (s.indoor && L.indoor < 0.5) continue;  // street and stair lights stay outside
-        float3 toL = L.pos - wpos;
-        float d2 = dot(toL, toL);
-        float fall = LightFalloff(L, d2);          // light_desc.h: range window, sphere or legacy clamp
-        if (fall <= 0.0) continue;
-        float dist = sqrt(d2);
-        float3 Ldir = toL / max(dist, 1e-4);
-        float shade = LightShade(L, -Ldir.x, -Ldir.y, -Ldir.z);
-        float3 E = L.color * (L.intensity * LightFlicker(L.flickerChannel) * fall * shade);
-        if (L.shadowSlot > 0.5)
-            E *= LampShadow(wpos, Ngeo, pixel);
-        c += DirectBRDF(s, V, Ldir, E, LightSourceRadius(L, LIGHT_SOURCE_RADIUS) / (2.0 * max(dist, 0.1)));
+        if ((L.indoor > 0.5) != indoorLights) continue;
+        c += PointLightRadiance(s, L, wpos, V);
     }
-    if (!s.indoor)
+    return c;
+}
+
+float3 ShadeLit(Surface s, float3 wpos, float3 Ngeo, float3 V, float sunShadow, float2 pixel = float2(0, 0))
+{
+    float3 c = 0;
+    if (DebugKeepDirect())
+    {
+        // Sun (no light from behind the geometric surface). A disc of 0.27 degrees.
+        // Interiors are behind solid walls: no sun and no sky ambient (indoor ambient comes from the caller).
+        if (!s.indoor && dot(Ngeo, g.sunDir) > 0.0)
+            c += LightBRDF(s, V, g.sunDir, g.sunColor * sunShadow, 0.0047, 0.0);
+
+        StructuredBuffer<PointLight> lights = ResourceDescriptorHeap[SLOT_LIGHTS];
+        [loop] for (uint i = 0; i < g.lightCount; ++i)
+        {
+            if (g.debugLight >= 0 && int(i) != g.debugLight) continue;
+            PointLight L = lights[i];
+            if (s.indoor && L.indoor < 0.5) continue;  // street and stair lights stay outside
+            float3 toL = L.pos - wpos;
+            float d2 = dot(toL, toL);
+            float fall = LightFalloff(L, d2);          // light_desc.h: range window, sphere or legacy clamp
+            if (fall <= 0.0) continue;
+            float3 Ldir = toL * rsqrt(max(d2, 1e-8));
+            float shade = LightShadeAt(L, -Ldir.x, -Ldir.y, -Ldir.z, wpos.y);
+            float level = LightFlicker(L.flickerChannel);
+            float3 E = L.color * (L.intensity * level * fall * shade);
+            if (L.shadowSlot > 0.5)
+                E *= LampShadow(wpos, Ngeo, pixel);
+            c += LightBRDF(s, V, toL, E, LightSourceRadius(L, LIGHT_SOURCE_RADIUS), LightEmitCap(L, level, shade));
+        }
+    }
+    if (!s.indoor && DebugKeepIndirect())
         c += AmbientLight(s, V, Ngeo);
     return c;
 }

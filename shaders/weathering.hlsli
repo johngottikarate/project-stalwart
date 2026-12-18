@@ -229,6 +229,52 @@ void ShadeFrame(PixelIn pin, float3 texAlbedo, inout float3 albedo, inout float 
     metal = 0.0;
 }
 
+// ---- bark (MAT_BARK) ------------------------------------------------------------------
+// Procedural stem bark on the material's flat measured albedo ([material.bark] albedo, birch 0.22-0.55, Juola et al.
+// 2020). uv is metres: x around the stem (MeshBuilder::Tube arc length), y along it. Two cell layers whose coverage is
+// known in closed form, so the pattern's mean is a constant and dividing by it keeps the configured albedo exact:
+//   lenticels: thin dark dashes across the stem, one chance in two per 6 x 2.2 cm cell, length 0.3-0.9 of the cell,
+//              4 mm tall: mean coverage 0.5 * 0.6 * 0.18 = 0.054 at BARK_LENTICEL;
+//   rhytidome: dark, ragged, wider-than-tall scars (branch scars, cracks), one chance in BARK_PATCH_CHANCE per
+//              22 x 30 cm cell, half-axes 0.25-0.45 x 0.12-0.30 of the cell, edge broken by value noise: mean factor
+//              0.9683 (Monte Carlo of exactly this code, 600k samples; 0.9691 without the noise, in closed form).
+// Each layer fades to its own mean once its feature is under a pixel, so distant trees keep the same brightness.
+static const float BARK_LENTICEL     = 0.25;   // albedo factor inside a lenticel
+static const float BARK_PATCH        = 0.30;   // albedo factor inside a dark scar
+static const float BARK_PATCH_CHANCE = 0.30;
+static const float BARK_LENTICEL_MEAN = 1.0 - 0.054 * (1.0 - BARK_LENTICEL);  // 0.9595
+static const float BARK_PATCH_MEAN    = 0.9683;   // see above
+
+void ShadeBark(PixelIn pin, inout float3 albedo, inout float rough, float3 V)
+{
+    // pixel footprint in metres (60 degree vertical field of view; stretched at grazing angles)
+    float foot = length(pin.wpos - g.cameraPos) * 1.15 / max(g.screenSize.y, 1.0) / max(abs(dot(pin.Ng, V)), 0.25);
+
+    float2 q = pin.uv / float2(0.06, 0.022);
+    int2 c = int2(floor(q));
+    float2 f = q - floor(q);
+    float halfLen = lerp(0.15, 0.45, Hash2i(c + int2(5, 911)));
+    float2 ctr = float2(lerp(halfLen, 1.0 - halfLen, Hash2i(c + int2(77, 3))), lerp(0.2, 0.8, Hash2i(c + int2(13, 57))));
+    float dl = max(abs(f.x - ctr.x) / halfLen, abs(f.y - ctr.y) / 0.09);
+    float len = (Hash2i(c + int2(311, 17)) < 0.5 ? 1.0 : 0.0) * (1.0 - smoothstep(0.85, 1.15, dl));
+    float lent = lerp(lerp(1.0, BARK_LENTICEL, len), BARK_LENTICEL_MEAN, saturate((foot - 0.002) / 0.006));
+
+    float2 r = pin.uv / float2(0.22, 0.30) + 0.37;
+    int2 d = int2(floor(r));
+    float2 h = r - floor(r);
+    float2 ax = float2(lerp(0.25, 0.45, Hash2i(d + int2(41, 7))), lerp(0.12, 0.30, Hash2i(d + int2(3, 133))));
+    float2 mid = float2(lerp(ax.x, 1.0 - ax.x, Hash2i(d + int2(19, 29))), lerp(ax.y, 1.0 - ax.y, Hash2i(d + int2(61, 2))));
+    float dd = abs(h.x - mid.x) / ax.x + abs(h.y - mid.y) / ax.y + 0.6 * (VNoise(h * float2(9.0, 5.0) + float2(d) * 3.1) - 0.5);
+    float scar = (Hash2i(d + int2(7, 401)) < BARK_PATCH_CHANCE ? 1.0 : 0.0) * (1.0 - smoothstep(0.9, 1.1, dd));
+    float scarF = lerp(lerp(1.0, BARK_PATCH, scar), BARK_PATCH_MEAN, saturate((foot - 0.02) / 0.05));
+
+    // papery sheen variation along the stem and per tree; both average to 1
+    float sheet = lerp(0.92, 1.08, VNoise(pin.uv * float2(4.0, 1.5)));
+    float tree = lerp(0.88, 1.12, HashF(pin.seed + 0.71));
+    albedo *= sheet * tree * (lent / BARK_LENTICEL_MEAN) * (scarF / BARK_PATCH_MEAN);
+    rough = lerp(rough, 1.0, saturate(len + scar));
+}
+
 // ---- snow ------------------------------------------------------------------------------
 float SnowMaterialBias(uint mat)
 {
@@ -273,10 +319,17 @@ float ApplySnow(PixelIn pin, inout Surface s)
 float Porosity(uint mat)
 {
     if (mat == MAT_RUST_METAL || mat == MAT_FRAME) return 0.35;
-    if (mat == MAT_SEALANT) return 0.0;
+    if (mat == MAT_SEALANT || mat == MAT_PAINTED_METAL || mat == MAT_GLASS) return 0.0;
     return 1.0;
 }
 
+// Two interfaces once it is wet (Jensen et al. 1999, "Rendering of wet materials"): water in the pores darkens a porous
+// surface and smooths its grain a little, and the water film on top is a second, smooth interface (f0 0.02) with its
+// own flatter normal. The film is the sharp lobe that mirrors a street lamp as a streak; the grain under it keeps the
+// broad lobe, so damp asphalt shows both a tight reflection and a wide glow around it.
+static const float WET_FILM_ROUGH_DAMP = 0.22;  // film that only wets the grain (walls, thin damp patches)
+static const float WET_FILM_ROUGH_FULL = 0.09;  // continuous film on flat ground at full wetness
+static const float WATER_ROUGH         = 0.02;  // standing water, ripples come from the normal
 void ApplyWetness(PixelIn pin, inout Surface s, float snow, float cavity)
 {
     if (g.wetness <= 0.0) return;
@@ -284,7 +337,16 @@ void ApplyWetness(PixelIn pin, inout Surface s, float snow, float cavity)
     float wet = g.wetness * lerp(0.25, 1.0, up) * (1.0 - snow);
     float por = Porosity(pin.material);
     s.albedo *= lerp(1.0, 0.62, wet * por);
-    s.rough = lerp(s.rough, s.rough * lerp(0.75, 0.45, up), wet);
+    s.rough = lerp(s.rough, s.rough * lerp(0.92, 0.8, up), wet * por);
+
+    // the film: continuous on flat ground and on sealed paint (water sheets and beads), patchy on walls
+    float film = wet * lerp(0.45, 1.0, up) * lerp(1.0, 0.8, por);
+    float filmRough = lerp(WET_FILM_ROUGH_DAMP, WET_FILM_ROUGH_FULL, saturate(wet * up));
+    float3 filmN = normalize(lerp(s.N, pin.Ng, 0.5 * up));   // water levels the bumps it covers
+    s.coatRough = lerp(s.coatRough, filmRough, film * (1.0 - s.coat));
+    s.coatF0 = lerp(s.coatF0, 0.02, film * (1.0 - s.coat));
+    s.coatN = normalize(lerp(s.coat > 0.0 ? s.coatN : filmN, filmN, film));
+    s.coat = max(s.coat, film);
 
     if (pin.material == MAT_ASPHALT || pin.material == MAT_DIRT)
     {
@@ -293,16 +355,73 @@ void ApplyWetness(PixelIn pin, inout Surface s, float snow, float cavity)
         float thr = 1.0 - g.wetness * PUDDLE_COVER;
         float edge = smoothstep(thr - 0.05, thr, pn);
         float puddle = smoothstep(thr, thr + 0.025, pn) * (1.0 - snow);
-        // damp ring around the water
+        // damp ring around the water: darker, the film closes up
         s.albedo *= lerp(1.0, 0.8, edge * (1.0 - snow));
-        s.rough = lerp(s.rough, s.rough * 0.6, edge);
-        // standing water: dark, mirror-like, flat
+        s.coatRough = lerp(s.coatRough, WET_FILM_ROUGH_FULL, edge);
+        // standing water: the asphalt under it is dark and its own reflection is lost in the water (f0 to 0)
         s.albedo = lerp(s.albedo, s.albedo * 0.35, puddle);
-        s.rough = lerp(s.rough, 0.025, puddle);
-        s.f0 = lerp(s.f0, 0.02, puddle);
+        s.f0 = lerp(s.f0, 0.0, puddle);
         float rip = VNoise(xz * 9.0 + g.time * 0.3) - 0.5;
         float3 nWater = normalize(pin.Ng + float3(rip, 0, -rip) * 0.015);
-        s.N = normalize(lerp(s.N, nWater, puddle));
+        s.coat = lerp(s.coat, 1.0, puddle);
+        s.coatRough = lerp(s.coatRough, WATER_ROUGH, puddle);
+        s.coatN = normalize(lerp(s.coatN, nWater, puddle));
+    }
+}
+
+// ---- per-material specular (specular track; sources in docs/agent-reports/specular.md) ----------------------------
+static const float GLAZE_F0      = 0.045;  // glazed ceramic and vitreous enamel: glass, n about 1.53
+static const float GLAZE_HAZE_F0 = 0.012;  // the body's broad haze under the glaze (orange peel, crazing)
+static const float GLAZE_HAZE_ROUGH = 0.45;
+static const float ICE_F0        = 0.018;  // n 1.31
+
+// Sets the specular model of a surface after its material shading: glaze as a sharp coat over a broad haze, sheen for
+// cloth, the edge tint of metals, water and ice. Called by scene.hlsl before snow and wetness (which add the film).
+void MaterialSpecular(PixelIn pin, inout Surface s, float3 V)
+{
+    uint m = pin.material;
+    if (m == MAT_TILE || m == MAT_ENAMEL)
+    {   // glazed where the material shading left it smooth; grout and enamel chips (rough) are bare body
+        float glaze = saturate((0.5 - s.rough) / 0.3);
+        s.coat = glaze;
+        s.coatF0 = GLAZE_F0;
+        s.coatRough = max(s.rough, 0.03);
+        s.coatN = s.N;
+        s.f0 = lerp(s.f0, GLAZE_HAZE_F0, glaze);
+        s.rough = lerp(s.rough, GLAZE_HAZE_ROUGH, glaze);
+    }
+    else if (m == MAT_FABRIC || m == MAT_CLOTH)
+    {   // fibres: grazing sheen, no microfacet highlight. Pile (carpet) is the most velvet-like.
+        int pat = int(floor(saturate(pin.seed) * 16.0));
+        float w = 0.4, r = 0.5;
+        if (m == MAT_FABRIC)
+        {
+            if (pat == 2)      { w = 0.9; r = 0.35; }   // knotted pile carpet
+            else if (pat == 4) { w = 0.5; r = 0.55; }   // boucle upholstery
+            else if (pat == 3) { w = 0.3; r = 0.65; }   // printed cotton
+        }
+        else { w = 0.35; r = 0.6; }                     // laundry, tarps
+        s.sheen = w;
+        s.sheenRough = r;
+        s.f0 = 0.0;
+    }
+    else if (s.metal > 0.0)
+    {   // aluminium, steel and chrome dip slightly before the grazing white; brass and bronze much less
+        float3 a = s.albedo;
+        float sat = max(a.r, max(a.g, a.b)) - min(a.r, min(a.g, a.b));
+        s.edgeTint = lerp(float3(0.9, 0.9, 0.92), float3(0.98, 0.97, 0.95), saturate(sat * 2.5));
+        s.rough = max(s.rough, 0.06);
+    }
+    else if (m == MAT_SNOW)
+    {
+        int kind = (int)round(pin.extra.y);
+        if (kind == 2)
+        {   // standing water in a settled dip: the water surface is the reflector
+            s.coat = 1.0; s.coatF0 = 0.02; s.coatRough = WATER_ROUGH; s.coatN = s.N;
+            s.f0 = 0.0; s.rough = 0.6; s.N = pin.Ng;
+        }
+        else if (kind == 3)
+            s.f0 = ICE_F0;
     }
 }
 
