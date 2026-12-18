@@ -39,7 +39,7 @@ New ideas go into the next milestone, not into this one, unless the owner asks f
 
 **3. Automatic gates**
 - [ ] `run_tests` green in CI, including `meshcheck`, `layoutcheck` and `interiortest` with zero findings.
-- [x] `rendertest.py` is byte-identical at fixed time (shot 2 at 2 and 5 warm-up frames), and the light switches remove exactly their light. All 20 switch-off frames matched independently baked drop references on `598c34d`. Defaults matched main in 16/20 views. Four views differ by at most one 8-bit channel code. See `docs/design/light-circuits.md`.
+- [x] `rendertest.py` is byte-identical at fixed time (shot 2 at 2 and 5 warm-up frames), and the light switches remove exactly their light. All 20 switch-off frames matched independently baked drop references on `598c34d`. Defaults matched main in 16/20 views. Four views differ by at most one 8-bit channel code. See `docs/design/light-circuits.md`. Re-checked on main 633571d (claude-1, 2026-12-18): switch-off 20/20 exact; the same 4 views differ by one code at 10.5 s (2-8 px of 1.44 M); lookdiff at each view's own time is exact on all 21 views. Owner (2026-12-18): accepted; hunt the cause again only if it is noticeable in game.
 - [ ] Every visual track's report cites its research (check 7) and answers the ingenuity questions.
 
 **4. Performance, measured on hardware, not assumed**
