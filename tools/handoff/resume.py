@@ -63,6 +63,8 @@ def activity_lines():
         text = read(hb)
         agent = re.search(r"^agent:\s*(.*)$", text, re.M)
         track = re.search(r"^track:\s*(.*)$", text, re.M)
+        acct = re.search(r"^account:\s*(.*)$", text, re.M)
+        acct = acct.group(1).strip() if acct and acct.group(1).strip() != "-" else ""
         last = re.search(r"^last:\s*(.*)$", text, re.M)
         try:
             ts = datetime.datetime.fromisoformat(last.group(1).strip()).timestamp()
@@ -71,6 +73,7 @@ def activity_lines():
         m = age_min(ts)
         if m <= ACTIVE_WINDOW_MIN:
             out.append(f"ACTIVE  {agent.group(1).strip() if agent else hb.stem}"
+                       f"{' on ' + acct if acct else ''}"
                        f" (track {track.group(1).strip() if track else '-'}): last heartbeat {m:.0f} min ago")
     return out
 

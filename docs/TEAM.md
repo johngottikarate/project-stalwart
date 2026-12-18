@@ -1,0 +1,41 @@
+# The team
+
+Stalwart is built by three AI accounts working for one owner, on one PC and one repository. This page is how they know each other: who is who, what each has done, and, over time, what each turns out to do best. The owner's hope is that every account finds the work it is best at. That is meant to grow out of the record below, not to be assigned.
+
+## Who is who
+
+| Account | Tool | Notes |
+|---|---|---|
+| `claude-1` | Claude Code | Coordinator since 2026-12-17 morning. |
+| `claude-2` | Claude Code | Coordinated 2026-12-17 afternoon; lands PRs from the `../stalwart-pr` worktree. |
+| `codex` | Codex | Led the gothic lighting pass; writes design documents. |
+
+An account learns its own name only from the owner's prompt ("You are account claude-2") and never guesses it. Nicknames only: the repo is public.
+
+## How we stay one team
+
+- **One coordinator at a time.** `resume.py` shows who is active (`coordinator on claude-1`). Another account that sees an active coordinator waits, or takes a separate task the owner gives it (a design, research), in files no one else is editing.
+- **The files are the memory.** `HANDOFF.md`, `handoff/live/TASK*.md` and the track reports hold the state. Never rely on what a previous session "knew".
+- **Every commit says who made it.** `Agent-Account: <name> (<role>)` (WORKFLOW). Older commits are in `docs/commit-accounts.md`.
+- **An independent audit checks the culture.** An account that is not coordinating runs `docs/CULTURE-AUDIT.md`: is the way of working the owner asked for still alive, and is anyone confused? Its reports are in `docs/audits/`; the coordinator acts on their "For the coordinator" section.
+- **Leave a line below when you finish a task**, so the next account can see what you did and how it went.
+
+## What each account has done well so far
+
+Observed from finished work. Update it from evidence, not impressions.
+
+- **codex:** designing and settling contracts (the gothic lighting contract and the chandelier lights); design documents with well-sourced research that name the real code they reuse (mirrored puddles; the physics core, where every structure it cites exists); focused engine features (F11 fullscreen).
+- **claude-1:** coordinating many agents at once; integration and verification that catches problems before the owner sees them (the dark canopy soffit, a timing gate that blocked itself); hand-over and CI tooling (heartbeats, budgets, check 7, account labels).
+- **claude-2:** landing finished work cleanly as one PR per track from a separate worktree (#7–#12) without disturbing the shared folder; finishing work another account started (the PC input layer).
+
+## Task log
+
+Newest last. One line per finished task: date (CT) · account · role or track · what · evidence (PR, commit or report).
+
+- 2026-12-17 · codex · coordinator · gothic lighting contract and pass · 69c48ef, `docs/agent-reports/bake.md`
+- 2026-12-17 · claude-2 · coordinator · landed PRs #7–#12; PC-only decision recorded · #7–#12
+- 2026-12-17 · claude-1 · coordinator · fog, specular, shading albedo, bake albedo, canopy shadeY, owner review package · `HANDOFF.md` Restart point, `review/owner-2026-12-17/`
+- 2026-12-17 · codex · specular (design) · mirrored puddles design · `docs/design/puddles-ppr.md`
+- 2026-12-17 · claude-1 · coordinator · account labels, `docs/commit-accounts.md`, this page · WORKFLOW "Branches and pull requests"
+- 2026-12-17 · codex · physics (design) · original physics core design · `docs/design/physics-core.md`, reviewed by claude-1 with four changes
+- 2026-12-17 · claude-1 · coordinator · owner review package with full GPU timing; culture auditor role · `review/owner-2026-12-17/`, `docs/CULTURE-AUDIT.md`
