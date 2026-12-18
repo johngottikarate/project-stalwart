@@ -89,7 +89,7 @@ and a concise final message.
 - Every commit names its author with a trailer: `Co-Authored-By: <AI model> <address>`, `AI-Agent: <name>` or `Human-Only: yes`.
 - An AI commit also names the owner's account it came from, with its role: `Agent-Account: claude-1 (coordinator)`. The owner has four: `claude-1`, `claude-2`, `claude-3` (from 2026-12-18) and `codex`, which the owner plans to retire later. The owner tells each session which one it is in the prompt that starts it ("You are account claude-2."); a session never guesses. Nicknames only: the repo is public, so never an email or real account name. Pass the same name to the checkpoint heartbeat (`--account <name>` or `STALWART_ACCOUNT`), so `resume.py` shows which account's agent is working. CI reports a missing or unknown account as a warning. Commits from before this rule are attributed in `docs/commit-accounts.md` (history is not rewritten).
 - When you finish a task, add one line to the task log in `docs/TEAM.md` (date CT · account · role or track · what · evidence). That page is how the accounts know each other and, over time, what each does best.
-- Pushing, merging and changing GitHub settings need the owner's go-ahead (HANDOFF rules).
+- Changing GitHub settings needs the owner's go-ahead. Pushing and merging do not (owner, 2026-12-18): the coordinator pushes a branch, opens its PR and turns on auto-merge once it has reviewed the diff and `run_tests`, `check_pr` and `check_pr_test` pass. The PR merges only when CI passes; a failed CI blocks it. A task agent never pushes; it reports to the coordinator.
 
 ## What CI enforces (`.github/workflows/ci.yml`)
 

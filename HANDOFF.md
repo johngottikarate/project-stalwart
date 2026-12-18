@@ -1,7 +1,7 @@
 # Stalwart: handoff
 
 The project is shared across three AI accounts. Read this first, then `docs/ARCHITECTURE.md` and `docs/WORKFLOW.md` (how sessions coordinate subagents, track ownership in `docs/tracks.json`, branches, pull requests and the CI checks).
-The default branch is `main`. [Project repository](https://github.com/johngottikarate/xbox-cli-demo)
+The default branch is `main`. [Project repository](https://github.com/johngottikarate/project-stalwart) (renamed from `xbox-cli-demo` 2026-12-18; the old address forwards)
 Reuse the local asset cache. If it is missing, ask the owner before running `python -I tools/fetch_assets.py`.
 Update it at the end of every session (what changed, what's verified, the restart point) and commit it.
 Older checkpoints and the NVIDIA study checkpoint are in `docs/handoff-archive.md`, which is history only. The study's companion folder has its own `HANDOFF.md`.
@@ -14,6 +14,7 @@ Milestone 1 is done when every line below is true. Then its polishing stops and 
 - the physics core;
 - more of the district: more flats, the other entrances, the second block;
 - the seeded world;
+- the game's real name (owner, 2026-12-18): "Stalwart" is a working title for project Stalwart. Renaming touches the code, `stalwart.exe`, the docs and every agent's instructions, so it is a task of its own;
 - new weather;
 - the Xbox run, paused (owner, 2026-12-17): PC only until the owner sets up a registered business and domain for ID@Xbox. The GDK port stopped after phase 1 (input interface, `STALWART_PLATFORM` option); `gdk_desktop`/`gdk_xbox` stay unbuilt stubs.
 
@@ -207,13 +208,13 @@ Build effects that share scene data and produce visible consequences for one ano
 
 - First run `python -I tools/handoff/resume.py`: it prints the interrupted task's notes (`handoff/live/TASK.md`) and the current state, and takes a fresh checkpoint.
 - Start with `git status --short --branch`, recent commits and the remote branch tip. Inspect staged changes, unstaged changes and untracked source files before changing branches or restarting a track. Compare the handoff with the files, build and test results.
-- Save a recoverable checkpoint of unfinished edits before a Git operation that could affect them. Include untracked source files. Ask the owner before discarding work, rewriting shared history or pushing changes.
+- Save a recoverable checkpoint of unfinished edits before a Git operation that could affect them. Include untracked source files. Ask the owner before discarding work or rewriting shared history. Pushing a reviewed branch that passes the three checks and turning on its auto-merge need no question (owner, 2026-12-18): CI gates the merge.
 - Give each subagent a base commit, its own files and a concrete completion check. Keep shared interfaces under the coordinator. At a pause, each track records its changed files, verification results, known gaps and next command or exact restart point.
 - For independent work, keep the split used during recovery. Assign render and performance work, focused tests, and source or geometry review to separate subagents. The coordinator integrates and verifies the full scene, then updates this handoff.
 - Verify the integrated build with `SW_DEV_STUBS=OFF` and an empty `SW_EXTRA_SOURCES` before marking a track complete. Record the commit, build configuration, tests and renders actually checked. Keep preview output, credentials and NVIDIA research materials out of commits.
 
 - **References first, every time.** Before building anything visual (geometry, shaders, props, interiors, layout, lighting), look up real-world references online, such as photos and descriptions of Soviet microdistricts, panel blocks, courtyards and monuments. Base the work on them and paraphrase. Cite the sources (URL plus what each told you) in that track's `docs/agent-reports/*.md`. Put this as step 1 in every subagent brief too. The owner isn't an artist and wants a natural, real-world look, not something invented from scratch.
 - Original code, names, text and assets only. Never add NVIDIA study material, decompiled code or demo files.
-- Ask the owner before downloads, installs, deletions, pushes, or `xbox` commands that change anything.
+- Ask the owner before downloads, installs, deletions, or `xbox` commands that change anything. Pushes and merges: see rule 6 in `CLAUDE.md`.
 - Python helpers: standard library only, run with `python -I`.
 - Commit author for this repo: `Jonny <owner's email>` (set locally in `.git/config`).
