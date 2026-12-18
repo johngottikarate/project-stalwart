@@ -27,7 +27,7 @@ uint32_t Pack(V3 v)
     const float largest = std::max({v.x, v.y, v.z});
     if (largest == 0.0f) return 0;
     int exp = 0;
-    std::frexp(largest, &exp);
+    static_cast<void>(std::frexp(largest, &exp));   // only the exponent is needed; the mantissa is unused
     exp = std::max(exp, -15);
     float quantum = std::ldexp(1.0f, exp - 9);
     if (largest / quantum >= 511.5f && exp < 16)
