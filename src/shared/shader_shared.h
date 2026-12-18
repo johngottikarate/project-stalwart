@@ -195,7 +195,7 @@ struct FrameConstants
     float  heroWindowOn;  uint lightCount;     float snowAmount; float grainStrength;
     float  frameIndex;    float vignette;      float wetness;    float skyRotation;  // radians around world up
     float4 lightSwitch;                        // levels 0..1 of channels 4..7 (x = hero, mirrors heroWindowOn)
-    uint   debugView;     int debugLight;      float debugPad0;  float debugPad1;   // DEBUG_*; debugLight >= 0 keeps only that light
+    uint   debugView;     int debugLight;      float bloomBlend; float debugPad1;   // DEBUG_*; debugLight >= 0 keeps only that light; bloomBlend: [post] bloom_blend (post_bloom.h)
 };
 
 struct DrawConstants

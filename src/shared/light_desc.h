@@ -82,13 +82,20 @@ SWL_FN float LightShadeSplitY(SWL_IN(PointLight) L)
     return L.shadeY + 0.5f * kLightShadeYBand;
 }
 
+// Share of the light's radiance an observer sees on its emitter, through its shade or lens (emitterTransmit; 1 when
+// unset). One definition for the visible emitter (LightEmitterRadiance), the reflection of the emitter (lighting.hlsli
+// LightBRDF and its cap) and, later, mirrored puddles. Diffuse illumination, the bake and the fog use the full intensity.
+SWL_FN float LightSeenTransmit(SWL_IN(PointLight) L)
+{
+    return L.emitterTransmit > 0.0f ? L.emitterTransmit : 1.0f;
+}
+
 // Radiance of the visible emitter per unit colour and level: I / (pi r^2), times what its shade or lens lets through.
 // 0 for a light without a radius (the emitter then keeps its material's emissive value).
 SWL_FN float LightEmitterRadiance(SWL_IN(PointLight) L)
 {
     if (L.radius <= 0.0f) return 0.0f;
-    float tr = L.emitterTransmit > 0.0f ? L.emitterTransmit : 1.0f;
-    return L.intensity * tr / (kLightPi * L.radius * L.radius);
+    return L.intensity * LightSeenTransmit(L) / (kLightPi * L.radius * L.radius);
 }
 
 // Radiant flux per unit colour (the integral of intensity over the sphere, ignoring the cone's soft edge):

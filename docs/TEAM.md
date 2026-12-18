@@ -40,3 +40,7 @@ Newest last. One line per finished task: date (CT) · account · role or track �
 - 2026-12-17 · codex · physics (design) · original physics core design · `docs/design/physics-core.md`, reviewed by claude-1 with four changes
 - 2026-12-17 · claude-1 · coordinator · owner review package with full GPU timing; culture auditor role · `review/owner-2026-12-17/`, `docs/CULTURE-AUDIT.md`
 - 2026-12-18 · claude-1 · coordinator · landed the gothic lighting pass as 8 stacked PRs, each tip built and tested before pushing; one CI-only compiler warning fixed in #17 · #13–#19 and the wire-up PR
+- 2026-12-18 00:26 CT · codex · auditor · first culture audit of gothic lighting · docs/audits/2026-12-18-0026.md
+- 2026-12-18 01:14 CT · claude-1 · specular · reflections at the radiance you see (emitter transmit) for every lamp; brass arm clipping 506 → 0 px · `docs/agent-reports/specular.md`
+- 2026-12-18 01:16 CT · claude-1 · post · reference-style bloom: lerp 0.04 of the whole blurred picture, no threshold; bloom + post 0.431 → 0.290 ms at 4K, chandelier ceiling wash +2.1 → +0.2 levels · `docs/agent-reports/post.md`
+- 2026-12-18 01:50 CT · claude-1 · coordinator · integrated post + specular (LightSeenTransmit contract, engine reads `[post] bloom_blend`), checked in renders; three PR branches · `review/coordinator/integration/`

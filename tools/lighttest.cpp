@@ -88,6 +88,14 @@ static void TestMaths()
         CHECK(Near(LightEmitterRadiance(L) * kLightPi * r * r, 0.5 * L.intensity, 1e-5), "emitterTransmit not applied for r = %.2f", r);
     }
     CHECK(LightEmitterRadiance(Bare(10, 5, 0)) == 0.0f, "a light without a radius must leave the material's emission alone");
+    // The share seen on the emitter: 1 for a bare light, emitterTransmit through a shade. The visible emitter and its
+    // reflection (lighting.hlsli) both read it, so they cannot drift apart.
+    {
+        PointLight L = Bare(45.0f, 20.0f, 0.03f);
+        CHECK(LightSeenTransmit(L) == 1.0f, "a bare light must be seen at its full radiance");
+        L.emitterTransmit = 0.5f;
+        CHECK(LightSeenTransmit(L) == 0.5f, "LightSeenTransmit must return emitterTransmit when set");
+    }
 
     // Sphere falloff: finite at the centre (1/r^2 there) and within 1 % of 1/d^2 (times the window) once d >= 10 r.
     {
@@ -420,6 +428,9 @@ static void TestScene()
         const double le = LightEmitterRadiance(L);
         CHECK(Finite(static_cast<float>(le)) && le < 1e5, "light %zu: emitter radiance %g", i, le);
         maxEmitter = std::max(maxEmitter, le);
+        if (L.radius > 0.0f)   // the visible emitter carries exactly the share its reflection uses
+            CHECK(Near(le * kLightPi * L.radius * L.radius, L.intensity * LightSeenTransmit(L), 1e-4),
+                  "light %zu: emitter radiance x pi r^2 != I x LightSeenTransmit", i);
         // The flux of a shaded light never exceeds the same light bare, and never drops below its cone's share.
         PointLight bare = L;
         bare.axis = {0, 0, 0};
