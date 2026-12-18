@@ -7,6 +7,7 @@
 
 #ifdef __cplusplus
 #include <DirectXMath.h>
+#include <cstddef>
 #include <cstdint>
 namespace sw {
 using float2 = DirectX::XMFLOAT2;
@@ -166,7 +167,8 @@ struct PointLight
     float  outside;                  // fraction of the intensity that leaves outside the cone (opal glass, reflector spill)
     float  coneSoft;                 // width of the cone's edge in cosine (0: a 0.05 default)
     float  emitterTransmit;          // share of the emitter's radiance seen through its shade or lens (0: 1)
-    float  pad;
+    float  shadeY;                   // world height (m) from which the shade applies; below it the light is bare.
+                                     // An occluding slab's underside + 1 cm. 0: the shade applies everywhere (light_desc.h)
 };
 
 // The one shadowed point light (PointLight.shadowSlot = 1). Static light and geometry: the engine renders
@@ -208,6 +210,7 @@ struct DrawConstants
 static_assert(sizeof(Vertex) == 112, "Vertex must be 112 bytes");
 static_assert(sizeof(MaterialGPU) == 48, "MaterialGPU must be 48 bytes");
 static_assert(sizeof(PointLight) == 80, "PointLight must be 80 bytes");
+static_assert(offsetof(PointLight, shadeY) == 76, "PointLight.shadeY is the last float (the former pad)");
 static_assert(sizeof(LampShadowGPU) == 6 * 64 + 32, "LampShadowGPU layout");
 static_assert(sizeof(FrameConstants) % 16 == 0, "FrameConstants must be 16-byte aligned");
 } // namespace sw

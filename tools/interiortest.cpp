@@ -626,21 +626,37 @@ int main(int argc, char** argv)
     }
 
     // ---- lights and markers
-    int indoor = 0;
+    int kitchenLights = 0;
+    std::vector<V3> livingBulbs;
     const PointLight* firstShadow = nullptr;
     for (const PointLight& l : sc.lights)
     {
         if (l.shadowSlot > 0.5f && !firstShadow) firstShadow = &l;
         if (l.indoor < 0.5f) continue;
-        ++indoor;
-        ck.Expect(l.flickerChannel == static_cast<float>(LIGHT_CHANNEL_HERO), "lights", "indoor light on channel %.1f", l.flickerChannel);
         const V3 p = plan.xf.InvPoint(P(l.pos));
-        bool inRoom = false;
-        for (const auto& r : plan.rooms) inRoom = inRoom || Inside(p, r.inner.mn, r.inner.mx);
-        ck.Expect(inRoom, "lights", "indoor light at (%.2f %.2f %.2f) is outside the rooms", p.x, p.y, p.z);
+        if (l.flickerChannel == LIGHT_CHANNEL_HERO)
+        {
+            ++kitchenLights;
+            ck.Expect(Inside(p, kr.inner.mn, kr.inner.mx) && l.axis.y < -0.99f && l.radius > 0.0f,
+                      "lights", "hero pendant must be in the kitchen with a downward shade");
+        }
+        else if (l.flickerChannel == LIGHT_CHANNEL_LIVING)
+        {
+            livingBulbs.push_back(p);
+            const auto& room = plan.rooms[1].inner;
+            ck.Expect(Inside(p, room.mn, room.mx) && l.axis.y > 0.99f && l.radius > 0.0f && l.shadowSlot == 0.0f,
+                      "lights", "living bulb must be in the living room with an upward shade and no shadow cube");
+        }
+        else
+            ck.Expect(false, "lights", "unexpected indoor light channel %.1f", l.flickerChannel);
         ck.Expect(l.range > 0.5f && l.range <= 4.0f, "lights", "indoor light range %.2f", l.range);
     }
-    ck.Expect(indoor == 2, "lights", "%d indoor lights (expected 2)", indoor);
+    ck.Expect(kitchenLights == 1, "lights", "%d HERO pendant lights (expected 1)", kitchenLights);
+    ck.Expect(livingBulbs.size() == 3, "lights", "%zu LIVING bulbs (expected 3)", livingBulbs.size());
+    for (size_t i = 0; i < livingBulbs.size(); ++i)
+        for (size_t j = i + 1; j < livingBulbs.size(); ++j)
+            ck.Expect(std::abs(Length(livingBulbs[i] - livingBulbs[j]) - 0.24f * std::sqrt(3.0f)) < 0.002f,
+                      "lights", "the living bulbs must follow the three evenly spaced chandelier arms");
     if (ck.Expect(firstShadow != nullptr, "lights", "no light with shadowSlot = 1"))
     {
         const V3 p = plan.xf.InvPoint(P(firstShadow->pos));

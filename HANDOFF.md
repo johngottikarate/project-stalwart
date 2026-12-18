@@ -74,6 +74,10 @@ Branch `coordinator/gothic-lighting`. The shared lighting contract is committed;
   `outside`) and `emitterTransmit`. `src/shared/light_desc.h` evaluates it and is compiled into both the shaders
   (direct light, the visible emitter, fog halos) and C++ (the bake, `lighttest`). Zero fields keep the old behaviour,
   so the contract alone changes no pixel of the living room or the entrance approach.
+- **Shade plane (added 2026-12-17).** `PointLight.shadeY` (the former `pad`, layout unchanged): a light's shade
+  applies only to receivers above that height (`LightShadeAt`, 2 cm fade band; `LightShadeSplitY` for the fog chord).
+  A canopy slab then hides its bulb from the fog and the wall above while the soffit, door and steps stay lit.
+  `src/geometry/slab_shade.h` fits the cone to the slab's open outline; `lighttest` and `fogtest` check it.
 - **Switched light channels.** 4 hero, 5 living, 6 street, 7 spare, from `FrameConstants.lightSwitch`, `[lights]`
   and `--switch living=0,street=1`. The bake stores each channel separately so switching stays live.
 - **Debug views.** `--debug-view no_bloom|bloom_only|no_fog|fog_only|luminance|direct|indirect|specular|emissive|albedo`

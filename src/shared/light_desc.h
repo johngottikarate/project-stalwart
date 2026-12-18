@@ -53,6 +53,35 @@ SWL_FN float LightShade(SWL_IN(PointLight) L, float dx, float dy, float dz)
     return L.outside + (1.0f - L.outside) * t;
 }
 
+// ---- the shade plane (PointLight.shadeY) ------------------------------------------------------------------------
+// A slab over a bulb (an entrance canopy) can only hide receivers above the plane of its underside: the segment from
+// the bulb to a point below that plane never reaches the slab, and for a point above it the segment crosses the plane
+// at a spot that depends on its direction alone, so the cone describes which directions the slab covers. The shade
+// therefore applies only from shadeY up, which keeps the slab's own underside, the door and the wall under it lit
+// while the fog and the wall above stay dark. The shade fades in over kLightShadeYBand above shadeY so that a lit
+// surface crossing the plane outside the slab never shows a one-pixel step. Set shadeY = underside + 1 cm, and the
+// whole band then lies inside the slab wherever the slab is (its thickness must exceed 1 cm + the band).
+static const float kLightShadeYBand = 0.02f;
+
+// The shade toward a receiver at world height receiverY; (dx, dy, dz) as for LightShade. shadeY 0 returns LightShade
+// unchanged. Every consumer with a receiver (direct light, the bake) calls this one.
+SWL_FN float LightShadeAt(SWL_IN(PointLight) L, float dx, float dy, float dz, float receiverY)
+{
+    float shade = LightShade(L, dx, dy, dz);
+    if (L.shadeY == 0.0f) return shade;
+    float t = SwlSaturate((receiverY - L.shadeY) * (1.0f / kLightShadeYBand));
+    t = t * t * (3.0f - 2.0f * t);
+    return shade * t + (1.0f - t);   // exactly 1 below the band, exactly the shade above it
+}
+
+// The height at which the fog chord (post_fog.h) switches from the bare light to the shade: the middle of the band.
+// The smoothstep is point-symmetric about that height, so a hard split there integrates to the same value as the
+// band to first order; the remainder is bounded by the band's width times how fast the integrand changes across it.
+SWL_FN float LightShadeSplitY(SWL_IN(PointLight) L)
+{
+    return L.shadeY + 0.5f * kLightShadeYBand;
+}
+
 // Radiance of the visible emitter per unit colour and level: I / (pi r^2), times what its shade or lens lets through.
 // 0 for a light without a radius (the emitter then keeps its material's emissive value).
 SWL_FN float LightEmitterRadiance(SWL_IN(PointLight) L)

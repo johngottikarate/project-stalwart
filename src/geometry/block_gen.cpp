@@ -5,6 +5,7 @@
 // ground and d is depth behind the facade plane (positive into the building).
 #include "geometry/block_gen.h"
 #include "geometry/interior_plan.h"
+#include "geometry/slab_shade.h"
 #include <algorithm>
 #include <cstdio>
 
@@ -150,7 +151,8 @@ private:
         scene_.markers.push_back({n, F3(p), F3(nn)});
     }
 
-    void AddLight(V3 localPos, V3 color, float range, float intensity, float flicker)
+    // A bare light; the caller may give it a shade through the returned reference (valid until the next AddLight).
+    PointLight& AddLight(V3 localPos, V3 color, float range, float intensity, float flicker)
     {
         PointLight l{};
         l.pos = F3(b_.xf.Point(localPos));
@@ -161,6 +163,7 @@ private:
         l.indoor = 0.0f;
         l.shadowSlot = 0.0f;
         scene_.lights.push_back(l);
+        return scene_.lights.back();
     }
 
     void ResetState()
@@ -543,6 +546,8 @@ private:
     void StairTower(const Wall& w, int sec, float u0)
     {
         const float P = 0.3f, s = sw_ * 0.5f;
+        // Entrance canopy: a cast slab out from the tower face, its under-face and top heights, and the bulb under it.
+        const float canOut = 1.5f, canHalf = 1.4f, canUnder = 2.62f, canTop = 2.78f, bulbOut = 0.5f, bulbY = 2.42f;
         const float tu0 = u0 + s, tu1 = u0 + W_ - s, cu = u0 + 0.5f * W_;
         const float Ttop = Htop_ + ph_;
         const uint64_t tkey = HashU(77, static_cast<uint64_t>(sec));
@@ -581,13 +586,23 @@ private:
                 b_.Box(At(w, cu - 1.25f, 0, -P - 1.1f), At(w, cu + 1.25f, 0.45f, -P), back);
                 b_.Box(At(w, cu - 1.25f, 0, -P - 1.4f), At(w, cu + 1.25f, 0.30f, -P - 1.1f), back);
                 b_.Box(At(w, cu - 1.25f, 0, -P - 1.7f), At(w, cu + 1.25f, 0.15f, -P - 1.4f), back);
-                b_.Box(At(w, cu - 1.4f, 2.62f, -P - 1.5f), At(w, cu + 1.4f, 2.78f, -P), FaceBitOf(-w.N) | F_NY);
+                b_.Box(At(w, cu - canHalf, canUnder, -P - canOut), At(w, cu + canHalf, canTop, -P), FaceBitOf(-w.N) | F_NY);
                 b_.flags = VF_NO_SNOW;
-                b_.Rect(At(w, cu - 1.4f, 2.62f, -P - 1.5f), At(w, cu + 1.4f, 2.62f, -P), -kUp);
+                b_.Rect(At(w, cu - canHalf, canUnder, -P - canOut), At(w, cu + canHalf, canUnder, -P), -kUp);
                 b_.material = MAT_LAMP;
-                b_.Box(At(w, cu - 0.07f, 2.5f, -P - 0.16f), At(w, cu + 0.07f, 2.62f, -P), FaceBitOf(-w.N) | F_PY);
+                b_.Box(At(w, cu - 0.07f, 2.5f, -P - 0.16f), At(w, cu + 0.07f, canUnder, -P), FaceBitOf(-w.N) | F_PY);
                 ResetState();
-                AddLight(At(w, cu, 2.42f, -P - 0.5f), {1.0f, 0.62f, 0.3f}, 7.0f, entranceI_, -1.0f);
+                {
+                    // The slab hides the bulb from everything above it: the shade it forms (slab_shade.h), fitted
+                    // to its open lower outline and limited to receivers above its under-face, so the fog, the
+                    // wall above and the bake stop at the slab while the soffit, door and steps stay lit.
+                    PointLight& bulb = AddLight(At(w, cu, bulbY, -P - bulbOut), {1.0f, 0.62f, 0.3f}, 7.0f, entranceI_, -1.0f);
+                    const V3 outline[4] = {b_.xf.Point(At(w, cu - canHalf, canUnder, -P)),
+                                           b_.xf.Point(At(w, cu - canHalf, canUnder, -P - canOut)),
+                                           b_.xf.Point(At(w, cu + canHalf, canUnder, -P - canOut)),
+                                           b_.xf.Point(At(w, cu + canHalf, canUnder, -P))};
+                    ShadeUnderSlab(bulb, outline, canTop - canUnder, b_.xf.Point(At(w, cu, canUnder, -P)).y);
+                }
                 continue;
             }
             int k = static_cast<int>(i) - 1;
@@ -624,7 +639,7 @@ private:
         }
         RecordSolid(At(w, tu0, 0, -P), At(w, tu1, Ttop + 0.05f, 0));
         RecordSolid(At(w, cu - 1.25f, 0, -P - 1.7f), At(w, cu + 1.25f, 0.45f, -P));
-        RecordSolid(At(w, cu - 1.4f, 2.5f, -P - 1.5f), At(w, cu + 1.4f, 2.78f, -P));
+        RecordSolid(At(w, cu - canHalf, 2.5f, -P - canOut), At(w, cu + canHalf, canTop, -P));
         // Tower sides and flashing cap.
         b_.material = MAT_CONCRETE;
         b_.seed = H(tkey, 8);

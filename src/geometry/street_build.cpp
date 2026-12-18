@@ -12,6 +12,7 @@
 //                settled asphalt, darker asphalt repairs, the concrete bin pad, a muddy informal parking spot.
 // MAT_SNOW sub-kinds go to Vertex.extra.y (0 ploughed, 1 trodden, 2 water, 3 ice), read by street_mat.hlsli.
 // MAT_PAINTED_METAL colours use VF_ALBEDO_OVERRIDE (windowRect.rgb linear albedo, windowRect.a roughness).
+#include "geometry/slab_shade.h"
 #include "geometry/street.h"
 #include <algorithm>
 #include <cmath>
@@ -341,6 +342,8 @@ private:
 
         // Canopy: cast slab against the tower, roofing felt, steel drip edge, two steel posts, icicles.
         const float cu = p.canopyUnder, ct = p.canopyThick, cHalf = 0.5f * p.canopyWidth;
+        // Steel drip edge around the open sides: sheet thickness, how far it hangs below the soffit, rise over the slab.
+        constexpr float kDripT = 0.02f, kDripDrop = 0.05f, kDripRise = 0.03f;
         b_.material = MAT_CONCRETE;
         b_.seed = rng_.Uniform();
         AxisBoxW(W(-cHalf, cu, p.towerFront), W(cHalf, cu + ct, p.canopyOut));
@@ -349,9 +352,9 @@ private:
         {
             const size_t v0 = V0();
             b_.material = MAT_PAINTED_METAL;
-            AxisBoxW(W(-cHalf - 0.02f, cu - 0.05f, p.canopyOut), W(cHalf + 0.02f, cu + ct + 0.03f, p.canopyOut + 0.02f));
-            AxisBoxW(W(-cHalf - 0.02f, cu - 0.05f, p.towerFront), W(-cHalf, cu + ct + 0.03f, p.canopyOut));
-            AxisBoxW(W(cHalf, cu - 0.05f, p.towerFront), W(cHalf + 0.02f, cu + ct + 0.03f, p.canopyOut));
+            AxisBoxW(W(-cHalf - kDripT, cu - kDripDrop, p.canopyOut), W(cHalf + kDripT, cu + ct + kDripRise, p.canopyOut + kDripT));
+            AxisBoxW(W(-cHalf - kDripT, cu - kDripDrop, p.towerFront), W(-cHalf, cu + ct + kDripRise, p.canopyOut));
+            AxisBoxW(W(cHalf, cu - kDripDrop, p.towerFront), W(cHalf + kDripT, cu + ct + kDripRise, p.canopyOut));
             Paint(v0, kPaintBlue, 0.5f);
         }
         {
@@ -409,6 +412,12 @@ private:
             L.intensity = cfg_.Num("block.main", "entrance_light_intensity", 2.5f);
             L.flickerChannel = -1.0f;
             L.indoor = 0.0f;
+            // The canopy hides it from everything above the soffit (slab_shade.h). The outline a ray must clear is
+            // the drip edge's outer lower edge, open at the front and both sides; the lamp sits off-centre, so the
+            // fitted cone tilts toward the near side.
+            const float de = cHalf + kDripT, dOut = p.canopyOut + kDripT, dLow = cu - kDripDrop;
+            const V3 outline[4] = {W(-de, dLow, p.towerFront), W(-de, dLow, dOut), W(de, dLow, dOut), W(de, dLow, p.towerFront)};
+            ShadeUnderSlab(L, outline, cu + ct + kDripRise - dLow, cu);
             scene_.lights.push_back(L);
         }
         // Intercom on the tower face right of the door (added with the steel door in the 2000s), its cable.

@@ -85,7 +85,7 @@ RoomResult BuildLiving(Kit& k, const FlatPlan& plan, const Config& cfg)
     const Look crystal = MakeLook(MAT_GLASSWARE, {0.92f, 0.94f, 0.95f}, 0.02f);
     const Look glassDoor = MakeLook(MAT_GLASSWARE, {0.88f, 0.92f, 0.90f}, kGlasswareClear);
     const Look chandMetal = MakeLook(MAT_METAL, {0.72f, 0.56f, 0.30f}, 0.3f);
-    const Look tulipGlass = MakeLook(MAT_GLASSWARE, {0.95f, 0.90f, 0.78f}, 0.12f);
+    const Look tulipGlass = MakeLook(MAT_GLASSWARE, {0.95f, 0.90f, 0.78f}, kGlasswareTulip);
 
     // ---- shell, hall door, threshold
     BuildShell(k, plan, 1, {paper, ceiling, floor, reveal, skirting});
