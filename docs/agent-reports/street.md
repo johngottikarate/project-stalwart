@@ -131,12 +131,47 @@ The whole scene has 1,195,739 vertices, 840,580 triangles and 32 lights (interio
 - The bin enclosure is unlit and reads only as a dark mass at dusk (`view_bins.png`).
 - Courtyard-life cars are low-poly boxes at walking height (scenery track).
 - The turning radii of the GAZ-53A and VAZ-2101 are still derived, not sourced (S6, S7).
+- **Exposed verge steps (§8):** 12 runs where tipped or cracked curb stones leave the 7 cm verge step open, plus
+  6.5 m of slits up to 6 mm beside the end returns. One fix closes all of them: a vertical skirt face along every
+  verge edge from the verge down to the lower side (in `scenery.cpp`, where the verge is raised), so the stones
+  dress the edge instead of being the only thing that hides it. A look change: owner's call, then captures.
 
 ## 7. Contract requests (coordinator)
 
 1. **Outdoor boxes in layoutcheck.** layoutcheck has no outdoor flag. Every `furniture`, `appliance`, `fixture` and `clearance` box is checked for containment against the union of `room` boxes once any room exists, and outdoor furniture fits none of the site kinds (`parking_bay`, `bin_area`, `snow_store`, `play_area`). The smallest data-only fix is in QA's `data/realism_limits.cfg`: change `[containment] exempt` to `exempt = door_frame, door_leaf, door_hinges, door_handle, window_board, sill_board, windowsill, porch_`. Support (now passing) and clearance checks still apply to these boxes. I tested this on a scratch copy of the limits file (`layoutcheck --limits <copy>`): layoutcheck then passes, with 0 failing checks over 119 boxes and 9 paths. Alternatives: an `outdoor_` name prefix, or a new kind in `interfaces.h`.
 2. **block_gen plinth face across the door recess** (geometry track), as in §6.
 3. **Interior lights 20 and 21** use flicker channel 4.0, which geomtest rejects (interior track).
+
+## 8. Ground seams and what hides the height steps (2026-12-18, `scenerytest`)
+
+The ground grid's seam check was written by codex for the QA send-back on the scenery report; the step-cover check
+was added by claude-2 (coordinator) on top of it. Both run inside `scenerytest` (this track's tool).
+
+- **Seams** (codex): every requested verge and street border is compared with the ground edges on both sides at
+  1 mm. 113 seams, 3,448 spans: 0 missing or off-line, 0 T-junctions, 0 missing corners. A planted 5 mm sideways
+  gap and a 5 mm rise are both caught. The ground is not continuous in height: 482 spans step by more than 1 mm,
+  worst 81.33 mm (z = 15, the back verge of the main block). That is by design (raised verges, ground lowered under
+  slabs), as long as something solid stands over each step.
+- **Step cover** (new): checks that claim. The 308 distinct step spans (278 m) are sampled every 2 mm. A sample is
+  covered when a vertical line through it meets a non-ground scenery surface at or above the step's higher side, on a
+  solid that reaches below the lower side (solids = triangles welded by position, so one curb stone is one solid).
+  Self-check: removing the stone over a fully covered 1 m step must show it as exposed (it does: 920 mm).
+- **Result on `main` fb74d29:** 96 % of the samples are under a solid. The rest:
+  - **Slits, 6.53 m in total, up to 6 mm wide:** the short curb returns at the verge ends sit at `hl + 0.075`, so
+    their inner face is on the step line rather than over it, and their ±0.01 rad yaw opens a wedge of up to about
+    5 mm along half of each stone.
+  - **209 open joints ≤ 40 mm:** the 12 mm joints between stones and similar.
+  - **12 exposed runs, 48 to 487 mm:** tipped stones (5 % of stones are sunk 3 to 6 cm and tilted toward the asphalt,
+    so their top drops below the verge at the line: 50 to 487 mm on the back verges, z = 15 and z = 80, and 84 mm on
+    the main block's x = −36 return) and cracked
+    stones (the halves open about 5 cm, 48 to 54 mm on the far block's front verge, z = 98, whose comment in
+    `CurbRun` says they still cover the step). Two runs of about 22 cm on the street edge near (50.3, −10.8) and
+    (52.5, −12.2) step only 9 to 11 mm.
+- **What the player sees there:** the raised verge has no vertical face, so where nothing stands over the step you
+  look under the verge into empty space (back-face culled), a dark or sky-coloured slot up to 7.6 cm tall at walking
+  height. Not checked in a capture yet.
+- **Registered test:** reports all of the above and passes, like the height steps. `scenerytest --strict-seams`
+  fails on the height steps and the exposed runs. Fixing them changes the look, so it is the owner's call (§6).
 
 ## Ingenuity
 
@@ -147,6 +182,8 @@ The whole scene has 1,195,739 vertices, 840,580 triangles and 32 lights (interio
 ## Restart point
 
 Done. Nothing is half-edited. If more work is needed:
+- Step cover: `./build-street/scenerytest.exe --strict-seams` lists every exposed run; after a verge skirt it
+  should report no exposed runs (height steps stay by design).
 - After the coordinator adds `porch_` to `[containment] exempt`, run `./build-street/layoutcheck.exe`. It should pass with no street rows failing.
 - After the geometry track fixes the recess, set `[street] route_door_out = -0.05` so the walk reaches the door leaf, then rerun streettest and layoutcheck.
 - Rebuild with `cmd //c "tools\\build.cmd build-street"` and verify with `python -I tools/run_tests.py build-street`.
