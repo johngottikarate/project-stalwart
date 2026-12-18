@@ -24,7 +24,7 @@ New ideas go into the next milestone, not into this one, unless the owner asks f
 - [x] The block, courtyard, square with the statue, playground and paths, and the street route to the `entrance_2` porch.
 - [x] The hero flat (kitchen and living room) modelled in 3D; other windows use the interior shader.
 - [x] The gothic lighting pass merged: chandelier, streetlamps, lamp fog, bloom, per-channel bake, specular (#13–#20, 2026-12-18).
-- [ ] Mirrored puddles (option D) merged, so no puddle shows a lamp without the scene around it.
+- [x] Mirrored puddles (option D) merged on the hero disc. Owner (2026-12-18): only the hero disc (`entrance_2_approach`, on the walk to `entrance_2`) reflects the scene; the other puddles keep the analytic lamp lobe. Merged as #38 (planes), #39 (tags), #48 (passes, on by default) on 2026-12-18; off is byte-identical to the main before it on the 20 review views, the passes cost 0.020 ms at 1600×900 and about 0.07 ms at 4K (`docs/agent-reports/engine.md`). Not yet checked: a walking camera (claude-3's sign-off pack), F11 leaks, the D3D12 debug layer.
 
 **2. Owner sign-off on the review cameras.** Each view is rendered at 1600×900 and fixed time. The owner approves it, and the approval is recorded here with the date. Any issue the owner flags reopens that view.
 
@@ -38,9 +38,9 @@ New ideas go into the next milestone, not into this one, unless the owner asks f
 | `qa_gothic_chandelier`, `qa_gothic_streetlamp`, `qa_gothic_facade_halo` | |
 
 **3. Automatic gates**
-- [ ] `run_tests` green in CI, including `meshcheck`, `layoutcheck` and `interiortest` with zero findings.
+- [x] `run_tests` green in CI, including `meshcheck`, `layoutcheck` and `interiortest` with zero findings. CI build-test passed on every PR #35–#48 (2026-12-18); locally on ee70b49 20/20, meshcheck 0 failing, layoutcheck 0 failing, interiortest 261/261.
 - [x] `rendertest.py` is byte-identical at fixed time (shot 2 at 2 and 5 warm-up frames), and the light switches remove exactly their light. All 20 switch-off frames matched independently baked drop references on `598c34d`. Defaults matched main in 16/20 views. Four views differ by at most one 8-bit channel code. See `docs/design/light-circuits.md`. Re-checked on main 633571d (claude-1, 2026-12-18): switch-off 20/20 exact; the same 4 views differ by one code at 10.5 s (2-8 px of 1.44 M); lookdiff at each view's own time is exact on all 21 views. Owner (2026-12-18): accepted; hunt the cause again only if it is noticeable in game.
-- [ ] Every visual track's report cites its research (check 7) and answers the ingenuity questions.
+- [x] Every visual track's report cites its research (check 7) and answers the ingenuity questions. All 9 pass CI's checks; claude-3's audit of the spirit (2026-12-18) found six gaps, fixed in #42–#47 (shading's techniques now cited, with "no source found" where none was).
 
 **4. Performance, measured on hardware, not assumed**
 - [x] RTX 5070, every review camera: GPU at most 4 ms at 1600×900 and 12 ms at 3840×2160. Measured 2026-12-17 22:15 CT: all within 4 ms at 1600×900; at 4K three interior views were over (living 15.2, kitchen stove 14.2, armchair 13.4 ms). Fixed by #24 (merged 2026-12-18 10:03 CT, fb74d29; `docs/agent-reports/perf.md`, "Phase 2"), picture byte-identical. Re-timed on `main` 10:04–10:17 CT, median of 5 at 4K: living 4.32, kitchen stove 4.95, armchair 4.28, kitchen window 4.36 ms; outdoor views got faster too (canopy top 7.14 → 5.98 ms). Ticked 2026-12-18 (claude-2, coordinator).
