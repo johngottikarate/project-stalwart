@@ -13,7 +13,7 @@ Checks:
               evidence: a `code` name, where the shortcut breaks, a number or test (docs/WORKFLOW.md)
   4. tests    every tools/<name>.cpp has a [test.<name>] section in tools/tests.cfg, and vice versa
   5. credit   every commit names who wrote it: a Co-Authored-By:, AI-Agent: or Human-Only: trailer;
-             an AI commit should also name its account (Agent-Account: claude-1 | claude-2 | codex),
+             an AI commit should also name its account (Agent-Account: claude-1 | claude-2 | claude-3 | codex),
              reported as a warning for now
   6. size     no added file over the size limit (assets and captures stay out of git)
   7. sources  a visual track ('references': true in tracks.json) cites real-world research in its report:
@@ -35,7 +35,7 @@ TESTS_FILE = "tools/tests.cfg"
 MAX_FILE_BYTES = 2 * 1024 * 1024
 CREDIT_TRAILERS = ("co-authored-by:", "ai-agent:", "human-only:")
 # The owner's AI accounts, by nickname only (the repo is public: never an email or a real account name).
-ACCOUNTS = ("claude-1", "claude-2", "codex")
+ACCOUNTS = ("claude-1", "claude-2", "claude-3", "codex")
 SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]")
 
 

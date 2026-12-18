@@ -1,6 +1,6 @@
 # Which account made which commit
 
-The owner runs three AI accounts on one PC, by nickname: **claude-1**, **claude-2** and **codex** (docs/WORKFLOW.md, "Branches and pull requests"). From 2026-12-17 every AI commit names its account with an `Agent-Account:` trailer. This ledger covers the commits made before that rule.
+The owner ran three AI accounts on one PC when these commits were made, by nickname: **claude-1**, **claude-2** and **codex** (**claude-3** joined on 2026-12-18) (docs/WORKFLOW.md, "Branches and pull requests"). From 2026-12-17 every AI commit names its account with an `Agent-Account:` trailer. This ledger covers the commits made before that rule.
 
 Git history is **not** rewritten to add labels: that would change every commit ID on `main`, break the merged PR links and force every checkout to re-sync. This file is the record instead. Where the account can't be proven, it says "account unknown" rather than guess. "Work" and "commit" are listed apart where one account did the work and another landed it.
 

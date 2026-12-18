@@ -301,7 +301,7 @@ def main():
     ap.add_argument("--track", default=os.environ.get("STALWART_TRACK", ""),
                     help="the track this agent works on (shown by resume.py)")
     ap.add_argument("--account", default=os.environ.get("STALWART_ACCOUNT", ""),
-                    help="the owner's AI account nickname: claude-1, claude-2 or codex (shown by resume.py)")
+                    help="the owner's AI account nickname: claude-1, claude-2, claude-3 or codex (shown by resume.py)")
     ap.add_argument("--min-interval", type=float, default=0)
     ap.add_argument("--keep", type=int, default=50)
     ap.add_argument("--hook", action="store_true")
