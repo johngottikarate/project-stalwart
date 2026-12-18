@@ -1,4 +1,4 @@
-// post.hlsl - exposure, single-pass glare/bloom, filmic tonemap, cold desaturated grade,
+// post.hlsl - exposure, multi-scale bloom, filmic tonemap, cold desaturated grade,
 // vignette and animated film grain. Writes sRGB-ENCODED values to an R8G8B8A8_UNORM target.
 #include "common.hlsli"
 #include "noise.hlsli"
@@ -6,15 +6,11 @@
 // ---- tunables -------------------------------------------------------------------------
 // bright-pass threshold and knee live in bloom.hlsl
 static const float  BLOOM_STRENGTH  = 0.16;
-static const float  BLOOM_R_INNER   = 0.010;  // radius as a fraction of screen height
-static const float  BLOOM_R_OUTER   = 0.050;
-static const int    BLOOM_N_INNER   = 12;
-static const int    BLOOM_N_OUTER   = 28;
+static const float  BLOOM_ROLLOFF   = 0.10;
+static const float  BLOOM_HEADROOM  = 0.18;
 static const float  TONEMAP_SCALE   = 0.85;
-static const float  SATURATION      = 0.80;
-static const float3 SHADOW_TINT     = float3(0.90, 1.00, 1.07);   // blue-teal
-static const float3 HIGHLIGHT_TINT  = float3(1.06, 1.00, 0.91);   // slightly warm
-static const float3 BLACK_LIFT      = float3(0.004, 0.007, 0.010); // foggy teal floor
+static const float3 NIGHT_TINT     = float3(0.77, 1.02, 1.34);
+static const float3 SHADOW_LIFT    = float3(0.002, 0.003, 0.004);
 
 struct PostVSOut
 {
@@ -43,6 +39,52 @@ float3 LinearToSRGB(float3 c)
     return select(c <= 0.0031308, lo, hi);
 }
 
+float3 GradeNight(float3 color)
+{
+    // Use the authored sky intensity as the dusk cue. The display-linear
+    // luminance and chroma gates keep the effect local to dim, cool surfaces.
+    const float night = 1.0 - smoothstep(0.12, 0.65, g.skyIntensity);
+    const float luma = Luma(color);
+    const float peak = max(color.r, max(color.g, color.b));
+    const float dark = 1.0 - smoothstep(0.035, 0.30, luma);
+    const float bright = smoothstep(0.24, 0.65, peak);
+    const float lampChroma = saturate((color.r - color.b) / max(0.04, luma));
+    const float warm = smoothstep(0.08, 0.40, lampChroma);
+    const float shift = night * dark * (1.0 - bright) * (1.0 - warm);
+    const float3 blueGray = luma * (NIGHT_TINT / Luma(NIGHT_TINT));
+
+    // Luminance-matched desaturation retains separation between dark surfaces.
+    // A shallow toe lift keeps the deepest shadows legible.
+    return lerp(color, blueGray, shift * 0.28) + SHADOW_LIFT * shift * (1.0 - smoothstep(0.0, 0.09, luma));
+}
+
+// Cubic B-spline weights are positive, so adjacent samples can be combined into
+// a single hardware bilinear fetch per pair. The 2D filter uses four fetches.
+float3 SampleBloom(Texture2D<float4> source, float2 uv)
+{
+    uint width, height;
+    source.GetDimensions(width, height);
+    const float2 size = float2(width, height);
+    const float2 texel = uv * size - 0.5;
+    const float2 cell = floor(texel);
+    const float2 f = texel - cell;
+    const float2 f2 = f * f;
+    const float2 f3 = f2 * f;
+    const float2 oneMinusF = 1.0 - f;
+    const float2 w0 = oneMinusF * oneMinusF * oneMinusF / 6.0;
+    const float2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+    const float2 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
+    const float2 w3 = f3 / 6.0;
+    const float2 lower = w0 + w1;
+    const float2 upper = w2 + w3;
+    const float2 a = (cell - 0.5 + w1 / lower) / size;
+    const float2 b = (cell + 1.5 + w3 / upper) / size;
+    return source.SampleLevel(sClamp, a, 0).rgb * (lower.x * lower.y)
+         + source.SampleLevel(sClamp, float2(b.x, a.y), 0).rgb * (upper.x * lower.y)
+         + source.SampleLevel(sClamp, float2(a.x, b.y), 0).rgb * (lower.x * upper.y)
+         + source.SampleLevel(sClamp, b, 0).rgb * (upper.x * upper.y);
+}
+
 float4 PSMain(PostVSOut i) : SV_Target
 {
     Texture2D<float4> hdr = ResourceDescriptorHeap[SLOT_SCENE_HDR];
@@ -50,43 +92,29 @@ float4 PSMain(PostVSOut i) : SV_Target
     float2 uv = px / g.screenSize;
     float3 c = hdr.Load(int3(px, 0)).rgb * g.exposure;
 
-    // ---- glare: two golden-angle spirals over the prefiltered bloom levels (bloom.hlsl).
-    // The sources are smooth, so a fixed pattern is stable while the camera moves.
-    Texture2D<float4> bq = ResourceDescriptorHeap[SLOT_BLOOM_QUARTER];
-    Texture2D<float4> bs = ResourceDescriptorHeap[SLOT_BLOOM_SIXTEENTH];
-    float2 aspect = float2(g.screenSize.y / g.screenSize.x, 1.0);
-    float3 inner = bq.SampleLevel(sClamp, uv, 0).rgb;
-    float wi = 1.0;
-    [unroll] for (int k = 0; k < BLOOM_N_INNER; ++k)
+    // Both downsamples and the reconstruction have connected support. A pinpoint
+    // light produces one halo whose core and falloff remain smooth as it moves.
+    if (g.debugView != DEBUG_NO_BLOOM)
     {
-        float r = sqrt((k + 0.5) / BLOOM_N_INNER);
-        float a = k * 2.39996323;
-        float2 o = float2(cos(a), sin(a)) * r * BLOOM_R_INNER * aspect;
-        float w = exp(-3.0 * r * r);
-        inner += bq.SampleLevel(sClamp, uv + o, 0).rgb * w;
-        wi += w;
+        Texture2D<float4> quarter = ResourceDescriptorHeap[SLOT_BLOOM_QUARTER];
+        Texture2D<float4> sixteenth = ResourceDescriptorHeap[SLOT_BLOOM_SIXTEENTH];
+        float3 bloom = (SampleBloom(quarter, uv) * 0.55 + SampleBloom(sixteenth, uv) * 0.45) * (BLOOM_STRENGTH * 4.0);
+        // Preserve faint halos and retain fixture detail where a hard emitter would
+        // drive the reconstructed glare through the tone mapper's bright shoulder.
+        float bloomLuma = Luma(bloom);
+        if (bloomLuma > BLOOM_ROLLOFF)
+        {
+            float excess = bloomLuma - BLOOM_ROLLOFF;
+            float rolled = BLOOM_ROLLOFF + BLOOM_HEADROOM * excess / (BLOOM_HEADROOM + excess);
+            bloom *= rolled / bloomLuma;
+        }
+        if (g.debugView == DEBUG_BLOOM_ONLY)
+            return float4(LinearToSRGB(Tonemap(bloom)), 1.0);
+        c += bloom;
     }
-    float3 outer = 0;
-    float wo = 0;
-    [unroll] for (int j = 0; j < BLOOM_N_OUTER; ++j)
-    {
-        float r = sqrt((j + 0.5) / BLOOM_N_OUTER);
-        float a = j * 2.39996323 + 1.3;
-        float2 o = float2(cos(a), sin(a)) * r * BLOOM_R_OUTER * aspect;
-        float w = exp(-2.5 * r * r);
-        outer += bs.SampleLevel(sClamp, uv + o, 0).rgb * w;
-        wo += w;
-    }
-    float3 bloom = inner / wi * 0.55 + outer / max(wo, 1e-4) * 0.45;
-    c += bloom * BLOOM_STRENGTH * 4.0;
 
     // ---- tonemap and grade ----
-    c = Tonemap(c);
-    float l = Luma(c);
-    c = lerp(l.xxx, c, SATURATION);
-    float3 tint = lerp(SHADOW_TINT, HIGHLIGHT_TINT, smoothstep(0.02, 0.55, l));
-    c *= tint / Luma(tint);
-    c = c * (1.0 - Luma(BLACK_LIFT)) + BLACK_LIFT;
+    c = GradeNight(Tonemap(c));
 
     // ---- vignette ----
     float2 q = (uv - 0.5) * float2(g.screenSize.x / g.screenSize.y, 1.0);
