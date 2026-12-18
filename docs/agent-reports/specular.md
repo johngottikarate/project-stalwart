@@ -2,6 +2,10 @@
 
 ## Restart point
 
+**Mirrored puddles, specular half (2026-12-18):** committed locally on `specular/ppr-tags` (`../stalwart-ppr-tags`), not
+pushed. It is waiting for the coordinator's 21-view byte-identical render. The section "Mirrored puddles: HDR alpha tags"
+below has the DXIL diff and the checks. The engine's resolve uses `StillWaterSky(V)` from `weathering.hlsli`.
+
 **CPU reflection regression:** `tools/spectest.cpp` is registered in `tools/tests.cfg`. Run
 `python -I tools/run_tests.py build-spectest spectest` after building with `tools\build.cmd build-spectest`.
 The 60 checks cover unset and unit transmission, both shaded fixtures, the GGX base, coat and cloth
@@ -265,6 +269,55 @@ Before and after are the same tree with only this change swapped in. Both compil
 
 Done. If the owner wants a stronger or weaker core, change `BULB_CORE_SHARE` (0.6) or `BULB_BROAD_N` (3) in `scene.hlsl` and the matching line in `profile_check.py`. Then rebuild `build-spec` and rerun `bulbs.py --tag after --steps shots,timing,panels`. Brass arms: fixed 2026-12-18 (see "Reflections at the radiance you see").
 
+## Mirrored puddles: HDR alpha tags and still water (2026-12-18, claude-3, branch `specular/ppr-tags`)
+
+This is the specular half of the PPR contract (`docs/design/puddles-ppr.md`, "Contract settled", passes 1 and 4). It changes no picture while `[ppr] enabled = 0`.
+
+### What changed
+- **`lighting.hlsli`.** `CoatSkyReflection` is the coat's sky term, taken out of `AmbientLight` with the same expressions in the same order. It returns the sky radiance `env`, the Fresnel times coverage `E`, and the horizon × skyline × occlusion factor `k`. `AmbientLight` now adds `c.env * c.E * c.k`, as before.
+- **`weathering.hlsli`.** It includes `ppr_shared.h` and adds four helpers:
+  - `PprReceiver`: street standing water (`MAT_SNOW` kind 2), tested with `PprOnDisc` against `g.ppr.planeDisc` with `PPR_WATER_LEVEL_TOL` = 2 mm. It is false while `pprGrid.w == 0`.
+  - `StillWater`: sets `coatN = (0, 1, 0)` and `specAA = 0`, so there is no ripple and no normal-variance widening.
+  - `StillWaterSky(V)`: the sky the still water mirrors. It depends on V alone, so the resolve can repeat it.
+  - `PprWaterWeight`: the same `CoatSkyReflection` call `AmbientLight` makes, `E.x · k`, times the camera leg's fog transmittance from `FogSplit`. That is the share of `env` in the final, fogged pixel, which pass 4 needs for `HDR += confidence · weight · (reflected − env)`.
+- **`scene.hlsl`.** `pprOn = g.ppr.pprGrid.w != 0 && !DebugScene()`. The material-isolation views bypass PPR, as the design says.
+  - The tag starts at `PPR_TAG_NEUTRAL`.
+  - A receiver is made still before `ShadeLit`, and writes `PprEncodeReceiver(weight)` after it.
+  - A `KIND_EMISSIVE` pixel whose `EmitterRadiance` is above 0 (a lit bulb or lens) writes `PPR_TAG_EMITTER`. An unlit bulb stays neutral, so it remains a valid dark source.
+  - The output alpha is the tag. I did not touch the body of `EmitterRadiance` (codex's `LightFlicker` line).
+- **The weight reaches 0 where the water does.** The weight carries the coat's coverage. Only pixels of the water mesh can be receivers, and only inside the disc and within 2 mm of its level. So a reflection cannot appear outside the drawn water. The street disc has no soft shoreline or snow on it (`VF_NO_SNOW`); its edge is the mesh rim.
+
+### DXIL (`dxc -dumpbin`, against `origin/main` 6da28cb built the same way)
+- Every `.cso` except `scene.ps.cso` is byte-identical: `scene.vs`, `sky`, `shadow`, `post`, `bloom`, and both `reflect_plane` entries.
+- In `scene.ps`, I removed the SSA numbers and compared the instructions as multisets.
+  - **Removed (68 lines):** 67 `phi` nodes and 1 metadata line. No arithmetic instruction, texture read or constant load is gone, so every instruction of the old path, `AmbientLight`'s coat term included, is still there.
+  - **Added (204 lines):** the gated code. That is constant loads of register 26 (`pprGrid`, offset 416) and of `planeDisc`, the disc test, a second `FogSplit` (`Exp`), the weight's `CoatSkyReflection` (`Sqrt`, `Exp2`/`Log` for `pow`, `Saturate`), and the `phi` nodes that merge the tag into output 3.
+  - The only change outside that code is one hoisted branch condition (`flags & 256` folded into an `and`), which is control flow only.
+- So with `pprGrid.w = 0` the colour is computed by the same instructions, and the alpha is the constant 1 it was before.
+
+### Checks
+- `build-ppr-tags`: 0 warnings. `run_tests`: 19/19.
+- `spectest`: 98 checks, 0 failed (60 before). The new checks:
+  - **Coat sky sweep.** A C++ copy of the old inline term against a C++ copy of `CoatSkyReflection`, over 810 cases (view, tilt, roughness, coverage, specAA): bit-exact. Source checks tie each expression of the copy to the HLSL text, and check that `AmbientLight`, `PprWaterWeight` and `StillWaterSky` call it as described.
+  - **Tags.** FP16 round-trip of the receiver tag at 4,097 weights in [0, 1], within 2⁻¹⁰. A weight of 0 still marks a receiver and decodes to 0. Emitter and neutral classify correctly.
+  - **Disc.** Inside toward each of the 20 rim vertices of `entrance_2_approach` (10.8, −0.010, −6.6, r 1.2) the pixel is a receiver; 1 mm past the rim it is neutral with weight 0. Within 0.9 × tolerance of the level it is a receiver; above 1.5 × tolerance, and at the dip floor 1.35 cm down, it is not. Non-water and PPR-off pixels are neutral. Coverage 0 gives weight 0.
+  - **Source checks.** The `PSMain` gate, the emitter tag, the receiver tag and the output alpha.
+- **Mutation self-check** (shader source edited, `spectest` run, file reverted):
+  - `PPR_WATER_LEVEL_TOL = 0.02`: 2 failures (the tolerance range, and "not a receiver … at the dip floor").
+  - Dropping `* fogTrans` from the weight: 1 failure ("PprWaterWeight is AmbientLight's coat term times fog transmittance").
+
+### References
+- Cichocki, PPR (cited above, slides 42–47): the resolve replaces what the reflector already shows with the projected source. This change only exports the sky term that the swap needs, not the shading itself.
+- Lagarde, *Water drop 3b* (cited above): a thick puddle uses a flat normal and full water gloss. This is why the active disc drops its ripple and specAA while PPR is on.
+- [Half-precision floating-point format](https://en.wikipedia.org/wiki/Half-precision_floating-point_format): binary16 has an 11-bit significand. So in [2, 4) the receiver tag steps by 2⁻⁹, and a rounded weight is within 2⁻¹⁰. spectest's `Half()` models that rounding.
+
+### Not verified
+- No GPU run. The coordinator renders the 21 review views against main for the byte-identical gate. The DXIL argument above is static.
+- The C++ copies in `spectest` are mine: the bit-exact sweep proves that the factoring is an identity on the copied expressions, and the source checks tie the copies to the HLSL text. The DXIL multiset is what shows the compiled shader kept the old arithmetic.
+- The PPR-on path has never run. Whether the weight matches what the resolve needs will be measured once the engine draws `ppr_confidence`.
+
+**Task log:** 2026-12-18 12:13 CT · claude-3 · specular · PPR HDR alpha tags (emitter −1, receiver 2 + weight), still water on the active disc, `CoatSkyReflection` shared by `AmbientLight`, the weight and `StillWaterSky` · spectest 98/98, run_tests 19/19, only `scene.ps.cso` changed (removed lines: `phi` and metadata only), 2 mutations caught
+
 ## Ingenuity
 
 - **Reuse:** One definition of "the radiance you see" now feeds three places. The visible emitter uses it
@@ -274,18 +327,25 @@ Done. If the owner wants a stronger or weaker core, change `BULB_CORE_SHARE` (0.
   option D) keep the bulb as this analytic lobe and skip emitter pixels in the projection. A bulb mirrored in a
   puddle and the same bulb seen directly therefore cannot disagree, whether the image comes from the analytic lobe
   or from projected pixels. The definition is one expression, requested as `LightSeenTransmit` in `light_desc.h`.
-  The bake, the fog and the visible bulb already compile that file.
+  The bake, the fog and the visible bulb already compile that file. Mirrored puddles (2026-12-18): one `CoatSkyReflection` now feeds three places. `AmbientLight` adds it to every coat, the PPR receiver encodes its share as the weight, and the resolve subtracts `StillWaterSky` where a reflection replaces it. So the sky a puddle shows and the sky the reflection takes away come from the same expression, and the swap cannot add or lose energy.
 - **Shortcut:** I avoided three shortcuts that fail up close or from another angle. One was making the brass
   rougher or darker. That fixes one camera and breaks the material everywhere else. The second was a per-light
   "specular scale" knob, which Epic itself labels as not physical. The third was a tighter cap, which only moves the
   plateau. The shortcut I took on purpose: the shade's own glow is not a reflection source. It breaks for a mirror
   that sees the kitchen's opal bell side-on (the window pane from inside, see Gaps), where the bell should appear as
   a large dim disc around the bulb's image. For the chandelier's tulips it is below 4% of the image and does not show.
-  Earlier (soft bulbs): one fixed frost lobe pair for every bulb, which breaks for clear bulbs and Lambertian opal globes.
+  Earlier (soft bulbs): one fixed frost lobe pair for every bulb, which breaks for clear bulbs and Lambertian opal globes. Mirrored puddles (2026-12-18): the active disc is made perfectly still and its weight treats the reflected leg like
+  the camera leg's fog (one `FogSplit` transmittance, no in-scatter along the mirrored ray). Where it breaks: once rain
+  ripples are agreed, a still mirror over rippled neighbours will read as glass. And in thick fog a far source's
+  reflection carries the fog of its own sightline rather than of the mirrored path, so it looks a little too clear.
+  The emitter tag goes by `EmitterRadiance > 0`, so a switched-off lamp is a (dark) source and not an
+  emitter, which is correct but untested on the GPU.
 - **How did they:** The approach was to measure before building. The 50× figure came from reading the light
   contract, not from tuning. The fix is one multiplication by a value that already existed. In the specular view
   from one bulb, clipped arm and stem pixels went from 506 to 0, and from the second angle from 623 to 84. Every
   remaining pixel is a true mirror glint of a clipped bulb. Street-lamp reflections on wet paving are byte-identical,
   which proves that "all lamps" changed only where a lamp's visible emitter differs from its light. Earlier (soft
   bulbs): a hot core that follows the camera, with its total light provably unchanged (`profile_check.py`, every
-  lobe integrates to 1.00000).
+  lobe integrates to 1.00000). Mirrored puddles: the factoring was proven before anything was added. The disassembly lost only `phi` nodes and
+  metadata, every other shader is byte-identical, and a CPU sweep of 810 cases is bit-exact. Two mutations of the
+  production shader (level tolerance, fog factor) each fail spectest.

@@ -371,6 +371,27 @@ float SpecularOcclusion(float NoV, float ao, float rough)
     return saturate(pow(NoV + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao);
 }
 
+// What a smooth coat (water film, glaze) mirrors of the sky, factored out for mirrored puddles (docs/design/
+// puddles-ppr.md, pass 4). env is the sky radiance it reflects, E its Fresnel times coverage, k the horizon, urban
+// skyline and specular occlusion. AmbientLight adds env * E * k. The PPR receiver encodes E.x * k (times the fog
+// transmittance) as its weight, and the resolve recomputes env with StillWaterSky (weathering.hlsli), so
+// HDR += confidence * weight * (reflected - env) swaps the sky for the reflection without double energy.
+struct CoatSky { float3 env; float3 E; float k; };
+CoatSky CoatSkyReflection(float3 coatN, float coatF0, float coatRough, float coat, float specAA, float occl,
+                          float3 V, float3 Ngeo, float levels)
+{
+    CoatSky o;
+    float NoVc = max(dot(coatN, V), 1e-4);
+    float roughC = sqrt(SpecAlpha(coatRough, specAA));
+    float3 Rc = reflect(-V, coatN);
+    float hc = saturate(1.0 + 1.2 * dot(Rc, Ngeo));
+    float uc = lerp(URBAN_HORIZON_OCCL, 1.0, smoothstep(-0.05, 0.45, Rc.y));
+    o.E = EnvBRDFApprox(coatF0.xxx, roughC, NoVc) * coat;
+    o.env = SkyRadiance(Rc, sqrt(saturate(roughC)) * max(levels - 4.0, 0.0));
+    o.k = hc * hc * uc * SpecularOcclusion(NoVc, occl, roughC);
+    return o;
+}
+
 float3 AmbientLight(Surface s, float3 V, float3 Ngeo)
 {
     float levels = SkyMipCount();
@@ -397,15 +418,9 @@ float3 AmbientLight(Surface s, float3 V, float3 Ngeo)
 
     if (s.coat > 0.0)
     {   // the film or glaze mirrors the sky sharply; what it reflects does not reach the base
-        float NoVc = max(dot(s.coatN, V), 1e-4);
-        float roughC = sqrt(SpecAlpha(s.coatRough, s.specAA));
-        float3 Rc = reflect(-V, s.coatN);
-        float hc = saturate(1.0 + 1.2 * dot(Rc, Ngeo));
-        float uc = lerp(URBAN_HORIZON_OCCL, 1.0, smoothstep(-0.05, 0.45, Rc.y));
-        float3 Ec = EnvBRDFApprox(s.coatF0.xxx, roughC, NoVc) * s.coat;
-        float3 envC = SkyRadiance(Rc, sqrt(saturate(roughC)) * max(levels - 4.0, 0.0));
-        float through = 1.0 - Ec.x;
-        spec = spec * through + envC * Ec * (hc * hc * uc * SpecularOcclusion(NoVc, s.occl, roughC));
+        CoatSky c = CoatSkyReflection(s.coatN, s.coatF0, s.coatRough, s.coat, s.specAA, s.occl, V, Ngeo, levels);
+        float through = 1.0 - c.E.x;
+        spec = spec * through + c.env * c.E * c.k;
         diffuse *= through;
     }
     return diffuse * DebugDiffuseScale() + spec;

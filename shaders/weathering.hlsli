@@ -5,6 +5,7 @@
 #define STALWART_WEATHERING_HLSLI
 
 #include "lighting.hlsli"
+#include "ppr_shared.h"   // mirrored puddles: HDR alpha tags and the disc test (coordinator contract)
 
 // ---- tunables -------------------------------------------------------------------------
 static const float SEAM_DAMP_DARKEN   = 0.30;  // albedo loss at full seam damp
@@ -423,6 +424,46 @@ void MaterialSpecular(PixelIn pin, inout Surface s, float3 V)
         else if (kind == 3)
             s.f0 = ICE_F0;
     }
+}
+
+// ---- mirrored puddles: the active disc's standing water (docs/design/puddles-ppr.md) ------------------------------
+// While PPR is on, the selected street water disc is still water: the authored horizontal normal, no ripple and no
+// normal-variance widening, so the opaque pass, the encoded weight and the resolve evaluate the same sky.
+static const float3 STILL_WATER_N = float3(0, 1, 0);
+static const float  STILL_WATER_F0 = 0.02;     // the standing-water coat of MaterialSpecular (n 1.33)
+// Water level tolerance of the receiver test (m). Interpolated world height on the flat disc is good to about 1e-5 m;
+// the settled dip under it lies at least 1.35 cm lower (0.45 x the shallowest 3 cm dip, street_plan.cpp).
+static const float  PPR_WATER_LEVEL_TOL = 0.002;
+
+// The active disc's standing water: street water (MAT_SNOW kind 2) on g.ppr.planeDisc. False while PPR is off.
+bool PprReceiver(PixelIn pin)
+{
+    if (g.ppr.pprGrid.w == 0u || pin.material != MAT_SNOW || (int)round(pin.extra.y) != 2) return false;
+    float4 d = g.ppr.planeDisc;
+    return PprOnDisc(pin.wpos.x, pin.wpos.y, pin.wpos.z, d.x, d.y, d.z, d.w, PPR_WATER_LEVEL_TOL);
+}
+
+// Makes a receiver's coat still water (after MaterialSpecular and ApplyWetness, before ShadeLit).
+void StillWater(inout Surface s)
+{
+    s.coatN = STILL_WATER_N;
+    s.specAA = 0.0;
+}
+
+// The sky the still water mirrors toward V: what the resolve subtracts where it has a reflection. It depends on V
+// alone, so the resolve repeats it from the reconstructed position (same mip convention as AmbientLight).
+float3 StillWaterSky(float3 V)
+{
+    return CoatSkyReflection(STILL_WATER_N, STILL_WATER_F0, WATER_ROUGH, 1.0, 0.0, 1.0, V, STILL_WATER_N, SkyMipCount()).env;
+}
+
+// The composite weight of a receiver: the share of StillWaterSky in the final pixel, i.e. AmbientLight's coat term
+// (Fresnel x coverage x horizon x skyline x occlusion) times the camera leg's fog transmittance. It goes to 0 with
+// the coat's coverage, so no reflection can appear where the water is not drawn.
+float PprWaterWeight(Surface s, float3 V, float3 Ngeo, float fogTrans)
+{
+    CoatSky c = CoatSkyReflection(s.coatN, s.coatF0, s.coatRough, s.coat, s.specAA, s.occl, V, Ngeo, SkyMipCount());
+    return c.E.x * c.k * fogTrans;
 }
 
 #endif

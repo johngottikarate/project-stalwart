@@ -1,13 +1,16 @@
-// CPU checks for the point-light reflection contract. The numeric cases use the
-// shared light helpers. Source checks tie the reference arithmetic to the HLSL
+// CPU checks for the point-light reflection contract and the specular half of mirrored puddles (HDR alpha tags, the
+// receiver disc, the factored coat sky). The numeric cases use the shared light and PPR helpers. Source checks tie the reference arithmetic to the HLSL
 // composition and callers, without a device, shader dispatch or game launch.
 #include "shared/shader_shared.h"
 #include "shared/light_desc.h"
+#include "shared/ppr_shared.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -154,19 +157,219 @@ void CheckShader(const std::string& shader)
     Check(Contains(Function(shader, "float3MirrorLights("), "PointLightRadiance(s,L,wpos,V)"), "mirrors use the point reflection path");
 }
 
-std::string ReadShader(const char* executable)
+std::string ReadShader(const char* executable, const char* name = "lighting.hlsli")
 {
     // Tests can be run from the build folder or by absolute executable path.
     for (auto root : {fs::current_path(), fs::absolute(executable).parent_path()})
     {
         for (;; root = root.parent_path())
         {
-            std::ifstream input(root / "shaders" / "lighting.hlsli", std::ios::binary);
+            std::ifstream input(root / "shaders" / name, std::ios::binary);
             if (input) return {std::istreambuf_iterator<char>(input), {}};
             if (root == root.parent_path()) break;
         }
     }
     return {};
+}
+
+// ---- mirrored puddles (docs/design/puddles-ppr.md): HDR alpha tags, the receiver disc, the factored coat sky ----------
+// Scalar C++ copies of the HLSL helpers the coat sky uses (lighting.hlsli), for the old-versus-factored comparison.
+float Sat(float x) { return std::min(std::max(x, 0.0f), 1.0f); }
+float SmoothStep(float a, float b, float x)
+{
+    const float t = Sat((x - a) / (b - a));
+    return t * t * (3.0f - 2.0f * t);
+}
+float SpecAlpha(float rough, float specAA)
+{
+    const float a = std::max(rough * rough, 0.002f);
+    return std::sqrt(std::min(a * a + specAA, 1.0f));
+}
+float EnvBRDFApprox(float f0, float rough, float NoV)
+{
+    const float r[4] = {rough * -1.0f + 1.0f, rough * -0.0275f + 0.0425f, rough * -0.572f + 1.04f, rough * 0.022f - 0.04f};
+    const float a004 = std::min(r[0] * r[0], std::exp2(-9.28f * NoV)) * r[0] + r[1];
+    const float ax = a004 * -1.04f + r[2], ay = a004 * 1.04f + r[3];
+    return f0 * ax + ay;
+}
+float SpecOcclusion(float NoV, float ao, float rough)
+{
+    return Sat(std::pow(NoV + ao, std::exp2(-16.0f * rough - 1.0f)) - 1.0f + ao);
+}
+struct Vec { float x, y, z; };
+float Dot(Vec a, Vec b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Vec Reflect(Vec i, Vec n) { const float d = 2.0f * Dot(i, n); return {i.x - d * n.x, i.y - d * n.y, i.z - d * n.z}; }
+Vec Norm(Vec v) { const float l = std::sqrt(Dot(v, v)); return {v.x / l, v.y / l, v.z / l}; }
+constexpr float kUrban = 0.35f;   // any value: both forms take the same constant
+float SkyStub(Vec r, float mip) { return 0.3f + 0.5f * r.y + 0.07f * r.x - 0.02f * mip; }   // stands in for SkyRadiance
+
+// The inline coat term AmbientLight had before the factoring (one channel).
+float OldCoatSky(Vec N, float f0, float rough, float coat, float specAA, float occl, Vec V, Vec Ng, float levels)
+{
+    const float NoVc = std::max(Dot(N, V), 1e-4f);
+    const float roughC = std::sqrt(SpecAlpha(rough, specAA));
+    const Vec Rc = Reflect({-V.x, -V.y, -V.z}, N);
+    const float hc = Sat(1.0f + 1.2f * Dot(Rc, Ng));
+    const float uc = kUrban + (1.0f - kUrban) * SmoothStep(-0.05f, 0.45f, Rc.y);
+    const float Ec = EnvBRDFApprox(f0, roughC, NoVc) * coat;
+    const float envC = SkyStub(Rc, std::sqrt(Sat(roughC)) * std::max(levels - 4.0f, 0.0f));
+    return envC * Ec * (hc * hc * uc * SpecOcclusion(NoVc, occl, roughC));
+}
+struct CoatSky { float env, E, k; };
+CoatSky CoatSkyReflection(Vec N, float f0, float rough, float coat, float specAA, float occl, Vec V, Vec Ng, float levels)
+{
+    CoatSky o;
+    const float NoVc = std::max(Dot(N, V), 1e-4f);
+    const float roughC = std::sqrt(SpecAlpha(rough, specAA));
+    const Vec Rc = Reflect({-V.x, -V.y, -V.z}, N);
+    const float hc = Sat(1.0f + 1.2f * Dot(Rc, Ng));
+    const float uc = kUrban + (1.0f - kUrban) * SmoothStep(-0.05f, 0.45f, Rc.y);
+    o.E = EnvBRDFApprox(f0, roughC, NoVc) * coat;
+    o.env = SkyStub(Rc, std::sqrt(Sat(roughC)) * std::max(levels - 4.0f, 0.0f));
+    o.k = hc * hc * uc * SpecOcclusion(NoVc, occl, roughC);
+    return o;
+}
+
+// FP16 storage of an HDR alpha value (round to nearest even at 11 significant bits; the tags lie in [-1, 3]).
+float Half(float x)
+{
+    if (x == 0.0f) return 0.0f;
+    int e;
+    const float m = std::frexp(x, &e);                 // x = m * 2^e, 0.5 <= |m| < 1
+    const float q = std::nearbyint(m * 2048.0f) / 2048.0f;
+    return std::ldexp(q, e);
+}
+
+// What the opaque pass writes into HDR alpha (scene.hlsl), with the receiver decision of weathering.hlsli.
+float Tag(bool pprOn, bool emitter, bool water, Vec p, const float disc[4], float tol, float weight)
+{
+    if (!pprOn) return PPR_TAG_NEUTRAL;
+    if (emitter) return PPR_TAG_EMITTER;
+    if (water && sw::PprOnDisc(p.x, p.y, p.z, disc[0], disc[1], disc[2], disc[3], tol)) return sw::PprEncodeReceiver(weight);
+    return PPR_TAG_NEUTRAL;
+}
+
+float ShaderConstant(const std::string& compact, const char* name)
+{
+    const std::string key = std::string("staticconstfloat") + name + "=";
+    const auto at = compact.find(key);
+    return at == compact.npos ? -1.0f : std::strtof(compact.c_str() + at + key.size(), nullptr);
+}
+
+void CheckPpr(const std::string& lighting, const std::string& weathering, const std::string& scene)
+{
+    // 1. The factored coat sky equals the old inline term on a sweep of views, normals, roughness and coverage.
+    int sweep = 0;
+    float worst = 0.0f;
+    for (float vy : {0.02f, 0.1f, 0.35f, 0.7f, 1.0f})
+        for (float vx : {-0.8f, 0.0f, 0.5f})
+            for (float tilt : {0.0f, 0.03f, -0.2f})
+                for (float rough : {0.02f, 0.09f, 0.22f})
+                    for (float coat : {0.0f, 0.4f, 1.0f})
+                        for (float specAA : {0.0f, 0.01f})
+                        {
+                            const Vec V = Norm({vx, vy, 0.3f}), N = Norm({tilt, 1.0f, -tilt}), Ng{0, 1, 0};
+                            const float old = OldCoatSky(N, 0.02f, rough, coat, specAA, 0.8f, V, Ng, 9.0f);
+                            const CoatSky c = CoatSkyReflection(N, 0.02f, rough, coat, specAA, 0.8f, V, Ng, 9.0f);
+                            worst = std::max(worst, std::fabs(c.env * c.E * c.k - old));
+                            ++sweep;
+                        }
+    Check(worst == 0.0f, "factored CoatSkyReflection equals the old inline coat sky (bit-exact)");
+    std::printf("spectest: coat sky sweep %d cases, max difference %g\n", sweep, worst);
+    // The HLSL holds the same expressions, and AmbientLight uses them in the old order.
+    const auto fn = Function(lighting, "CoatSkyCoatSkyReflection(");
+    for (const char* e : {"floatNoVc=max(dot(coatN,V),1e-4);", "floatroughC=sqrt(SpecAlpha(coatRough,specAA));",
+                          "float3Rc=reflect(-V,coatN);", "floathc=saturate(1.0+1.2*dot(Rc,Ngeo));",
+                          "floatuc=lerp(URBAN_HORIZON_OCCL,1.0,smoothstep(-0.05,0.45,Rc.y));",
+                          "o.E=EnvBRDFApprox(coatF0.xxx,roughC,NoVc)*coat;",
+                          "o.env=SkyRadiance(Rc,sqrt(saturate(roughC))*max(levels-4.0,0.0));",
+                          "o.k=hc*hc*uc*SpecularOcclusion(NoVc,occl,roughC);"})
+        Check(Contains(fn, e), std::string("CoatSkyReflection: ") + e);
+    const auto amb = Function(lighting, "float3AmbientLight(");
+    Check(Contains(amb, "CoatSkyc=CoatSkyReflection(s.coatN,s.coatF0,s.coatRough,s.coat,s.specAA,s.occl,V,Ngeo,levels);") &&
+          Contains(amb, "spec=spec*through+c.env*c.E*c.k;") && Contains(amb, "floatthrough=1.0-c.E.x;"),
+          "AmbientLight adds the factored coat sky as before");
+    // The receiver weight is that same term (from the same surface and Ngeo) times the fog transmittance, and the
+    // resolve's StillWaterSky is the same function at the still-water inputs.
+    Check(Contains(Function(weathering, "floatPprWaterWeight("),
+                   "CoatSkyc=CoatSkyReflection(s.coatN,s.coatF0,s.coatRough,s.coat,s.specAA,s.occl,V,Ngeo,SkyMipCount());returnc.E.x*c.k*fogTrans;"),
+          "PprWaterWeight is AmbientLight's coat term times fog transmittance");
+    Check(Contains(Function(weathering, "float3StillWaterSky("),
+                   "CoatSkyReflection(STILL_WATER_N,STILL_WATER_F0,WATER_ROUGH,1.0,0.0,1.0,V,STILL_WATER_N,SkyMipCount()).env"),
+          "StillWaterSky evaluates the still-water coat");
+    Check(Contains(Function(weathering, "voidStillWater("), "s.coatN=STILL_WATER_N;s.specAA=0.0;"),
+          "receivers use the horizontal normal and no normal-variance widening");
+    Check(Contains(weathering, "staticconstfloat3STILL_WATER_N=float3(0,1,0);"), "still-water normal is (0, 1, 0)");
+    // Still water on a receiver: the weight seen through the full pipeline equals E * k of the still coat.
+    {
+        const Vec up{0, 1, 0};
+        for (float vy : {0.05f, 0.3f, 0.9f})
+        {
+            const Vec V = Norm({0.4f, vy, -0.2f});
+            const CoatSky c = CoatSkyReflection(up, 0.02f, 0.02f, 1.0f, 0.0f, 1.0f, V, up, 9.0f);
+            const float w = c.E * c.k;
+            Check(w > 0.0f && w < 1.0f, "still-water weight lies in (0, 1)");
+            const float decoded = sw::PprReceiverWeight(Half(sw::PprEncodeReceiver(w)));
+            Check(std::fabs(decoded - w) <= 1.0f / 1024.0f, "receiver weight survives FP16 to 2^-10");
+        }
+    }
+
+    // 2. Tags: every weight the receiver can produce round-trips through FP16 HDR alpha.
+    int badTag = 0;
+    for (int i = 0; i <= 4096; ++i)
+    {
+        const float w = static_cast<float>(i) / 4096.0f;
+        const float a = Half(sw::PprEncodeReceiver(w));
+        badTag += !sw::PprTagIsReceiver(a) || sw::PprTagIsEmitter(a) || std::fabs(sw::PprReceiverWeight(a) - w) > 1.0f / 1024.0f;
+    }
+    Check(badTag == 0, "receiver tags round-trip through FP16 for weights 0..1");
+    Check(sw::PprTagIsReceiver(Half(sw::PprEncodeReceiver(0.0f))) && sw::PprReceiverWeight(Half(sw::PprEncodeReceiver(0.0f))) == 0.0f,
+          "weight 0 still marks a receiver and decodes to 0");
+    Check(sw::PprTagIsEmitter(Half(PPR_TAG_EMITTER)) && !sw::PprTagIsReceiver(Half(PPR_TAG_EMITTER)), "emitter tag");
+    Check(!sw::PprTagIsEmitter(Half(PPR_TAG_NEUTRAL)) && !sw::PprTagIsReceiver(Half(PPR_TAG_NEUTRAL)) &&
+          sw::PprReceiverWeight(PPR_TAG_NEUTRAL) == 0.0f, "neutral tag is neither and has weight 0");
+
+    // 3. The receiver disc: rim and just outside, and the level tolerance the shader uses.
+    const float tol = ShaderConstant(weathering, "PPR_WATER_LEVEL_TOL");
+    Check(tol >= 0.0005f && tol <= 0.005f, "PPR_WATER_LEVEL_TOL within 0.5..5 mm (float precision .. dip depth)");
+    const float disc[4] = {10.8f, -0.0100f, -6.6f, 1.2f};   // entrance_2_approach, streettest section 11
+    int badDisc = 0;
+    for (int k = 0; k < 20; ++k)   // the street disc is a 20-gon inscribed in the circle: toward each rim vertex
+    {
+        const float a = 6.2831853f * static_cast<float>(k) / 20.0f;
+        const float cx = std::cos(a), cz = std::sin(a);
+        const Vec inside{disc[0] + cx * disc[3] * 0.9999f, disc[1], disc[2] + cz * disc[3] * 0.9999f};
+        const Vec outside{disc[0] + cx * (disc[3] + 0.001f), disc[1], disc[2] + cz * (disc[3] + 0.001f)};
+        const float w = 0.5f;
+        badDisc += Tag(true, false, true, inside, disc, tol, w) != sw::PprEncodeReceiver(w);
+        badDisc += Tag(true, false, true, outside, disc, tol, w) != PPR_TAG_NEUTRAL;
+        badDisc += sw::PprReceiverWeight(Tag(true, false, true, outside, disc, tol, w)) != 0.0f;
+    }
+    Check(badDisc == 0, "receiver inside the rim, neutral (weight 0) 1 mm outside it");
+    const Vec c{disc[0], disc[1], disc[2]};
+    Check(Tag(true, false, true, {c.x, c.y + 0.9f * tol, c.z}, disc, tol, 0.5f) != PPR_TAG_NEUTRAL &&
+          Tag(true, false, true, {c.x, c.y - 0.9f * tol, c.z}, disc, tol, 0.5f) != PPR_TAG_NEUTRAL,
+          "receiver within the level tolerance");
+    Check(Tag(true, false, true, {c.x, c.y + 1.5f * tol, c.z}, disc, tol, 0.5f) == PPR_TAG_NEUTRAL &&
+          Tag(true, false, true, {c.x, c.y - 0.0135f, c.z}, disc, tol, 0.5f) == PPR_TAG_NEUTRAL,
+          "not a receiver above the tolerance or at the dip floor (1.35 cm below)");
+    Check(Tag(true, false, false, c, disc, tol, 0.5f) == PPR_TAG_NEUTRAL, "non-water at the disc centre stays neutral");
+    Check(Tag(false, true, true, c, disc, tol, 0.5f) == PPR_TAG_NEUTRAL, "PPR off: neutral everywhere");
+    Check(Tag(true, false, true, c, disc, tol, 0.0f) != PPR_TAG_NEUTRAL &&
+          sw::PprReceiverWeight(Tag(true, false, true, c, disc, tol, 0.0f)) == 0.0f, "coverage 0 gives weight 0");
+
+    // 4. scene.hlsl writes the tags only while PPR is on, and the model above is what it does.
+    const auto ps = Function(scene, "float4PSMain(");
+    Check(Contains(ps, "boolpprOn=g.ppr.pprGrid.w!=0u&&!DebugScene();floattag=PPR_TAG_NEUTRAL;"), "tag starts neutral, PPR gate");
+    Check(Contains(ps, "boolreceiver=pprOn&&PprReceiver(pin);if(receiver)StillWater(s);"), "receiver decided and made still");
+    Check(Contains(ps, "if(pprOn&&any(emit>0.0))tag=PPR_TAG_EMITTER;"), "lit emitter pixels tag -1");
+    Check(Contains(ps, "tag=PprEncodeReceiver(PprWaterWeight(s,V,Ng,fogTrans));"), "receiver tag carries the weight");
+    Check(Contains(ps, "returnfloat4(max(rad,0.0),tag);"), "opaque output alpha is the tag");
+    Check(Contains(Function(weathering, "boolPprReceiver("),
+                   "if(g.ppr.pprGrid.w==0u||pin.material!=MAT_SNOW||(int)round(pin.extra.y)!=2)returnfalse;"),
+          "receiver: street standing water only, PPR on");
+    Check(Contains(Function(weathering, "boolPprReceiver("), "returnPprOnDisc(pin.wpos.x,pin.wpos.y,pin.wpos.z,d.x,d.y,d.z,d.w,PPR_WATER_LEVEL_TOL);"),
+          "receiver: PprOnDisc against g.ppr.planeDisc");
 }
 } // namespace
 
@@ -179,8 +382,15 @@ int main(int argc, char** argv)
         std::puts("spectest: shaders/lighting.hlsli not found or empty");
         return 2;
     }
+    const std::string weathering = ReadShader(argv[0], "weathering.hlsli"), scene = ReadShader(argv[0], "scene.hlsl");
+    if (weathering.empty() || scene.empty())
+    {
+        std::puts("spectest: shaders/weathering.hlsli or shaders/scene.hlsl not found or empty");
+        return 2;
+    }
     CheckRadiance();
     CheckShader(Compact(shader));
+    CheckPpr(Compact(shader), Compact(weathering), Compact(scene));
     std::printf("spectest: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }
