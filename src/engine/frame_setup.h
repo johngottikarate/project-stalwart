@@ -4,6 +4,7 @@
 #include "interfaces.h"
 #include "shared/post_bloom.h"   // POST_BLOOM_BLEND, the default of [post] bloom_blend
 #include "shared/ppr_shared.h"   // PPR_SCALE, the default of [ppr] scale
+#include "ppr_frame.h"          // ParsePprArg, FindPuddlePlane, BuildPprFrame
 #include <vector>
 
 namespace sw {
@@ -38,8 +39,8 @@ struct EngineSettings
     // [lights] levels of the switched channels (LIGHT_CHANNEL_LIVING, _STREET, _STAIRWELL); --switch overrides them.
     // The hero channel follows the Director's hero window (FrameConstants.lightSwitch.x).
     float living = 1.0f, street = 1.0f, stairwell = 1.0f, heroSwitch = -1.0f;
-    // [ppr] mirrored puddles (docs/design/puddles-ppr.md). Off by default; while the runtime is not built, enabled = 1
-    // only logs that it stays off and FrameConstants.ppr stays zero.
+    // [ppr] mirrored puddles (docs/design/puddles-ppr.md). enabled is read once, at renderer creation (SceneHDR gets
+    // its UAV then); --ppr overrides enabled and plane for one run (ApplyPprArg).
     bool pprEnabled = false;
     std::string pprPlane;            // SceneGeometry::PuddlePlane::id of the one active plane; empty: none
     uint32_t pprScale = PPR_SCALE;   // winner-map scale; only PPR_SCALE (2x2 blocks) is supported
@@ -56,6 +57,9 @@ uint32_t LightCircuitFromName(const std::string& name);
 void ApplySwitchArg(EngineSettings& s, const std::string& text);
 
 EngineSettings ReadEngineSettings(const Config& cfg);
+// --ppr: "off" disables mirrored puddles; anything else enables them on the PuddlePlane with that id (ParsePprArg).
+// Fails on an empty value. Lets one build be timed off and on (review/perf/variants/<name>/args.txt).
+void ApplyPprArg(EngineSettings& s, const std::string& value);
 
 // [material.*] sections in file order -> MaterialGPU table (MAT_* order).
 std::vector<MaterialGPU> ParseMaterials(const Config& cfg);
