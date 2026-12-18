@@ -1,13 +1,11 @@
-// post.hlsl - exposure, multi-scale bloom, filmic tonemap, cold desaturated grade,
+// post.hlsl - exposure, multi-scale bloom blend, filmic tonemap, cold desaturated grade,
 // vignette and animated film grain. Writes sRGB-ENCODED values to an R8G8B8A8_UNORM target.
 #include "common.hlsli"
 #include "noise.hlsli"
+#include "post_bloom.h"   // the one bloom blend factor and the composite
 
 // ---- tunables -------------------------------------------------------------------------
-// bright-pass threshold and knee live in bloom.hlsl
-static const float  BLOOM_STRENGTH  = 0.16;
-static const float  BLOOM_ROLLOFF   = 0.10;
-static const float  BLOOM_HEADROOM  = 0.18;
+// bloom blend factor and level weights live in src/shared/post_bloom.h
 static const float  TONEMAP_SCALE   = 0.85;
 static const float3 NIGHT_TINT     = float3(0.77, 1.02, 1.34);
 static const float3 SHADOW_LIFT    = float3(0.002, 0.003, 0.004);
@@ -92,25 +90,19 @@ float4 PSMain(PostVSOut i) : SV_Target
     float2 uv = px / g.screenSize;
     float3 c = hdr.Load(int3(px, 0)).rgb * g.exposure;
 
-    // Both downsamples and the reconstruction have connected support. A pinpoint
-    // light produces one halo whose core and falloff remain smooth as it moves.
+    // Both downsamples and the reconstruction have connected support and sum to one, so the
+    // blurred copy keeps the picture's energy. The lerp moves a small share of every pixel's
+    // light into its neighbourhood (reference blend, post_bloom.h); it adds none.
     if (g.debugView != DEBUG_NO_BLOOM)
     {
+        const float k = g.bloomBlend;   // [post] bloom_blend, read once: the composite and bloom_only use the same value
         Texture2D<float4> quarter = ResourceDescriptorHeap[SLOT_BLOOM_QUARTER];
         Texture2D<float4> sixteenth = ResourceDescriptorHeap[SLOT_BLOOM_SIXTEENTH];
-        float3 bloom = (SampleBloom(quarter, uv) * 0.55 + SampleBloom(sixteenth, uv) * 0.45) * (BLOOM_STRENGTH * 4.0);
-        // Preserve faint halos and retain fixture detail where a hard emitter would
-        // drive the reconstructed glare through the tone mapper's bright shoulder.
-        float bloomLuma = Luma(bloom);
-        if (bloomLuma > BLOOM_ROLLOFF)
-        {
-            float excess = bloomLuma - BLOOM_ROLLOFF;
-            float rolled = BLOOM_ROLLOFF + BLOOM_HEADROOM * excess / (BLOOM_HEADROOM + excess);
-            bloom *= rolled / bloomLuma;
-        }
+        float3 bloom = SampleBloom(quarter, uv) * POST_BLOOM_QUARTER_WEIGHT
+                     + SampleBloom(sixteenth, uv) * POST_BLOOM_SIXTEENTH_WEIGHT;
         if (g.debugView == DEBUG_BLOOM_ONLY)
-            return float4(LinearToSRGB(Tonemap(bloom)), 1.0);
-        c += bloom;
+            return float4(LinearToSRGB(Tonemap(PostBloomContribution(bloom, k))), 1.0);
+        c = PostBloomComposite(c, bloom, k);
     }
 
     // ---- tonemap and grade ----
