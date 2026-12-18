@@ -38,6 +38,12 @@ from a blurred copy of the whole picture instead of a strong glow from bright pi
 
 ### Reference-style blend: verification (2026-12-18, RTX 5070)
 
+**posttest (CPU).** 68,656 checks passed in 3.309 ms in the full suite (18/18, zero /W4 build warnings). It checks the shared composite, tent and cubic B-spline
+normalization, flat-field preservation, and impulse energy across sub-pixel phases on the exact 4:1 grid. The
+33-to-8 axis counterexample gives 1.03125 for a unit edge impulse, so the exact-energy claim is limited to the
+4:1 grid. The config check uses the real INI parser and mirrors the engine clamp and shared default because
+`ReadEngineSettings` is linked into the app rather than the tools' core library.
+
 **Method.** The same tree in two builds: `build-post` (this change) and `build-post-base` (the same exe and shaders,
 with the a8fa2d0 `bloom.ps`/`post.ps`; their bytes equal `build-review`'s, so it is today's look). It is made by
 `review/post/blend/sync_base.sh`. `build-review` itself was not used for the final A/B: the specular agent's live
@@ -96,11 +102,17 @@ and a weighted sum, and it is no longer bound by that dependent arithmetic.
 ### Gaps
 
 - The blurred copy is narrower than the references' (2 levels against 5-6): see contract request 3.
+- **Point-source energy needs an exact 4:1 grid (pre-existing since #16; found 2026-12-18 by the coordinator from
+  posttest's 33-to-8 case).** At 1600x900 the 1/16 level is 225 -> 56 rows (stride 4.018), and a source one quarter-texel
+  tall gets 0.26x to 2.0x of its energy depending on its row, so a small lamp moving vertically could pulse in that
+  level. 3840x2160 is exact (540 -> 135). The 4 % blend and the 0.45 level weight make it faint, and it averages out
+  for sources a few texels tall. Follow-up: size each bloom level to an exact quarter (pad the target) and extend
+  posttest to interior pixels at the real sizes.
 - ~~`[post] bloom_blend` not read by the engine~~: done (contract request 1). Proof: with `bloom_blend = 0` in a scratch
   copy of the config the frame equals `--debug-view no_bloom` byte for byte (`review/coordinator/integration/hashes.json`).
 - With the firefly weight off, a sub-pixel specular sparkle is not damped. None was seen in these still frames, and
   motion was not reviewed.
-- No focused test tool (`tools/posttest.cpp`) yet (contract request 2).
+- ~~No focused test tool~~: `tools/posttest.cpp` exists since 2026-12-18 (contract request 2, see Verification).
 
 ## Earlier work: the filter (2026-12-17)
 
@@ -149,7 +161,7 @@ Use the same camera and scene time with each of these modes:
    `FrameConstants`; in `src/shared/shader_shared.h`, rename the spare `debugPad0` to `bloomBlend` (same offset, no
    layout change). The post track then changes one line in `post.hlsl` (`const float k = g.bloomBlend;`); the
    composite and `bloom_only` already share that `k`. Until then the key is documented but not read.
-2. **Coordinator / qa: `tools/posttest.cpp`** is named in `docs/tracks.json` but does not exist. `post_bloom.h` now
+2. **Done 2026-12-18 (codex, checked by the coordinator). Coordinator / qa: `tools/posttest.cpp`** was named in `docs/tracks.json` but did not exist. `post_bloom.h` now
    has C++ forms of the composite for one: k = 0 is the identity, the level weights sum to one, and a flat image
    passes the composite unchanged. The firefly simulation (`review/post/blend/firefly.py`) could move into it.
 3. **Engine: wider blur (optional, owner's call).** The references blur through 5-6 levels (LearnOpenGL: five mips
