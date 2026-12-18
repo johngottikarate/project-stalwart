@@ -65,7 +65,7 @@ No scene color copy, reflection color target or history texture in the first ver
 
 ## Contract settled (2026-12-18)
 
-Implementation handoff steps 1–2, contract part, by claude-2 (coordinator), branch `coordinator/ppr-contract`. It compiles and changes no pixel: every stage is disabled, nothing creates a compute pipeline or dispatches, and the only change in the existing shaders' DXIL is the larger `FrameConstants` size. Still open from step 1: the owner's confirmation of the hero disc and the review cameras, and step 0's UAV-flag timing.
+Implementation handoff steps 1–2, contract part, by claude-2 (coordinator), branch `coordinator/ppr-contract`. It compiles and changes no pixel: every stage is disabled, nothing creates a compute pipeline or dispatches, and the only change in the existing shaders' DXIL is the larger `FrameConstants` size. Still open from step 1: the owner's confirmation of the hero disc and the review cameras. Step 0's UAV-flag timing is done (below).
 
 | Piece | Settled as | Owner |
 |---|---|---|
@@ -80,6 +80,20 @@ Implementation handoff steps 1–2, contract part, by claude-2 (coordinator), br
 | Test | `tools/pprtest.cpp` and `[test.pprtest]` belong to qa in `docs/tracks.json`. The registry entry lands together with the file, because `run_tests.py` fails a missing exe and `check_pr.py` fails a section without its `.cpp`. | qa |
 
 **Verified (2026-12-18 10:43 CT):** `build-ppr` built from clean with 0 warnings (81 steps). `run_tests` passed 18/18, and `check_pr --track coordinator` is OK. Disassembling the existing shaders against fb74d29 differs only in the cbuffer size and type metadata (384 → 432 B); the instructions are identical. `lookdiff` against `main24` at 1600×900 (`shot0_t7`, `hero_closeup`, `interior_living`, `street_porch`, `qa_gothic_facade_halo`) found max 0 and 0.0000 % changed in every view (`review/perf/look_ppr_contract/look.json`).
+
+**Step 0 measured (2026-12-18, claude-2 started, claude-1 finished): the UAV flag alone costs nothing measurable.** Variant `hdr_uav` is main `fb74d29` with one change, `D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS` on the HDR target (`renderer.cpp:462`, built in `../stalwart-s0`); base is the same commit unchanged. `perfab.py`, RTX 5070, 6 views, 5 interleaved runs, 30 warm-up frames, idle-gated; GPU total of all passes in ms (`review/perf/ab/ppr_s0_900.json`, `ppr_s0_4k.json`, log `review/perf/run_ppr_s0.log`).
+
+| View | 1600×900 base → flag | paired median Δ | 3840×2160 base → flag | paired median Δ |
+|---|---|---:|---|---:|
+| `qa_gothic_facade_halo` | 1.781 → 1.881 | +0.100 | 6.237 → 6.201 | −0.115 |
+| `street_porch` | 1.529 → 1.555 | +0.024 | 5.665 → 5.611 | −0.014 |
+| `entrance_approach` | 2.047 → 1.681 | −0.135 | 5.696 → 5.836 | −0.016 |
+| `street_overview` | 2.344 → 2.429 | −0.017 | 6.865 → 6.880 | −0.007 |
+| `interior_living` | 1.765 → 1.774 | +0.000 | 4.385 → 4.445 | +0.180 |
+| `shot0_t7` | 2.118 → 1.943 | −0.121 | 5.799 → 5.785 | −0.111 |
+| all 30 pairs | | **−0.008** (mean −0.017) | | **−0.012** (mean +0.025) |
+
+The per-view base spread is 0.23–0.66 ms at 1600×900 and 0.17–0.74 ms at 4K, so single views move by ±0.1–0.2 ms in both directions, and the pooled paired medians sit at zero. Decision: the plan stays. The HDR target gets the UAV flag when the feature is enabled, and the separate composite target from "Risks" is not needed. What this does not show: an effect below about 0.05 ms, which this noise cannot resolve, and the flag's cost together with an actual UAV write (the compute passes measure that in their own A/B). The 4K half paused at 11:39 CT because the idle gate counted `windowsterminal.exe`; it is now on `perfab.py`'s allow list (the utilisation gate still applies) and the run resumed from its JSON at 11:52 CT.
 
 **Next, in parallel against this contract:**
 - **street:** in `StreetBuilder::Puddles`, push one `PuddlePlane` per water disc from the same `{c.x, level, c.z}` and `0.8 * d.r` as the mesh. Give the `entrance_2` approach disc a readable id and test the record against the mesh in `streettest`.
