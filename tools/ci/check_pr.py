@@ -12,7 +12,9 @@ Checks:
               track report answers the three ingenuity questions under '## Ingenuity' once each, with
               evidence: a `code` name, where the shortcut breaks, a number or test (docs/WORKFLOW.md)
   4. tests    every tools/<name>.cpp has a [test.<name>] section in tools/tests.cfg, and vice versa
-  5. credit   every commit names who wrote it: a Co-Authored-By:, AI-Agent: or Human-Only: trailer
+  5. credit   every commit names who wrote it: a Co-Authored-By:, AI-Agent: or Human-Only: trailer;
+             an AI commit should also name its account (Agent-Account: claude-1 | claude-2 | codex),
+             reported as a warning for now
   6. size     no added file over the size limit (assets and captures stay out of git)
   7. sources  a visual track ('references': true in tracks.json) cites real-world research in its report:
               a References / Sources / Research heading and at least 3 distinct links
@@ -32,6 +34,8 @@ TRACKS_FILE = "docs/tracks.json"
 TESTS_FILE = "tools/tests.cfg"
 MAX_FILE_BYTES = 2 * 1024 * 1024
 CREDIT_TRAILERS = ("co-authored-by:", "ai-agent:", "human-only:")
+# The owner's AI accounts, by nickname only (the repo is public: never an email or a real account name).
+ACCOUNTS = ("claude-1", "claude-2", "codex")
 SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]")
 
 
@@ -165,6 +169,7 @@ def main():
     tracks, shared = spec["tracks"], spec["shared"]["paths"]
     sectioned = sorted({f for t in tracks.values() for f in t.get("sections", {}) if f != "*"})
     problems = []
+    warnings = []
 
     # 1. track
     track = a.track
@@ -242,6 +247,15 @@ def main():
             sha, _, body = entry.partition("\x00")
             if not any(line.strip().lower().startswith(CREDIT_TRAILERS) for line in body.splitlines()):
                 problems.append(f"credit: commit {sha} needs a Co-Authored-By:, AI-Agent: or Human-Only: trailer")
+            lines = [ln.strip() for ln in body.splitlines()]
+            if any(ln.lower().startswith("human-only:") for ln in lines):
+                continue
+            acct = [ln.split(":", 1)[1].strip().split()[0].lower() for ln in lines
+                    if ln.lower().startswith("agent-account:") and ln.split(":", 1)[1].strip()]
+            if not acct:
+                warnings.append(f"account: commit {sha} has no Agent-Account: trailer ({' | '.join(ACCOUNTS)})")
+            elif acct[0] not in ACCOUNTS:
+                warnings.append(f"account: commit {sha} names unknown account '{acct[0]}' ({' | '.join(ACCOUNTS)})")
 
     # 6. size
     for f in files:
@@ -254,6 +268,8 @@ def main():
             problems.append(f"size: {f} is {size / 1048576:.1f} MB; keep assets and captures out of git")
 
     print(f"check_pr: track {track or '?'}, {len(files)} changed file(s) since {merge_base[:9]}")
+    for w in warnings:
+        print(f"  WARN {w}")
     for p in problems:
         print(f"  FAIL {p}")
     print("check_pr: OK" if not problems else f"check_pr: {len(problems)} problem(s)")

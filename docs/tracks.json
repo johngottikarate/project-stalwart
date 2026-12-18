@@ -66,7 +66,8 @@
         "shaders/noise.hlsli",
         "shaders/weathering.hlsli",
         "shaders/statue.hlsli",
-        "shaders/life.hlsli"
+        "shaders/life.hlsli",
+        "tools/albedotest.cpp"
       ],
       "sections": {
         "data/scene.cfg": [
@@ -84,6 +85,9 @@
           "material.statue",
           "material.paving",
           "material.cloth"
+        ],
+        "tools/tests.cfg": [
+          "test.albedotest"
         ]
       }
     },
@@ -312,6 +316,13 @@
         ]
       },
       "note": "Gothic lighting pass: lamp cones in fog (Photon study proposal 5, owner-approved). In sky_fog.hlsli only LightInScatter and its helpers; the rest of the file (ApplyFog, fog debug views, transmittance) belongs to post."
+    },
+    "audit": {
+      "report": "docs/audits/LOG.md",
+      "paths": [
+        "docs/audits/*"
+      ],
+      "note": "Independent culture audit (docs/CULTURE-AUDIT.md), run by an account that is not coordinating. Read-only everywhere else; the coordinator owns the checklist and commits the audit reports."
     }
   }
 }
