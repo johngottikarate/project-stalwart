@@ -22,6 +22,7 @@ EngineSettings ReadEngineSettings(const Config& cfg)
     s.exposure = cfg.Num("render", "exposure", 1.0f);
     s.grain = cfg.Num("render", "grain", 0.0f);
     s.vignette = cfg.Num("render", "vignette", 0.0f);
+    s.bloomBlend = std::clamp(cfg.Num("post", "bloom_blend", static_cast<float>(POST_BLOOM_BLEND)), 0.0f, 1.0f);
 
     s.skyFile = cfg.Str("sky", "file");
     s.skyIntensity = cfg.Num("sky", "intensity", 1.0f);
@@ -205,6 +206,7 @@ FrameConstants BuildFrameConstants(const EngineSettings& s, const Director& dire
     fc.fogHeightFalloff = s.fogHeightFalloff;
     fc.screenSize = {static_cast<float>(width), static_cast<float>(height)};
     fc.exposure = s.exposure;
+    fc.bloomBlend = s.bloomBlend;
     fc.age = director.Age();
     fc.flicker = director.Flicker();
     fc.heroWindowOn = view.heroWindowOn >= 0.0f ? view.heroWindowOn : director.HeroWindowOn();

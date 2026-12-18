@@ -1,10 +1,9 @@
 // bloom.hlsl - smooth, overlapping downsample for both bloom scales.
-// Pass 4 extracts bright regions after exposure; pass 5 widens their spread.
+// Pass 4 downsamples the whole exposed HDR picture (no bright-pass threshold: the reference blend
+// in post_bloom.h scatters all light, and the HDR range already makes bright pixels dominate);
+// pass 5 widens its spread.
 #include "common.hlsli"
-
-static const float BLOOM_THRESHOLD = 0.9;   // after exposure
-static const float BLOOM_KNEE      = 0.6;
-static const float FIREFLY_WEIGHT  = 0.25;  // 0 = plain average, 1 = full brightness-weighted average
+#include "post_bloom.h"
 
 struct BloomVSOut
 {
@@ -16,15 +15,6 @@ BloomVSOut VSMain(uint id : SV_VertexID)
     BloomVSOut o;
     o.pos = FullscreenPos(id, 0.0);
     return o;
-}
-
-float3 BrightPart(float3 c)
-{
-    float l = Luma(c);
-    float soft = clamp(l - BLOOM_THRESHOLD + BLOOM_KNEE, 0.0, 2.0 * BLOOM_KNEE);
-    soft = soft * soft / (4.0 * BLOOM_KNEE + 1e-5);
-    float w = max(soft, l - BLOOM_THRESHOLD) / max(l, 1e-4);
-    return c * w;
 }
 
 float4 PSMain(BloomVSOut i) : SV_Target
@@ -50,8 +40,10 @@ float4 PSMain(BloomVSOut i) : SV_Target
             float w = float((2 - abs(x)) * (2 - abs(y)));
             if (first)
             {
-                c = BrightPart(c * g.exposure);
-                w /= 1.0 + FIREFLY_WEIGHT * Luma(c);
+                // Optional firefly weight per bilinear 2x2 group, as in the reference; off by
+                // default because it also damps small lamps (POST_BLOOM_FIREFLY in post_bloom.h).
+                c *= g.exposure;
+                w /= 1.0 + POST_BLOOM_FIREFLY * Luma(c);
             }
             sum += c * w;
             wsum += w;

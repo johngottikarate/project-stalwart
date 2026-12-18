@@ -2,6 +2,7 @@
 #pragma once
 #include "common.h"
 #include "interfaces.h"
+#include "shared/post_bloom.h"   // POST_BLOOM_BLEND, the default of [post] bloom_blend
 #include <vector>
 
 namespace sw {
@@ -17,6 +18,7 @@ struct EngineSettings
     int lampShadowDepthBias = 200;
     float lampShadowSlopeBias = 1.5f;
     float exposure = 1.0f, grain = 0.0f, vignette = 0.0f;
+    float bloomBlend = static_cast<float>(POST_BLOOM_BLEND);   // [post] bloom_blend: share of the blurred picture in the composite
     // [sky]
     std::string skyFile;
     float skyIntensity = 1.0f, skyRotation = 0.0f;  // radians
