@@ -11,6 +11,14 @@
 #include "bake.hlsli"   // precomputed lighting hooks (bake track)
 #include "noise.hlsli"
 
+// ---- light loop spans ------------------------------------------------------------------
+// A loop that can only use indoor lights walks [indoorLightBegin, indoorLightEnd) (shader_shared.h, filled by
+// CountLights). It keeps its own indoor test, so the sum and its order are unchanged for any light order; the
+// span only drops the iterations over street and stair lights, about 30 of 34 per indoor fragment
+// (docs/agent-reports/perf.md: 2.8 to 3.7 ms in the rooms at 4K, bit-identical).
+uint LightLoopBegin(bool indoorOnly) { return indoorOnly ? g.indoorLightBegin : 0u; }
+uint LightLoopEnd(bool indoorOnly)   { return indoorOnly ? g.indoorLightEnd : g.lightCount; }
+
 // ---- tunables -------------------------------------------------------------------------
 static const float SHADOW_NORMAL_OFFSET = 1.5;     // in shadow texels, scaled up on grazing receivers
 static const float SHADOW_CONST_BIAS    = 0.00015; // NDC depth
@@ -435,7 +443,7 @@ float3 MirrorLights(Surface s, float3 wpos, float3 V, bool indoorLights, int exc
     float3 c = 0;
     if (!DebugKeepDirect()) return c;
     StructuredBuffer<PointLight> lights = ResourceDescriptorHeap[SLOT_LIGHTS];
-    [loop] for (uint i = 0; i < g.lightCount; ++i)
+    [loop] for (uint i = LightLoopBegin(indoorLights); i < LightLoopEnd(indoorLights); ++i)
     {
         if (int(i) == exclude) continue;
         if (g.debugLight >= 0 && int(i) != g.debugLight) continue;
@@ -457,7 +465,7 @@ float3 ShadeLit(Surface s, float3 wpos, float3 Ngeo, float3 V, float sunShadow, 
             c += LightBRDF(s, V, g.sunDir, g.sunColor * sunShadow, 0.0047, 0.0);
 
         StructuredBuffer<PointLight> lights = ResourceDescriptorHeap[SLOT_LIGHTS];
-        [loop] for (uint i = 0; i < g.lightCount; ++i)
+        [loop] for (uint i = LightLoopBegin(s.indoor); i < LightLoopEnd(s.indoor); ++i)
         {
             if (g.debugLight >= 0 && int(i) != g.debugLight) continue;
             PointLight L = lights[i];

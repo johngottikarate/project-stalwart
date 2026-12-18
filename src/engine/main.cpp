@@ -290,7 +290,7 @@ int Run(const fs::path& exeDir)
 
     XMFLOAT4X4 sunViewProj;
     XMStoreFloat4x4(&sunViewProj, FitSunViewProj(XMLoadFloat3(&settings.sunDir), scene.boundsMin, scene.boundsMax, settings.shadowMapSize));
-    const uint32_t lightCount = static_cast<uint32_t>(scene.lights.size());
+    const LightCounts lightCounts = CountLights(scene.lights);
     Log("startup complete in %.0f ms", (NowSeconds() - tStart) * 1000.0);
 
     uint64_t frameIndex = 0;
@@ -310,7 +310,7 @@ int Run(const fs::path& exeDir)
             const bool measure = i >= warmupFrames;
             const double f0 = measure ? NowSeconds() : 0;
             director.Update(0.0, InputState{});
-            FrameConstants fc = BuildFrameConstants(settings, director, sunViewProj, lightCount, renderer.Width(),
+            FrameConstants fc = BuildFrameConstants(settings, director, sunViewProj, lightCounts, renderer.Width(),
                                                     renderer.Height(), frameIndex++, view);
             renderer.RenderFrame(fc, i == args.warmup - 1, measure);
             if (measure) cpuSum += NowSeconds() - f0;
@@ -342,7 +342,7 @@ int Run(const fs::path& exeDir)
         pad.Poll(now);
         pad.Apply(input);
         director.Update(dt, input);
-        FrameConstants fc = BuildFrameConstants(settings, director, sunViewProj, lightCount, renderer.Width(), renderer.Height(), frameIndex++);
+        FrameConstants fc = BuildFrameConstants(settings, director, sunViewProj, lightCounts, renderer.Width(), renderer.Height(), frameIndex++);
         renderer.RenderFrame(fc, false);
 
         titleTimer += dt;

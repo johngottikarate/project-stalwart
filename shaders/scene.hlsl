@@ -113,6 +113,9 @@ float3 EmitterRadiance(float3 wpos, float3 materialEmissive, float3 Ng, float3 V
     return L.color * (LightEmitterRadiance(L) * level * profile);
 }
 
+// Runs after a depth prepass that has no pixel shader, at depth EQUAL (renderer.cpp). So this shader must keep every
+// fragment it gets: no discard/clip, no SV_Depth and no UAV writes. A discard would leave the prepass's depth where
+// nothing was shaded, and depth export or UAVs force late Z and give the saving back (perf.md, MJP reference).
 float4 PSMain(VSOut i) : SV_Target
 {
     // Orthonormal frame (keeps the supplied bitangent's handedness).
@@ -130,9 +133,15 @@ float4 PSMain(VSOut i) : SV_Target
     pin.extra = i.extra; pin.windowRect = i.windowRect; pin.seed = i.seed;
     pin.flags = i.flags; pin.material = i.material; pin.ao = saturate(i.ao);
 
-    // Sun shadow coordinates need derivatives: evaluate in uniform control flow.
-    ShadowCoord sc = MakeShadowCoord(i.wpos, Ng);
-    float sunShadow = SunShadow(sc, i.pos.xy);
+    // Sun shadow coordinates need derivatives: evaluate in uniform control flow. VF_INDOOR is set per primitive, so
+    // the branch is uniform across each quad; indoor surfaces never read sunShadow (ShadeLit has no sun indoors and
+    // indoor transparents take no sun), so they skip the 16-tap lookup (perf.md: 0.3 to 0.6 ms, bit-identical).
+    float sunShadow = 1.0;
+    if ((i.flags & VF_INDOOR) == 0u)
+    {
+        ShadowCoord sc = MakeShadowCoord(i.wpos, Ng);
+        sunShadow = SunShadow(sc, i.pos.xy);
+    }
 
     StructuredBuffer<MaterialGPU> mats = ResourceDescriptorHeap[SLOT_MATERIALS];
     MaterialGPU m = mats[i.material];

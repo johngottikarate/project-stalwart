@@ -196,6 +196,10 @@ struct FrameConstants
     float  frameIndex;    float vignette;      float wetness;    float skyRotation;  // radians around world up
     float4 lightSwitch;                        // levels 0..1 of channels 4..7 (x = hero, mirrors heroWindowOn)
     uint   debugView;     int debugLight;      float bloomBlend; float debugPad1;   // DEBUG_*; debugLight >= 0 keeps only that light; bloomBlend: [post] bloom_blend (post_bloom.h)
+    // Every light with indoor >= 0.5 lies in [indoorLightBegin, indoorLightEnd) (CountLights, frame_setup.cpp;
+    // begin == end: none). Loops that can only use indoor lights walk this span and keep their own indoor test, so
+    // the result does not depend on the light order: only iterations over outdoor lights are saved (perf.md).
+    uint   indoorLightBegin; uint indoorLightEnd; uint lightPad0; uint lightPad1;
 };
 
 struct DrawConstants

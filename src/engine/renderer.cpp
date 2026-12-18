@@ -327,14 +327,27 @@ void Renderer::CreatePipelines()
     d.RasterizerState.SlopeScaledDepthBias = desc_.lampShadowSlopeBias;
     build(d, psoLampShadow_, "lamp shadow");
 
-    // Scene: HDR + depth LESS, cull back.
+    // Scene: HDR + depth, cull back, in two draws (RenderFrame). The depth prepass is the scene's own VS with no PS,
+    // depth LESS with writes; the shaded draw tests EQUAL without writes, so the scene shader runs once per pixel.
+    // Both use the same VS bytecode and raster state, so their depths are bit-identical.
     d = base;
     d.VS = {sceneVs.data(), sceneVs.size()};
     d.PS = {scenePs.data(), scenePs.size()};
     d.NumRenderTargets = 1;
     d.RTVFormats[0] = kHdrFormat;
     d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-    build(d, psoScene_, "scene");
+    {
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC z = d;
+        z.PS = {};
+        z.NumRenderTargets = 0;
+        z.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
+        z.BlendState.RenderTarget[0].RenderTargetWriteMask = 0;
+        build(z, psoScenePrepass_, "scene depth prepass");
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC e = d;
+        e.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
+        e.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        build(e, psoScene_, "scene");
+    }
 
     // Sky: fullscreen triangle at z = w, LESS_EQUAL, no depth write.
     d.VS = {skyVs.data(), skyVs.size()};
@@ -555,11 +568,17 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
     Vertex dummyVertex = {};
     uint32_t dummyIndex = 0;
     const auto& verts = scene.mesh.vertices;
-    // One index buffer: opaque triangles, then the transparent ones.
+    // One index buffer: opaque triangles, then the transparent ones, then the opaque triangles again in reverse
+    // triangle order (each keeps its winding) for the shaded draw of the scene pass. Why reversed: with LESS and no
+    // prepass, of two exactly coplanar fragments the one drawn first stays; at EQUAL both pass and the one drawn last
+    // stays. Drawing in reverse makes that the original first one, so the picture is the same as without a prepass.
+    const auto& opaque = scene.mesh.indices;
     std::vector<uint32_t> inds;
-    inds.reserve(scene.mesh.indices.size() + scene.transparentIndices.size());
-    inds.insert(inds.end(), scene.mesh.indices.begin(), scene.mesh.indices.end());
+    inds.reserve(2 * opaque.size() + scene.transparentIndices.size());
+    inds.insert(inds.end(), opaque.begin(), opaque.end());
     inds.insert(inds.end(), scene.transparentIndices.begin(), scene.transparentIndices.end());
+    for (size_t t = opaque.size() / 3; t-- > 0;)
+        inds.insert(inds.end(), opaque.begin() + 3 * t, opaque.begin() + 3 * t + 3);
     std::vector<BufferJob> buffers = {
         {&vertexBuffer_, verts.empty() ? static_cast<const void*>(&dummyVertex) : verts.data(),
          sizeof(Vertex) * std::max<size_t>(verts.size(), 1), kSrvState, L"Vertices"},
@@ -686,8 +705,9 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
     ibv_.BufferLocation = indexBuffer_->GetGPUVirtualAddress();
     ibv_.SizeInBytes = static_cast<UINT>(sizeof(uint32_t) * std::max<size_t>(inds.size(), 1));
     ibv_.Format = DXGI_FORMAT_R32_UINT;
-    indexCount_ = static_cast<uint32_t>(scene.mesh.indices.size());
+    indexCount_ = static_cast<uint32_t>(opaque.size());   // a triangle list: a multiple of 3
     transparentCount_ = static_cast<uint32_t>(scene.transparentIndices.size());
+    reversedStart_ = static_cast<uint32_t>(opaque.size() + scene.transparentIndices.size());
     Log("uploaded %zu vertices, %zu indices, %zu materials, %zu lights, %zu textures (%.1f MB staging) in %.0f ms",
         verts.size(), inds.size(), materials.size(), scene.lights.size(), texData.size(),
         static_cast<double>(total) / (1024.0 * 1024.0), (NowSeconds() - t0) * 1000.0);
@@ -803,6 +823,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     WaitForFence(frameFence_[slot]);
     CollectTimings(slot);
 
+    static_assert(sizeof(FrameConstants) <= kConstantStride, "FrameConstants outgrew its constant buffer slot");
     memcpy(constantsPtr_ + static_cast<size_t>(slot) * kConstantStride, &frame, sizeof(FrameConstants));
     const D3D12_GPU_VIRTUAL_ADDRESS cb = constants_->GetGPUVirtualAddress() + static_cast<uint64_t>(slot) * kConstantStride;
 
@@ -873,9 +894,16 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     list_->ClearDepthStencilView(depthDsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
     list_->OMSetRenderTargets(1, &hdrRtv, FALSE, &depthDsv);
     setViewport(width_, height_);
-    list_->SetPipelineState(psoScene_.Get());
     setPass(1);
-    if (indexCount_) list_->DrawIndexedInstanced(indexCount_, 1, 0, 0, 0);
+    if (indexCount_)
+    {
+        // Depth first, then shade only the fragment that stays (EQUAL): without it the scene shader ran 2.6 to 2.8
+        // times per visible pixel in the rooms (docs/agent-reports/perf.md). Both draws are inside the "scene" timing.
+        list_->SetPipelineState(psoScenePrepass_.Get());
+        list_->DrawIndexedInstanced(indexCount_, 1, 0, 0, 0);
+        list_->SetPipelineState(psoScene_.Get());
+        list_->DrawIndexedInstanced(indexCount_, 1, reversedStart_, 0, 0);   // reverse order: see UploadScene
+    }
     stamp();
 
     // Pass 2: sky where depth is still 1.
