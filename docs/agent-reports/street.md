@@ -229,15 +229,47 @@ after:   step cover: 308 step spans, 278.1 m, sampled every 2 mm; 0 of 139115 sa
     between the cracked halves where the view went right through; after, the soil face, dark in the facade's
     shadow like the ground around it.
 
+## 9. Puddle planes for mirrored puddles (2026-12-18, claude-3, branch `street/puddle-planes`)
+
+**What.** The street half of the PPR contract (`docs/design/puddles-ppr.md`, "Contract settled"). `StreetBuilder::Puddles`
+now builds one `SceneGeometry::PuddlePlane` per water dip, pushes it into `scene.puddles`, and draws the water disc from
+that same record: centre `{c.x, DriveY + 0.55 · depth, c.z}`, radius `0.8 · r`. Neither the mesh nor the record can
+drift from the other. `StreetPlan::Dip` carries the id. `FinishStreetPlan` names the `[street] puddles` entries
+`puddle_1..n` in list order, and the west-gutter dip `street_gutter`. The listed puddle nearest the `entrance_2` door is
+renamed `entrance_2_approach`; with the shipped config that is the first entry, (10.80, −0.010, −6.60), r 1.20 m, 7.42 m
+from the door. The ids change only when `data/scene.cfg` changes. The active disc is not chosen here, and `[ppr] plane`
+stays empty. Nothing reads `scene.puddles` while `[ppr] enabled = 0`, and the water mesh gets the same numbers as
+before (the same expression, now taken from the record), so no pixel should change. I did not run the GPU: the
+coordinator runs the byte-identical check.
+
+**Checks.** The new `streettest` section 11 runs on the full `BuildScene` mesh:
+- one plane per water dip (5 of 5);
+- every water vertex (`MAT_SNOW`, snow kind 2) inside exactly one plane;
+- per plane: every water vertex at exactly `center.y` (float `==`), rim vertices within 1e-4 m of `radius`, and the
+  fan's centroid within 1 mm of the centre;
+- ids non-empty, `[a-z0-9_]` and unique;
+- the record identical (id, radius, centre bits) in the second build of section 10;
+- `entrance_2_approach` present exactly once, and the water disc nearest the door.
+
+Results: `streettest` 95 checks, 0 failed. `build-puddle-planes` 0 warnings. `run_tests` 19/19.
+
+**Mutation self-check** (local edits to the record only, reverted, then rebuilt):
+- `radius * 0.9f`: 2 failures ("water vertex outside every PuddlePlane: 200", "radius is not the visible water rim").
+- `center.y + 0.001f`: 1 failure ("centre.y is not the water mesh level: entrance_2_approach").
+
+**Task log:** 2026-12-18 12:01 CT · claude-3 · street · PuddlePlane per water disc from the mesh's own record, readable stable
+ids (`entrance_2_approach`), streettest §11 · 95/95 checks, run_tests 19/19, radius and level mutations both caught
+
 ## Ingenuity
 
-- **Reuse:** the route is data, not just meshes. `StreetPlan` (`street_plan.cpp`) answers the ground height at any point analytically, and the plan emits `layoutPaths` for the car, the refuse truck and the walk to `entrance_2`, with steps and slopes, plus `layoutBoxes` for the bays, bin pad, turning area and 30 `snow_store` piles. `layoutcheck` already reads them. The same paths are ready-made routes for courtyard-life cars (scenery track), a snowplough or traffic system, and the `snow_store` boxes say where a snow-accumulation system should pile cleared snow (physics/weather, HANDOFF "Snow that actually builds up"). The ground skirts (`Ground::Skirts` in `scenery.cpp`) are built from the grid's own vertex cache, so the list of class-border edges with their two heights is a ready map of every ground ledge: physics can use it as collision ledges, layoutcheck as trip edges, and a snow or water system as the line where drift and run-off stop.
-- **Shortcut:** avoided using the body or lane width as the vehicle path. The bands include off-tracking at the actual turn radius: 1.611 m + 0.63 m + 2 × 0.2 m = 2.7 m for the VAZ-2101 and 3.8 m for the GAZ-53 truck, which is what QA's failure exposed. Taken on purpose: the GAZ-53A and VAZ-2101 turning radii are derived, not sourced (S6, S7). The truck path breaks if the real outer radius is above about 8 m, because the band would then clip the north fillet. The 1.5 % drive cross-fall is below the norm, deliberately, as on real old courtyard drives. Avoided for the verge edge: hiding the 7 cm step only with curb stones, which failed wherever a stone tipped or cracked; the skirt closes it in the ground itself. Where it breaks: the skirt is one material per edge (soil, S15), so a concrete-haunched kerb (S16) would need a material swap, and it is flat, with no crumbled soil lip.
-- **How did they:** the drainage is real geometry. The gutter sags 6 cm between inlets about 26 m apart (about 5 ‰), and the 19 storm inlets sit exactly at the profile's low points, which `streettest` checks (84/84). The accessible crossing measures 3.7 % along and 2.3 % across on the built mesh, not on paper. The ground has no hole anywhere along 278 m of height steps: `scenerytest` samples them every 2 mm and finds 0 of 139,115 samples open (12 exposed runs with the stones alone), for 622 triangles.
+- **Reuse:** the route is data, not just meshes. `StreetPlan` (`street_plan.cpp`) answers the ground height at any point analytically, and the plan emits `layoutPaths` for the car, the refuse truck and the walk to `entrance_2`, with steps and slopes, plus `layoutBoxes` for the bays, bin pad, turning area and 30 `snow_store` piles. `layoutcheck` already reads them. The same paths are ready-made routes for courtyard-life cars (scenery track), a snowplough or traffic system, and the `snow_store` boxes say where a snow-accumulation system should pile cleared snow (physics/weather, HANDOFF "Snow that actually builds up"). The ground skirts (`Ground::Skirts` in `scenery.cpp`) are built from the grid's own vertex cache, so the list of class-border edges with their two heights is a ready map of every ground ledge: physics can use it as collision ledges, layoutcheck as trip edges, and a snow or water system as the line where drift and run-off stop. The `PuddlePlane` records (§9) are the street's water discs: the same record drives the water mesh, the PPR mirror plane and its finite-disc test. Later it can also give tyre-splash and ripple spots, the boundary where snow melts into the water, and a footstep "wet" query, without searching the mesh.
+- **Shortcut:** avoided using the body or lane width as the vehicle path. The bands include off-tracking at the actual turn radius: 1.611 m + 0.63 m + 2 × 0.2 m = 2.7 m for the VAZ-2101 and 3.8 m for the GAZ-53 truck, which is what QA's failure exposed. Taken on purpose: the GAZ-53A and VAZ-2101 turning radii are derived, not sourced (S6, S7). The truck path breaks if the real outer radius is above about 8 m, because the band would then clip the north fillet. The 1.5 % drive cross-fall is below the norm, deliberately, as on real old courtyard drives. Avoided for the verge edge: hiding the 7 cm step only with curb stones, which failed wherever a stone tipped or cracked; the skirt closes it in the ground itself. Where it breaks: the skirt is one material per edge (soil, S15), so a concrete-haunched kerb (S16) would need a material swap, and it is flat, with no crumbled soil lip. Puddle planes (§9): the hero disc is picked as "the listed puddle nearest the door". Where it breaks: if a config puts another puddle nearer the door, that one takes the `entrance_2_approach` id and the hero moves with it. `streettest` only checks that the id stays on the nearest disc. Each plane is also one flat disc at a single level; a real puddle's outline follows the settled asphalt, so the mirror reaches exactly to the drawn circle and not to a ragged shoreline.
+- **How did they:** the drainage is real geometry. The gutter sags 6 cm between inlets about 26 m apart (about 5 ‰), and the 19 storm inlets sit exactly at the profile's low points, which `streettest` checks (84/84). The accessible crossing measures 3.7 % along and 2.3 % across on the built mesh, not on paper. The ground has no hole anywhere along 278 m of height steps: `scenerytest` samples them every 2 mm and finds 0 of 139,115 samples open (12 exposed runs with the stones alone), for 622 triangles. The puddle records are checked against the built mesh, not against the plan: exact float level, rim within 0.1 mm, centroid within 1 mm, and a mutation of either field fails the test.
 
 ## Restart point
 
 Done. Nothing is half-edited. If more work is needed:
+- Puddle planes (§9) are committed locally on `street/puddle-planes` (`../stalwart-puddle-planes`), not pushed. The coordinator still has to run the byte-identical lookdiff.
 - Verge skirts (§8.1) are committed on `street/verge-skirt` (on top of PR #27's two commits), not pushed. To verify:
   `cmd //c "tools\\build.cmd build-verge"`, then `./build-verge/scenerytest.exe --strict-seams` must show 0 exposed
   runs and fail only on `seam_height`. Captures are in `review/street/verge_look/` in the shared tree.

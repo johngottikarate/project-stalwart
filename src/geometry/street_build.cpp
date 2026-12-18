@@ -785,12 +785,15 @@ private:
         {
             if (!d.water) continue;
             const float bottom = P_.DriveY(d.c.x, d.c.z);
-            const float level = bottom + 0.55f * d.depth;
+            // One record feeds both the water mesh and SceneGeometry::PuddlePlane, so the mirror plane the PPR
+            // passes use is the surface that is drawn (centre.y = water level, radius = visible disc).
+            const SceneGeometry::PuddlePlane plane{d.id, {d.c.x, bottom + 0.55f * d.depth, d.c.z}, 0.8f * d.r};
+            scene_.puddles.push_back(plane);
             const size_t v0 = V0();
             b_.material = MAT_SNOW;
             b_.flags = VF_NO_SNOW;
             b_.seed = rng_.Uniform();
-            Disc({d.c.x, level, d.c.z}, 0.8f * d.r, 20, kUp);
+            Disc({plane.center.x, plane.center.y, plane.center.z}, plane.radius, 20, kUp);
             SnowKind(v0, kSnowWater);
             b_.flags = 0;
             ++puddles_;

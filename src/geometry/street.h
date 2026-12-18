@@ -93,7 +93,8 @@ struct StreetPlan
     struct BinPad { V3 c; float yawDeg = 0; float halfW = 3.6f, halfD = 1.6f; bool valid = false; } binPad;
     struct Pile { std::string name; V3 a, b; float width = 1.5f, height = 0.6f; bool corner = false; };
     std::vector<Pile> snow;                  // ploughed banks (a-b along the bank) and corner piles (a = centre)
-    struct Dip { V3 c; float r = 1.5f, depth = 0.035f; bool water = true; };
+    // id names a water dip for SceneGeometry::PuddlePlane: stable for the same data/scene.cfg (FinishStreetPlan).
+    struct Dip { V3 c; float r = 1.5f, depth = 0.035f; bool water = true; std::string id; };
     std::vector<Dip> dips;                   // settled asphalt (puddle where water = true)
     struct Patch { V3 c; float hx = 1, hz = 1, yawDeg = 0; };
     std::vector<Patch> patches;              // asphalt repairs (thin raised boxes)
