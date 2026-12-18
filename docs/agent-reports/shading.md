@@ -125,11 +125,120 @@ DXC 10.0.26100.0 with exactly the CMake flags (`-nologo -T vs_6_6|ps_6_6 -E VSMa
    - Set `extra.x` on facade vertices, for rising damp.
    - Give `T`/`B` the same orientation the facade uses, so glass `+B` is up and `−N` points into the room.
 
+4. **scene.hlsl (specular / coordinator):** move the `ShadeBark(pin, s, V)` call from the top of `MaterialSpecular`
+   (weathering.hlsli) to a line beside `ShadeFrame` in `scene.hlsl` once the fix agent is done there. Behaviour is
+   identical; it only puts the call where the other material shaders are dispatched.
+5. **Bake track (`light_bake.cpp` line ~143):** read `albedo` when a material has it, else `tint`. Derived tints are
+   above 1 for textured materials (panel 1.50, 1.65, 2.31), and the bake clamps them to 0.9, so concrete now bounces
+   0.9 instead of its real 0.39 (before this pass it bounced 0.66 against a real 0.16: still wrong, now less so).
+6. **Scenery track (`scenery_trees.cpp`):** tell the shader each tree's species and each branch's radius, e.g. species
+   in `seed` (birch below 0.5) and radius in `extra.x`. Then `ShadeBark` can give birch 0.40 and linden about 0.15,
+   and dark red-brown birch twigs; today every tree uses the 0.30 compromise and fine twigs pick up the trunk pattern.
+7. **Engine track (optional, stronger):** derive the tint at load time instead of in the data: after the asset loader
+   builds the diffuse mips (box-filtered in linear light), the 1 x 1 mip is the scan's mean, so
+   `tint = albedo / mip[last]` in `ParseMaterials` would make `tint` unnecessary in the file. `albedotest` keeps
+   working either way.
+8. **Coordinator:** add `tools/albedotest.cpp` and `test.albedotest` to the shading track in `docs/tracks.json`.
+
+## Albedo pass (2026-12-17): materials brought into their measured range
+
+Owner-approved ("Yes, queue it"). Task note `handoff/live/TASK-shading.md`; evidence in `review/shading/albedo/`.
+
+**Mechanism: the config states what a material is; the tint is derived from the scan.** Each corrected
+`[material.*]` in `data/scene.cfg` now carries `albedo = r, g, b` (the measured dry linear base colour) and
+`albedo_range = lo, hi` (the cited luminance range, source in the comment above it). For a textured material
+`tint = albedo / mean(diffuse scan)` per channel, in linear light. The per-channel division is what neutralises
+the warm `concrete_wall_008` scan (its mean is (0.268, 0.237, 0.160), blue/red 0.60): the slab keeps the scan's
+pores, formwork marks and variation, but its average is the grey that was asked for. `tools/albedotest.cpp`
+(registered as `[test.albedotest]`) decodes every diffuse PNG through WIC (sRGB to linear, all 4.2 M pixels) and
+fails if a declared albedo leaves its range or the sRGB 50-240 band, or if `mean x tint` drifts more than 2 % from
+`albedo`. So a texture swap, a re-exported scan or a hand-edited tint can no longer change the scene's brightness
+silently; the failure prints the tint to use. Checked by planting a swap (panel `tex = 1` to `0`): it fails with
+"18.2 % off its albedo" and prints `tint = 1.265, 1.582, 2.060`. Its WIC means agree with the earlier stdlib
+`review/shading/albedo/texmeans.py` (every 16th pixel) to 4 digits.
+
+| Material | Before: lum (b/r) | After: lum (b/r) | Cited range | Source |
+|---|---|---|---|---|
+| panel | 0.159 (0.62) | **0.391** (0.92) | 0.35-0.55 | EPA 2012; Lagarde; Physically Based |
+| concrete | 0.135 (0.62) | **0.361** (0.92) | 0.35-0.55 | same |
+| paving | 0.119 (0.59) | **0.295** (0.93) | 0.20-0.40 | EPA 2012 (concrete pavement, darkened by traffic soiling) |
+| asphalt | 0.085 (0.89) | **0.152** (0.94) | 0.12-0.20 | Lagarde (worn 0.12), EPA (aged 0.15-0.20) |
+| roof (bitumen) | 0.021 (0.92) | **0.083** (0.94) | 0.04-0.12 | Lagarde (charcoal / fresh asphalt 0.04, worn 0.12) |
+| dirt | 0.034 (0.64) | **0.147** (0.73) | 0.10-0.20 | Lagarde (bare soil 0.17) |
+| bark | 0.034 (0.45), concrete scan | **0.301** (0.90), procedural | 0.22-0.55 | Juola et al. 2020 (silver birch) |
+
+These are dry values before weathering, wetness, snow and the per-slab batch tint, which darken further on average,
+as the real surfaces are. `review/shading/albedo/materials_before.json` holds the old numbers.
+
+**Bark has its own pattern, not the concrete scan.** The repo has no bark scan and nothing was downloaded, so
+`[material.bark]` is untextured (`tex = -1`) and `ShadeBark` in `shaders/weathering.hlsli` draws silver-birch bark
+on the flat measured albedo: thin dark lenticel dashes across the stem (one chance in two per 6 x 2.2 cm cell,
+4 mm tall) and ragged dark branch scars (22 x 30 cm cells). Both layers have a known mean (lenticels 0.9595 in
+closed form; scars 0.9683 by a 600k-sample Monte Carlo of the shader's own formula, which also reproduces the
+lenticel constant to 0.9595), the pattern is divided by it, and each layer fades to its mean once its feature is
+under a pixel. So close up the stem is patterned and from any distance it averages exactly the configured albedo.
+`ShadeBark` is called from the top of `MaterialSpecular` (same file) because `scene.hlsl` is not this track's file
+and the fix agent was editing it; its proper home is a line beside `ShadeFrame` (contract request 4).
+Close-ups: `review/shading/albedo/bark_close_{before,after}.png`, `bark_mid_{before,after}.png`.
+
+**Captures.** 19 Milestone 1 captures (Director shots 0-4 at the HANDOFF times plus the 14 named views,
+1600 x 900, warm-up 5) by `review/shading/albedo/capture.py`, each folder rendered by a frozen snapshot:
+- `before/`: `snap_before/` (build-shading exe and shaders of 13:46, original data);
+- `after_data_only/`: the same exe and shaders with the new data, which isolates the config change;
+- `after/`: `snap_after/` (current build, with `ShadeBark`).
+Contact sheet `review/shading/albedo/contact_sheet.png` (columns before | data only | after, rows in capture
+order) and `contact_sheet.html` (labelled); per-view mean display luminance and clipped share in `stats.json`.
+The `after` exe also carries other tracks' concurrent work: in `street_porch` the entrance canopy bulb is gone
+in `after` but present in `after_data_only`, so that change is not from this pass (reported to the coordinator).
+
+**Exposure, bloom and fog against the brighter albedo (not changed: post track).**
+- *Exposure:* exterior views gained 10-45 % mean display luminance (shot 2 59.8 to 86.8, `hero_closeup` 81.8 to
+  109.3, `qa_gothic_facade_halo` 68.9 to 88.4). The block now reads as pale grey concrete under the overcast dusk,
+  which is right for the material but lighter than the "gothic winter evening" mood. Interiors are unchanged (none of
+  these materials is indoors). Suggestion for the post track: about -0.3 to -0.5 EV on exterior exposure, or let the
+  exposure meter the facade, if the owner wants the darker mood back; the albedo should stay where it is.
+- *Blow-out:* nothing clips newly in 18 of 19 views (clipped share unchanged). The one exception is the concrete
+  right under the `entrance_2` canopy lamp in `street_porch`: clipped 0.12 % to 0.47 %, near-white 1.1 % to 2.3 %
+  (data-only capture), because the lamp is about a metre from a 0.37 surface. That is the lamp's intensity or the
+  tonemap shoulder, not the albedo; I left it for the post track. The chandelier view clips 9.9 % before and after
+  (indoors, unchanged).
+- *Bloom:* the glare threshold sees brighter lamp-lit concrete, but no new bloom halo appears around lamp pools in the
+  `qa_gothic_streetlamp` and `street_porch` captures.
+- *Fog:* fog in-scattering is additive and unchanged while the surface term roughly doubles, so lamp halos and the
+  far block stand out a little less against the facade than before (`qa_gothic_facade_halo`, shot 0). Still readable;
+  if the post or fog track wants the old halo-to-wall contrast, that is an exposure or `FOG_LIGHT_SCATTER` decision.
+
+**Street snow banks (recommendation for the street track; not edited).** `[material.snow]` tint 0.80, 0.82, 0.86 is
+fresh snow. On screen it hardly matters, because `ShadeSnowKind` (street_mat.hlsli) replaces the bank colour with
+its own clean-to-grit blend (0.60 to 0.26, mostly about 0.45). But the light bake reads the tint as the bounce
+albedo (`light_bake.cpp`, clamped to 0.76-0.82 for snow), so banks bounce fresh-snow light. Recommended:
+`tint = 0.45, 0.45, 0.47`, plus `albedo = 0.45, 0.45, 0.47` and `albedo_range = 0.20, 0.65` so `albedotest` covers
+it (Hall & Martinec 1985 via Wikipedia: dirty 0.2, melting 0.4; the scene's own old snow is 0.27-0.65).
+
+**GPU timing** (RTX 5070, 1600 x 900, `tools/review/perf.py`, 5 runs x 60 warm-up frames, median; JSON in
+`review/shading/albedo/perf_*.json` and `perf2_*.json`). The data change costs nothing, as expected for constants:
+`snap_before` vs `snap_mix` (same exe and shaders, new data) scene pass 1.928 / 1.904 ms (shot 0), 2.532 / 2.505
+(street_overview), 1.074 / 1.107 (qa_hero_from_ground), 2.101 / 2.088 (chandelier): all within run-to-run noise.
+`ShadeBark` against the same source compiled without it (`snap_nobark`, interleaved twice): shot 0 scene
+1.935 / 1.978 and 1.947 / 2.010 ms, so about +0.05 ms where trees fill the frame; hero_closeup and street_overview
+show no difference. Other agents' GPU work produced 6-9 ms outliers in some runs (one 6.3 ms hero_closeup median in
+the first pass); those runs were repeated and are not used.
+
+### Restart point (albedo pass)
+Done; nothing half-finished. To reproduce: `cmd //c "tools\\build.cmd build-shading"`, `python -I tools/run_tests.py
+build-shading` (17/17), `build-shading\albedotest.exe --suggest` (prints the derived tints). The snapshots in
+`review/shading/albedo/snap_{before,mix,nobark,after}/` hold `bin/` (exe + shaders) and `data/`; their `assets`
+links were removed for safety. To render with one again, recreate the link first:
+`cmd /c mklink /J review\shading\albedo\snap_after\assets assets`, then
+`python -I review/shading/albedo/capture.py --exe review/shading/albedo/snap_after/bin/stalwart.exe --out <dir>`,
+and remove the link afterwards with `cmd /c rmdir` (never `rm -rf`, which follows a junction into the real assets).
+Open items are contract requests 4-8 and the snow-bank recommendation for the street track.
+
 ## Ingenuity
 
-- **Reuse:** one value, `g.age`, drives all six weathering effects in `weathering.hlsli` through per-location reveal thresholds. Raising it grows stains in correlated patches, and lowering it reverses them exactly, so any system that moves `age` (the Director's age clock, the `[`/`]` keys, a future rewindable weather clock) re-weathers the whole estate consistently. The closed-form height-fog optical depth and lamp-halo integral in `sky_fog.hlsli` serve both the scene and sky passes.
-- **Shortcut:** ordinary windows show interior-mapped rooms (`interior.hlsli`), not geometry. That is the owner's "drawings on windows": it breaks up close and at grazing angles. The hero flat therefore became real geometry (`VF_REAL_INTERIOR`), and the other hundreds of windows stay mapped, on purpose, for the frame budget. Point lights are unshadowed, except the one lamp slot, so a light whose range crosses a wall can light the ground outside.
-- **How did they:** lamp halos in fog are exact single scattering, `(atan((a1−s0)/h) − atan((a0−s0)/h))/h` per light inside its range sphere, with no ray marching. With 26 lights the whole scene pass, halos and the three point-light loops included, measured 0.84 ms at 1280×720 on the RTX 5070 (HANDOFF baseline).
+- **Reuse:** the `albedo` / `albedo_range` keys in `data/scene.cfg` are a measured, cited base colour per material that any system can read instead of a scan-relative tint: the light bake (`light_bake.cpp` reads `tint` as bounce albedo today, contract request 5), the coming physics sandbox (dust, debris colour), and `tools/albedotest` already reads them. One value, `g.age`, still drives all six weathering effects in `weathering.hlsli` through reveal thresholds, and the closed-form fog integral in `sky_fog.hlsli` serves both the scene and sky passes.
+- **Shortcut:** avoided hand-tuning tints by eye per view, which breaks the moment a scan is swapped: the tint is now derived from the scan's measured linear mean and `albedotest` fails on any drift. Taken on purpose: one bark material for birch and linden alike (the shader cannot tell the species apart yet, contract request 6), a 60 degree field-of-view estimate for the bark's pixel footprint, and interior-mapped windows instead of geometry, which break at grazing angles up close.
+- **How did they:** the procedural birch bark keeps the configured albedo exactly at every distance, because each pattern layer has a known mean (lenticels 0.9595 in closed form, scars 0.9683 by a 600k-sample Monte Carlo of the shader's formula) and fades to it below a pixel; `albedotest` proves the data side (7 materials within 2 % of target, a planted texture swap fails at 18.2 %), and the bark costs +0.05 ms of scene pass in Director shot 0 (1.94 to 1.99 ms, two interleaved 5-run A/Bs of the same exe, 1600 x 900, RTX 5070) and nothing measurable elsewhere.
 
 ## References
 
@@ -163,4 +272,5 @@ weathering, wetness and per-pixel variation multipliers, which only darken furth
 - **Mismatch: statue bronze is metallic and unweathered.** `[material.statue]` metal 0.7 with `statue.hlsli` still empty. Old outdoor bronze is covered by a non-metallic brown-black and green patina (see the scenery report's References).
 - **Mismatch (minor): interior room box.** `ROOM_W/H/D` about 3.2 x 2.7 x 4.5 m. The ceiling of a 2.8 m-storey panel block is about 2.64 m (P-44; 2.5 m in 1-464), and the room is wider than the 3.0 m bay it sits behind.
 - **Inconsistency in this report:** the text mentions a 1.59 m precast scan, but `[material.panel]` uses texture set 1 (`concrete_wall_008`, tile 2.71 m). Set 0 (`precast_concrete_wall`) is not used by any material.
+- **Status after the albedo pass (2026-12-17, shading track):** panel, concrete, paving, asphalt, roof, dirt and bark are fixed and covered by `albedotest` (see "## Albedo pass"); street snow banks have a recommendation for the street track; statue, rust and sealant are unchanged.
 - **Not verified:** rust (`rusty_metal_02` × tint, about (0.21, 0.14, 0.06)) and sealant (0.05). I found no measured source for weathered rust or bitumen mastic albedo.
