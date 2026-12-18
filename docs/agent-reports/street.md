@@ -242,5 +242,5 @@ Done. Nothing is half-edited. If more work is needed:
   `cmd //c "tools\\build.cmd build-verge"`, then `./build-verge/scenerytest.exe --strict-seams` must show 0 exposed
   runs and fail only on `seam_height`. Captures are in `review/street/verge_look/` in the shared tree.
 - After the coordinator adds `porch_` to `[containment] exempt`, run `./build-street/layoutcheck.exe`. It should pass with no street rows failing.
-- After the geometry track fixes the recess, set `[street] route_door_out = -0.05` so the walk reaches the door leaf, then rerun streettest and layoutcheck.
+- Done (2026-12-18): the recess was opened in c0543fc and the tower-jamb slits closed in #32. `[street] route_door_out = -0.03`: the walk now ends 0.5 cm in front of the door handle. -0.05 runs into the handle (10 rust_metal triangles at (7.41, 1.07, 0.05)) and fails layoutcheck's `walk_street_to_entrance_2`.
 - Rebuild with `cmd //c "tools\\build.cmd build-street"` and verify with `python -I tools/run_tests.py build-street`.
