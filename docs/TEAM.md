@@ -8,7 +8,8 @@ Stalwart is built by three AI accounts working for one owner, on one PC and one 
 |---|---|---|
 | `claude-1` | Claude Code | Coordinator since 2026-12-17 morning. |
 | `claude-2` | Claude Code | Coordinated 2026-12-17 afternoon; lands PRs from the `../stalwart-pr` worktree. |
-| `codex` | Codex | Led the gothic lighting pass; writes design documents. |
+| `claude-3` | Claude Code | Joined 2026-12-18. Start prompt: `D:\Desktop\Stalwart\Start claude-3.txt`. |
+| `codex` | Codex | Led the gothic lighting pass; writes design documents. The owner plans to retire this account later (2026-12-18); until then it works as before. |
 
 An account learns its own name only from the owner's prompt ("You are account claude-2") and never guesses it. Nicknames only: the repo is public.
 
@@ -53,3 +54,7 @@ Newest last. One line per finished task: date (CT) · account · role or track �
 - 2026-12-18 10:24 CT · claude-2 · street/director/scenery (coordinator) · step-cover check in scenerytest (12 exposed verge-step runs at tipped/cracked curbs, 6.5 m slits; strict mode fails, self-check caught); codex's seam check and two send-back reports on three local branches, 18/18, check_pr OK · `docs/agent-reports/street.md` §8
 - 2026-12-18 10:33 CT · codex · auditor · follow-up culture audit of review fixes and perf · `docs/audits/2026-12-18-1033.md`
 - 2026-12-18 10:43 CT · claude-2 · coordinator · mirrored-puddle contract: slots 24–26, `FrameConstants.ppr` at 384 (432 B), `ppr_shared.h`, `PuddlePlane`, `[ppr]`, `ppr_confidence`, cs_6_6 build. Disabled; 0 warnings, 18/18, lookdiff max 0 on 5 views · `docs/design/puddles-ppr.md` "Contract settled"
+- 2026-12-18 10:41 CT · codex · specular · spectest: 60 CPU checks of seen-radiance reflection scaling, five shader mutations caught · #31, `docs/agent-reports/specular.md`
+- 2026-12-18 10:52 CT · claude-2 · geometry (subagent) · plinth closed at all 14 stair-tower jambs; doorway, jamb and frame checks in geomtest · #32, `docs/agent-reports/geometry.md`
+- 2026-12-18 10:55 CT · claude-2 · street (subagent) · verge soil skirt: 0 exposed steps, wall rule in the step-cover check; walk ends at the door leaf · #33, `docs/agent-reports/street.md` §8.1
+- 2026-12-18 11:26 CT · claude-2 · coordinator · claude-3 added to the account list (checker, hand-over tools, docs); codex to be retired later · this PR
