@@ -35,7 +35,7 @@ DEFAULT_VIEWS = (
 # Other GPU clients fall outside this desktop allowlist, including another
 # Stalwart capture. Check the process list for games even if WDDM hides them.
 DESKTOP_APPS = {
-    "explorer.exe", "dwm.exe", "claude.exe", "shellhost.exe", "searchhost.exe",
+    "explorer.exe", "windowsterminal.exe", "dwm.exe", "claude.exe", "shellhost.exe", "searchhost.exe",
     "startmenuexperiencehost.exe", "textinputhost.exe", "shellexperiencehost.exe",
     "lockapp.exe", "applicationframehost.exe", "systemsettings.exe", "crossdeviceresume.exe",
     "phoneexperiencehost.exe", "msedgewebview2.exe", "discord.exe", "steamwebhelper.exe",
@@ -59,7 +59,16 @@ def gpu_batch(marker, name):
         yield
         return
     token = f"codex-switch {os.getpid()} {name}\n"
+    # Hang guard (owner, 2026-12-18): a wait that never ends is a failure. After STALWART_GPU_MAX_WAIT_MIN (default
+    # 30) name the blocker and exit 3, so a background run ends and its owner is notified. --out resumes the run.
+    limit_min = float(os.environ.get("STALWART_GPU_MAX_WAIT_MIN", "30"))
+    since = time.time()
     while True:
+        if time.time() - since > limit_min * 60.0:
+            held = marker.read_text(encoding="utf-8", errors="replace").strip() if marker.exists() else "none"
+            print(f"STALLED: waited over {limit_min:g} min for the GPU ({name}); GPU_BUSY: {held}; "
+                  f"other clients: {sorted(gpu_clients())}. Exit 3; rerun with the same --out to resume.", flush=True)
+            sys.exit(3)
         if not marker.exists() and not gpu_clients():
             try:
                 with marker.open("x", encoding="utf-8") as lock:
