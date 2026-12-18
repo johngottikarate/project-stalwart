@@ -193,6 +193,9 @@ float4 PSMain(VSOut i) : SV_Target
         return float4(max(tc.rgb * trans + inscatter * tc.a, 0.0), saturate(tc.a));
     }
 
+    // HDR alpha: the mirrored-puddle tag (ppr_shared.h). Neutral 1 unless PPR is on outside the debug views.
+    bool pprOn = g.ppr.pprGrid.w != 0u && !DebugScene();
+    float tag = PPR_TAG_NEUTRAL;
     float3 rad;
     if (m.kind == KIND_GLASS)
     {
@@ -251,6 +254,10 @@ float4 PSMain(VSOut i) : SV_Target
             snow = ApplySnow(pin, s);
             ApplyWetness(pin, s, snow, 1.0 - texAO);
         }
+        // Mirrored puddles: the active disc's water is still while PPR is on (weathering.hlsli).
+        bool receiver = pprOn && PprReceiver(pin);
+        if (receiver)
+            StillWater(s);
         if (i.material == MAT_ASPHALT || i.material == MAT_DIRT)
             s.N = dot(s.N, V) < 0.0 ? normalize(s.N + Ng * 0.5) : s.N; // no back-facing bumps
         if (g.debugView == DEBUG_ALBEDO)
@@ -261,10 +268,22 @@ float4 PSMain(VSOut i) : SV_Target
             rad += BakeIndoorAmbient(s.bake, s.albedo * (1.0 - s.metal), IndoorAmbient(s, pin, V));
 
         if (m.kind == KIND_EMISSIVE && DebugKeepEmissive())
-            rad += EmitterRadiance(i.wpos, m.emissive, Ng, V, i.material == MAT_BULB);
+        {
+            float3 emit = EmitterRadiance(i.wpos, m.emissive, Ng, V, i.material == MAT_BULB);
+            rad += emit;
+            if (pprOn && any(emit > 0.0))   // a lit bulb or lens is never a reflection source
+                tag = PPR_TAG_EMITTER;
+        }
+        if (receiver)
+        {   // weight = the share of the still-water sky in the fogged pixel (the resolve swaps it for the reflection)
+            float fogTrans;
+            float3 fogScatter;
+            FogSplit(i.wpos, fogTrans, fogScatter);
+            tag = PprEncodeReceiver(PprWaterWeight(s, V, Ng, fogTrans));
+        }
     }
 
     if (!DebugScene())   // the scene's own debug views show the surface terms without fog
         rad = ApplyFog(rad, i.wpos);
-    return float4(max(rad, 0.0), 1.0);
+    return float4(max(rad, 0.0), tag);
 }
