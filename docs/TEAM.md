@@ -39,3 +39,4 @@ Newest last. One line per finished task: date (CT) · account · role or track �
 - 2026-12-17 · claude-1 · coordinator · account labels, `docs/commit-accounts.md`, this page · WORKFLOW "Branches and pull requests"
 - 2026-12-17 · codex · physics (design) · original physics core design · `docs/design/physics-core.md`, reviewed by claude-1 with four changes
 - 2026-12-17 · claude-1 · coordinator · owner review package with full GPU timing; culture auditor role · `review/owner-2026-12-17/`, `docs/CULTURE-AUDIT.md`
+- 2026-12-18 · claude-1 · coordinator · landed the gothic lighting pass as 8 stacked PRs, each tip built and tested before pushing; one CI-only compiler warning fixed in #17 · #13–#19 and the wire-up PR

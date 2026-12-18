@@ -77,6 +77,7 @@ SceneGeometry BuildScene(const Config& cfg)
     ao.rays = std::max(1, cfg.Int("weather", "ao_rays", 48));
     ao.maxDistance = cfg.Num("weather", "ao_distance", ao.maxDistance);
     geo::AoStats st = geo::BakeAmbientVisibility(scene.mesh, ao);
+    geo::BuildLightBake(scene, cfg);
     const auto t2 = Clock::now();
 
     const double genS = std::chrono::duration<double>(t1 - t0).count();
