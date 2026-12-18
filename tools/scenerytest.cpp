@@ -132,7 +132,8 @@ std::vector<Seam> RequestedSeams(const geo::ScenerySite& site)
 }
 
 // Ground::Grid emits the initial asphalt/dirt vertex run with world x/z UVs, before any curb concrete.
-// Returns one past its last vertex.
+// The ground is a height field, so its normals point up; the vertical skirts Grid emits right after it (same
+// materials) are not ground. Returns one past its last vertex.
 size_t GroundEnd(const Mesh& mesh, size_t firstVertex)
 {
     size_t end = firstVertex;
@@ -140,7 +141,7 @@ size_t GroundEnd(const Mesh& mesh, size_t firstVertex)
     {
         const Vertex& v = mesh.vertices[end];
         if (v.material != MAT_ASPHALT && v.material != MAT_DIRT) break;
-        if (v.uv.x != v.pos.x || v.uv.y != v.pos.z) break;
+        if (v.uv.x != v.pos.x || v.uv.y != v.pos.z || v.normal.y < 0.5f) break;
     }
     return end;
 }
@@ -286,13 +287,18 @@ SeamResult InspectSeam(const geo::ScenerySite& site, const geo::Area& extent, co
 // The ground is not watertight in height on purpose: raised verges and ground lowered under slabs leave
 // vertical cracks along seams, and the generator relies on curbs, slabs and walls standing over them. An
 // uncovered crack shows as a dark slit or a see-through gap at walking height, so each step span is sampled
-// every 2 mm along its line. A sample is covered when a vertical line through it crosses a non-ground scenery
-// surface at or above the step's higher side, on a solid whose lowest point reaches the lower side. Solids are
-// the scenery's non-ground triangles welded by position (a stone's faces share corners, neighbouring stones do
-// not). An uncovered sample with a solid within kSlitMax across the line is a slit (a stone standing beside
-// the step instead of over it, a few mm off); otherwise it is open. Open runs up to kJointMax long are the
+// every 2 mm along its line. A sample is covered in one of two ways:
+//  - over: a vertical line through it crosses a non-ground scenery surface at or above the step's higher side,
+//    on a solid whose lowest point reaches the lower side (a curb stone or slab standing over the crack);
+//  - wall: vertical non-ground faces lying in the crack itself (within 1 mm of the step line) span, between
+//    them, the whole height from the lower side to the higher side at that point (the ground skirts). The crack
+//    is the vertical gap between the two ground edges, so a face that fills it from edge to edge closes it from
+//    every viewpoint; a vertical face beside the line, or one that stops short of either edge, does not count.
+// Solids are the scenery's non-ground triangles welded by position (a stone's faces share corners, neighbouring
+// stones do not). An uncovered sample with a solid within kSlitMax across the line is a slit (a stone standing
+// beside the step instead of over it, a few mm off); otherwise it is open. Open runs up to kJointMax long are the
 // joints between stones and the split of cracked stones; longer ones are exposed steps (a missing stone, or no
-// curb on that line) and fail.
+// curb on that line) and fail. The stones alone are measured too (walls off), so the skirt's share is visible.
 constexpr float kCoverStep = 0.002f;
 constexpr float kSlitMax = 0.006f;
 constexpr float kJointMax = 0.040f;   // joints 12 mm, cracked halves about 24 mm apart plus twist
@@ -301,6 +307,7 @@ struct Solids
 {
     std::vector<uint32_t> tris;        // first index of each non-ground scenery triangle
     std::vector<uint32_t> solid;       // per triangle: its welded solid
+    std::vector<uint8_t> wall;         // per triangle: vertical (no height at a point; can fill a crack)
     std::vector<float> solidMinY;
     float cell = 0.25f;
     std::unordered_map<int64_t, std::vector<uint32_t>> grid;   // xz cell -> triangle slots
@@ -340,8 +347,12 @@ Solids BuildSolids(const Mesh& mesh, size_t groundBegin, size_t groundEnd, size_
     }
     std::unordered_map<uint32_t, uint32_t> id;
     s.solid.resize(s.tris.size());
+    s.wall.resize(s.tris.size());
     for (size_t k = 0; k < s.tris.size(); ++k)
     {
+        const V3 a = P(V[I[s.tris[k]]].pos), b = P(V[I[s.tris[k] + 1]].pos), c = P(V[I[s.tris[k] + 2]].pos);
+        const V3 n = geo::Cross(b - a, c - a);
+        s.wall[k] = geo::Length(n) > 0.0f && std::fabs(n.y) < 1e-3f * geo::Length(n) ? 1 : 0;
         const uint32_t root = find(I[s.tris[k]]);
         auto [it, fresh] = id.try_emplace(root, static_cast<uint32_t>(s.solidMinY.size()));
         if (fresh) s.solidMinY.push_back(std::numeric_limits<float>::max());
@@ -361,18 +372,66 @@ Solids BuildSolids(const Mesh& mesh, size_t groundBegin, size_t groundEnd, size_
     return s;
 }
 
-// Is (x, z) under a surface at height >= high, on a solid reaching down to low? `skip` excludes one solid.
-bool Covered(const Mesh& mesh, const Solids& s, float x, float z, float low, float high, uint32_t skip,
+using Skip = std::vector<uint32_t>;   // solids taken away (the mutation)
+
+// Height interval a vertical triangle spans on the vertical line through (x, z), if that line lies in its plane
+// (within kSeamTolerance) and passes through it.
+bool WallSpan(const float3& a, const float3& b, const float3& c, float x, float z, float& y0, float& y1)
+{
+    const V3 n = geo::Cross(P(b) - P(a), P(c) - P(a));
+    const float h = std::sqrt(n.x * n.x + n.z * n.z);
+    if (h <= 0.0f) return false;
+    const float nx = n.x / h, nz = n.z / h;
+    if (std::fabs((x - a.x) * nx + (z - a.z) * nz) > kSeamTolerance) return false;
+    // Along the plane: s = position on the horizontal direction (-nz, nx).
+    auto along = [&](const float3& p) { return (p.x - a.x) * -nz + (p.z - a.z) * nx; };
+    const float sp = (x - a.x) * -nz + (z - a.z) * nx;
+    const float3* v[3] = {&a, &b, &c};
+    y0 = std::numeric_limits<float>::max();
+    y1 = -std::numeric_limits<float>::max();
+    for (int e = 0; e < 3; ++e)
+    {
+        const float3& p = *v[e];
+        const float3& q = *v[(e + 1) % 3];
+        const float s0 = along(p), s1 = along(q);
+        if (sp < std::min(s0, s1) - 1e-5f || sp > std::max(s0, s1) + 1e-5f) continue;
+        if (std::fabs(s1 - s0) <= 1e-7f)
+        {   // a vertical edge through the point: all of it
+            y0 = std::min({y0, p.y, q.y});
+            y1 = std::max({y1, p.y, q.y});
+            continue;
+        }
+        const float t = std::clamp((sp - s0) / (s1 - s0), 0.0f, 1.0f);
+        const float y = p.y + (q.y - p.y) * t;
+        y0 = std::min(y0, y);
+        y1 = std::max(y1, y);
+    }
+    return y1 >= y0;
+}
+
+// Is the step at (x, z) between low and high hidden: under a surface at height >= high on a solid reaching down to
+// low, or (walls) filled by vertical faces in the crack from low to high? Solids in `skip` are ignored; `by`
+// receives one solid that does it.
+bool Covered(const Mesh& mesh, const Solids& s, float x, float z, float low, float high, const Skip& skip, bool walls,
              uint32_t* by = nullptr)
 {
     const auto it = s.grid.find(Solids::Key(static_cast<int>(std::floor(x / s.cell)), static_cast<int>(std::floor(z / s.cell))));
     if (it == s.grid.end()) return false;
+    std::vector<std::pair<float, float>> spans;   // wall height intervals at (x, z)
+    std::vector<uint32_t> spanBy;
     for (uint32_t k : it->second)
     {
-        if (s.solid[k] == skip || s.solidMinY[s.solid[k]] > low + kSeamTolerance) continue;
+        if (std::find(skip.begin(), skip.end(), s.solid[k]) != skip.end()) continue;
         const float3& a = mesh.vertices[mesh.indices[s.tris[k]]].pos;
         const float3& b = mesh.vertices[mesh.indices[s.tris[k] + 1]].pos;
         const float3& c = mesh.vertices[mesh.indices[s.tris[k] + 2]].pos;
+        float y0, y1;
+        if (walls && s.wall[k] && WallSpan(a, b, c, x, z, y0, y1))
+        {
+            spans.push_back({y0, y1});
+            spanBy.push_back(s.solid[k]);
+        }
+        if (s.solidMinY[s.solid[k]] > low + kSeamTolerance) continue;
         const float d = (b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z);
         if (std::fabs(d) < 1e-9f) continue;   // vertical face: no height at a point
         const float w1 = ((x - a.x) * (c.z - a.z) - (c.x - a.x) * (z - a.z)) / d;
@@ -382,7 +441,24 @@ bool Covered(const Mesh& mesh, const Solids& s, float x, float z, float low, flo
         if (by) *by = s.solid[k];
         return true;
     }
-    return false;
+    // Walls: the union of the spans must reach from the lower side up to the higher side without a gap.
+    std::vector<size_t> order(spans.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](size_t i, size_t j) { return spans[i].first < spans[j].first; });
+    float reach = low + kSeamTolerance;   // filled from below up to here
+    bool started = false;
+    for (size_t i : order)
+    {
+        if (!started && spans[i].first > low + kSeamTolerance) break;
+        if (spans[i].first > reach + kSeamTolerance) break;
+        if (spans[i].second > reach)
+        {
+            reach = spans[i].second;
+            if (by) *by = spanBy[i];
+        }
+        started = true;
+    }
+    return started && reach >= high - kSeamTolerance;
 }
 
 struct CoverResult
@@ -395,18 +471,18 @@ struct CoverResult
 };
 
 // Nearest solid across the step line from an uncovered point, on either side, up to kSlitMax (else -1).
-float SlitWidth(const Mesh& mesh, const Solids& s, const StepSpan& st, V3 p, float low, float high, uint32_t skip)
+float SlitWidth(const Mesh& mesh, const Solids& s, const StepSpan& st, V3 p, float low, float high, const Skip& skip)
 {
     for (float d = 0.0005f; d <= kSlitMax + 1e-6f; d += 0.0005f)
         for (float sgn : {-1.0f, 1.0f})
         {
             const float x = st.axis == 0 ? p.x + sgn * d : p.x, z = st.axis == 0 ? p.z : p.z + sgn * d;
-            if (Covered(mesh, s, x, z, low, high, skip)) return d;
+            if (Covered(mesh, s, x, z, low, high, skip, false)) return d;   // a stone beside the line
         }
     return -1.0f;
 }
 
-CoverResult CoverSpan(const Mesh& mesh, const Solids& s, const StepSpan& st, uint32_t skip = ~0u)
+CoverResult CoverSpan(const Mesh& mesh, const Solids& s, const StepSpan& st, bool walls, const Skip& skip = {})
 {
     CoverResult r;
     const int n = std::max(1, static_cast<int>(std::ceil((st.hi - st.lo) / kCoverStep)));
@@ -438,7 +514,7 @@ CoverResult CoverSpan(const Mesh& mesh, const Solids& s, const StepSpan& st, uin
         const V3 p = st.At(at);
         const float low = st.Low(at), high = st.High(at);
         ++r.samples;
-        if (high - low <= kSeamTolerance || Covered(mesh, s, p.x, p.z, low, high, skip))
+        if (high - low <= kSeamTolerance || Covered(mesh, s, p.x, p.z, low, high, skip, walls))
         {
             close();
             continue;
@@ -473,36 +549,44 @@ void CheckStepCover(const Mesh& mesh, size_t groundBegin, size_t firstIndex, std
     steps.erase(std::unique(steps.begin(), steps.end(), [&](const StepSpan& a, const StepSpan& b) { return key(a) == key(b); }),
                 steps.end());
     const Solids solids = BuildSolids(mesh, groundBegin, GroundEnd(mesh, groundBegin), firstIndex);
-    CoverResult total;
     float length = 0.0f;
+    for (const StepSpan& st : steps) length += st.hi - st.lo;
     const StepSpan* longest = nullptr;
-    for (const StepSpan& st : steps)
-    {
-        const CoverResult r = CoverSpan(mesh, solids, st);
-        length += st.hi - st.lo;
-        total.samples += r.samples;
-        total.uncovered += r.uncovered;
-        total.slitSamples += r.slitSamples;
-        total.slitLength += r.slitLength;
-        total.joints += r.joints;
-        total.exposed += r.exposed;
-        total.runs.insert(total.runs.end(), r.runs.begin(), r.runs.end());
-        total.worstJoint = std::max(total.worstJoint, r.worstJoint);
-        if (r.worstSlit > total.worstSlit)
+    auto measure = [&](bool walls) {
+        CoverResult total;
+        for (const StepSpan& st : steps)
         {
-            total.worstSlit = r.worstSlit;
-            total.worstSlitAt = r.worstSlitAt;
+            const CoverResult r = CoverSpan(mesh, solids, st, walls);
+            total.samples += r.samples;
+            total.uncovered += r.uncovered;
+            total.slitSamples += r.slitSamples;
+            total.slitLength += r.slitLength;
+            total.joints += r.joints;
+            total.exposed += r.exposed;
+            total.runs.insert(total.runs.end(), r.runs.begin(), r.runs.end());
+            total.worstJoint = std::max(total.worstJoint, r.worstJoint);
+            if (r.worstSlit > total.worstSlit)
+            {
+                total.worstSlit = r.worstSlit;
+                total.worstSlitAt = r.worstSlitAt;
+            }
+            if (r.worstExposed > total.worstExposed)
+            {
+                total.worstExposed = r.worstExposed;
+                total.worstExposedStep = r.worstExposedStep;
+                total.worstAt = r.worstAt;
+            }
+            if (walls && !r.uncovered && (!longest || st.hi - st.lo > longest->hi - longest->lo)) longest = &st;
         }
-        if (r.worstExposed > total.worstExposed)
-        {
-            total.worstExposed = r.worstExposed;
-            total.worstExposedStep = r.worstExposedStep;
-            total.worstAt = r.worstAt;
-        }
-        if (!r.uncovered && (!longest || st.hi - st.lo > longest->hi - longest->lo)) longest = &st;
-    }
-    std::printf("  step cover: %zu step spans, %.1f m, sampled every %.0f mm; %zu of %zu samples not under a solid\n",
-                steps.size(), length, kCoverStep * 1000.0f, total.uncovered, total.samples);
+        return total;
+    };
+    // The stones alone (what stands over the steps), then with the skirts that fill them (scenery.cpp Skirts).
+    const CoverResult stones = measure(false);
+    const CoverResult total = measure(true);
+    std::printf("  step cover: %zu step spans, %.1f m, sampled every %.0f mm; %zu of %zu samples neither under a solid nor "
+                "walled\n", steps.size(), length, kCoverStep * 1000.0f, total.uncovered, total.samples);
+    std::printf("    stones alone (no walls): %zu samples open, slits %.2f m, %zu open joints, %zu exposed runs (longest %.0f mm)\n",
+                stones.uncovered, stones.slitLength, stones.joints, stones.exposed, stones.worstExposed * 1000.0f);
     std::printf("    slits (a solid within %.0f mm across the line): %.2f m, widest %.1f mm at %s\n", kSlitMax * 1000.0f,
                 total.slitLength, total.worstSlit * 1000.0f, Fmt(total.worstSlitAt).c_str());
     std::printf("    open joints (<= %.0f mm along the line): %zu, longest %.0f mm; exposed runs: %zu\n", kJointMax * 1000.0f,
@@ -510,25 +594,26 @@ void CheckStepCover(const Mesh& mesh, size_t groundBegin, size_t firstIndex, std
     for (const CoverResult::Run& run : total.runs)
         std::printf("    exposed: from %s along %c, %.0f mm long, step up to %.0f mm\n", Fmt(run.from).c_str(),
                     run.axis == 0 ? 'x' : 'z', run.length * 1000.0f, run.step * 1000.0f);
-    // Today's exposed runs come from the generator: tipped curb stones sink below the verge line and cracked ones
-    // open about 5 cm between their halves (scenery.cpp CurbRun). Closing them is a look change, so the
-    // registered test reports them and strict mode fails on them, as with the height steps above.
+    // Tipped curb stones sink below the verge line and cracked ones open about 5 cm between their halves
+    // (scenery.cpp CurbRun, intended); the skirt behind them closes the step. The registered test reports what
+    // is left and strict mode fails on it.
     if (strict)
         Fail("step_exposed", total.exposed, total.exposed ? "ground height step with nothing solid over it at " + Fmt(total.worstAt) : "");
     Fail("step_cover_coverage", steps.empty() ? 1u : 0u, "no height steps found to check");
 
-    // Self-check: take away the solid over the middle of the longest fully covered step; the check must then
-    // report that stretch as exposed (it is longer than any joint once a whole stone is gone).
+    // Self-check: take away everything that hides the middle of the longest fully covered step (the stone over it
+    // and the skirt in it); the check must then report that stretch as exposed (longer than any joint).
     if (!longest) return;
     const float mid = 0.5f * (longest->lo + longest->hi);
     const V3 p = longest->At(mid);
-    uint32_t over = ~0u;
-    Covered(mesh, solids, p.x, p.z, longest->Low(mid), longest->High(mid), ~0u, &over);
-    const CoverResult removed = CoverSpan(mesh, solids, *longest, over);
-    std::printf("  step cover mutation: without the solid over %s the %.2f m step shows %zu exposed run(s), %.0f mm (%s)\n",
-                Fmt(p).c_str(), longest->hi - longest->lo, removed.exposed, removed.worstExposed * 1000.0f,
+    Skip gone;
+    for (uint32_t by = ~0u; Covered(mesh, solids, p.x, p.z, longest->Low(mid), longest->High(mid), gone, true, &by);)
+        gone.push_back(by);
+    const CoverResult removed = CoverSpan(mesh, solids, *longest, true, gone);
+    std::printf("  step cover mutation: without the %zu solid(s) hiding %s the %.2f m step shows %zu exposed run(s), %.0f mm (%s)\n",
+                gone.size(), Fmt(p).c_str(), longest->hi - longest->lo, removed.exposed, removed.worstExposed * 1000.0f,
                 removed.exposed ? "caught" : "missed");
-    Fail("step_cover_mutation", removed.exposed ? 0u : 1u, "removing a covering solid left no exposed step");
+    Fail("step_cover_mutation", removed.exposed ? 0u : 1u, "removing the covering solids left no exposed step");
 }
 
 void CheckGroundSeams(const Config& cfg, const geo::ScenerySite& site, const Mesh& mesh, size_t firstVertex,

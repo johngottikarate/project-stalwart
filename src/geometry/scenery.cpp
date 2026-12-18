@@ -5,8 +5,9 @@
 // within ~15 m of every facade and around the playground, coarse (6 m) elsewhere, and always pass through
 // footprint, verge, path and asphalt edges so material borders are exact. Cells inside a footprint are
 // skipped (blocks stand at y = 0). Vertices are shared per material class, so a cell border between two
-// classes with the same height function (asphalt / flat dirt) is watertight; the raised verges are bordered
-// by curbs (or the wall) that hide their 7 cm step.
+// classes with the same height function (asphalt / flat dirt) is watertight. Where two classes meet at
+// different heights (the raised verges' 7 cm step, lawn kept under a slab) a vertical skirt built from the same
+// grid vertices closes the step (Skirts); the curbs standing over it dress the edge.
 // Height: +-2 cm value noise, sunken patches 2.5-4.5 cm deep, and a dip under each drain grate, all faded
 // to zero within 1.5 m of a facade.
 //
@@ -145,7 +146,8 @@ public:
         Drains();
     }
 
-    size_t groundTris = 0, curbStones = 0, brokenCurbs = 0, pathSlabs = 0, crackedSlabs = 0, drains = 0;
+    size_t groundTris = 0, skirtTris = 0, curbStones = 0, brokenCurbs = 0, pathSlabs = 0, crackedSlabs = 0, drains = 0;
+    float skirtLength = 0.0f, skirtArea = 0.0f;   // ground height steps closed by a vertical skirt (m, m^2)
 
 private:
     const Config& cfg_;
@@ -385,12 +387,14 @@ private:
             return false;
         };
         const V3 up{0, 1, 0};
+        std::vector<int8_t> cellCls((nx - 1) * (nz - 1), -1);   // -1: no ground (inside a footprint)
         for (size_t j = 0; j + 1 < nz; ++j)
             for (size_t i = 0; i + 1 < nx; ++i)
             {
                 const float x0 = lx[i], x1 = lx[i + 1], z0 = lz[j], z1 = lz[j + 1];
                 if (inFoot(x0, z0) && inFoot(x1, z0) && inFoot(x0, z1) && inFoot(x1, z1)) continue;
                 const int cls = Classify(0.5f * (x0 + x1), 0.5f * (z0 + z1));
+                cellCls[j * (nx - 1) + i] = static_cast<int8_t>(cls);
                 uint32_t a = vert(i, j, cls), c = vert(i + 1, j, cls), d = vert(i + 1, j + 1, cls), e = vert(i, j + 1, cls);
                 auto P = [&](uint32_t id) {
                     const float3& q = b_.mesh().vertices[id].pos;
@@ -408,6 +412,103 @@ private:
                     b_.Tri(c, d, e, P(c), P(d), P(e), up);
                 }
                 groundTris += 2;
+            }
+        Skirts(lx, lz, cellCls, vert);
+    }
+
+    // ------------------------------------------------------------------ skirts
+    // Vertices are shared per class, so wherever two classes meet at different heights (the 7 cm raised verge,
+    // lawn kept under a slab) the grid has a vertical crack along the border edge. Every such edge gets a
+    // vertical face from the higher side's ground edge down to the lower side's, built from the very same cached
+    // grid vertices, so the crack is closed exactly (no T-junctions, no overlap) whatever stands over it. Curb
+    // stones dress the edge; where one is tipped, cracked or missing you see the bedding behind it, not a slot
+    // under the verge. The face is soil (MAT_DIRT, sand/soil bedding behind a curb) or, under a higher asphalt
+    // edge, the asphalt course; vertical, so the shader puts no snow on it. Where the two sides swap which is
+    // higher along one edge, the edge splits at the crossing into two triangles facing opposite ways.
+    template <class Vert>
+    void Skirts(const std::vector<float>& lx, const std::vector<float>& lz, const std::vector<int8_t>& cellCls, Vert& vert)
+    {
+        constexpr float kSkirtMin = 0.0005f;   // smaller steps are float noise, not cracks
+        const size_t nx = lx.size(), nz = lz.size();
+        const V3 up{0, 1, 0};
+        std::unordered_map<uint64_t, uint32_t> cache;   // (grid vertex, class, facing) -> skirt vertex
+        auto P = [&](uint32_t id) {
+            const float3& q = b_.mesh().vertices[id].pos;
+            return V3{q.x, q.y, q.z};
+        };
+        // One skirt vertex at p with the face's frame; `key` shares it between neighbouring edges of a run.
+        auto emit = [&](V3 p, V3 n, int cls, uint64_t key) {
+            if (key != ~0ull)
+            {
+                auto it = cache.find(key);
+                if (it != cache.end()) return it->second;
+            }
+            const V3 T = Cross(up, n * -1.0f);   // AxesFor: right as seen from outside, B = +Y
+            b_.material = cls == G_ASPHALT ? MAT_ASPHALT : MAT_DIRT;
+            b_.seed = Hash01(seed_, static_cast<uint64_t>(std::floor(p.x / 6.0f) + 1000), static_cast<uint64_t>(std::floor(p.z / 6.0f) + 1000));
+            const uint32_t id = b_.EmitUV(p, n, T, up, Dot(p, T), p.y);
+            if (key != ~0ull) cache.emplace(key, id);
+            return id;
+        };
+        auto tri = [&](uint32_t a, uint32_t c, uint32_t d, V3 n) {
+            const V3 pa = P(a), pc = P(c), pd = P(d);
+            if (0.5f * Length(Cross(pc - pa, pd - pa)) < 1e-7f) return;   // a sliver at a crossing: nothing to see
+            b_.Tri(a, c, d, pa, pc, pd, n);
+            ++skirtTris;
+        };
+        // Edge from grid vertex (i0, j0) to (i1, j1), between cells of class ca (on the -dir side) and cb (+dir).
+        // `dir` is the horizontal unit vector across the edge from ca's cell to cb's cell; face index 0..3.
+        auto edge = [&](size_t i0, size_t j0, size_t i1, size_t j1, int ca, int cb, V3 dir, int face) {
+            const uint32_t a0 = vert(i0, j0, ca), a1 = vert(i1, j1, ca), b0 = vert(i0, j0, cb), b1 = vert(i1, j1, cb);
+            const V3 pa0 = P(a0), pa1 = P(a1), pb0 = P(b0), pb1 = P(b1);
+            const float d0 = pa0.y - pb0.y, d1 = pa1.y - pb1.y;   // > 0: ca's side is higher
+            if (std::max(std::fabs(d0), std::fabs(d1)) < kSkirtMin) return;
+            // Shared skirt vertices: top of the high side / bottom of the low side at a grid vertex, per facing.
+            auto key = [&](size_t i, size_t j, int cls, bool faceB) {
+                const uint64_t f = static_cast<uint64_t>(face * 2 + (faceB ? 1 : 0));
+                return ((static_cast<uint64_t>(j) * nx + i) * 3u + static_cast<uint64_t>(cls)) * 8u + f;
+            };
+            // Face toward the lower side: toward cb (+dir) when ca is higher.
+            auto quad = [&](bool aHigh, V3 hi0, V3 hi1, V3 lo0, V3 lo1, size_t ia, size_t ja, size_t ib, size_t jb,
+                            bool share0, bool share1) {
+                const V3 n = aHigh ? dir : dir * -1.0f;
+                const int hc = aHigh ? ca : cb, lc = aHigh ? cb : ca;
+                const uint32_t h0 = emit(hi0, n, hc, share0 ? key(ia, ja, hc, !aHigh) : ~0ull);
+                const uint32_t l0 = emit(lo0, n, hc, share0 ? key(ia, ja, lc, !aHigh) : ~0ull);
+                const uint32_t h1 = emit(hi1, n, hc, share1 ? key(ib, jb, hc, !aHigh) : ~0ull);
+                const uint32_t l1 = emit(lo1, n, hc, share1 ? key(ib, jb, lc, !aHigh) : ~0ull);
+                tri(h0, l0, l1, n);
+                tri(h0, l1, h1, n);
+                skirtArea += 0.5f * (std::fabs(hi0.y - lo0.y) + std::fabs(hi1.y - lo1.y)) * Length(hi1 - hi0);
+            };
+            if (d0 * d1 >= 0.0f || std::fabs(d0) < kSkirtMin || std::fabs(d1) < kSkirtMin)
+            {
+                const bool aHigh = d0 + d1 > 0.0f;
+                quad(aHigh, aHigh ? pa0 : pb0, aHigh ? pa1 : pb1, aHigh ? pb0 : pa0, aHigh ? pb1 : pa1, i0, j0, i1, j1, true, true);
+            }
+            else
+            {
+                // The sides cross: split at the point where they meet (both triangles share it, unshared).
+                const float t = d0 / (d0 - d1);
+                const V3 x = Lerp(pa0, pa1, t) + (Lerp(pb0, pb1, t) - Lerp(pa0, pa1, t)) * 0.5f;
+                quad(d0 > 0.0f, d0 > 0.0f ? pa0 : pb0, x, d0 > 0.0f ? pb0 : pa0, x, i0, j0, i1, j1, true, false);
+                quad(d1 > 0.0f, x, d1 > 0.0f ? pa1 : pb1, x, d1 > 0.0f ? pb1 : pa1, i0, j0, i1, j1, false, true);
+            }
+            skirtLength += Length(pa1 - pa0);
+        };
+        auto cls = [&](size_t i, size_t j) { return static_cast<int>(cellCls[j * (nx - 1) + i]); };
+        // Edges along x at z = lz[j] (cells j-1 below, j above), then along z at x = lx[i].
+        for (size_t j = 1; j + 1 < nz; ++j)
+            for (size_t i = 0; i + 1 < nx; ++i)
+            {
+                const int ca = cls(i, j - 1), cb = cls(i, j);
+                if (ca >= 0 && cb >= 0 && ca != cb) edge(i, j, i + 1, j, ca, cb, {0, 0, 1}, 0);
+            }
+        for (size_t i = 1; i + 1 < nx; ++i)
+            for (size_t j = 0; j + 1 < nz; ++j)
+            {
+                const int ca = cls(i - 1, j), cb = cls(i, j);
+                if (ca >= 0 && cb >= 0 && ca != cb) edge(i, j, i, j + 1, ca, cb, {1, 0, 0}, 1);
             }
     }
 
@@ -817,10 +918,10 @@ void BuildScenery(const Config& cfg, const std::vector<BlockInfo>& blocks, MeshB
     for (size_t i = v0; i < scene.mesh.vertices.size(); ++i)
         scene.mesh.vertices[i].extra.x = scene.mesh.vertices[i].pos.y - site.groundY;
 
-    std::printf("[scenery] ground %zu verts / %zu tris, %zu curb stones (%zu broken), %zu path slabs (%zu cracked), %zu drains; "
-                "scenery total %zu verts\n",
-                groundVerts, g.groundTris, g.curbStones, g.brokenCurbs, g.pathSlabs, g.crackedSlabs, g.drains,
-                scene.mesh.vertices.size() - v0);
+    std::printf("[scenery] ground %zu verts / %zu tris (skirts %zu tris, %.1f m, %.2f m^2), %zu curb stones (%zu broken), "
+                "%zu path slabs (%zu cracked), %zu drains; scenery total %zu verts\n",
+                groundVerts, g.groundTris, g.skirtTris, g.skirtLength, g.skirtArea, g.curbStones, g.brokenCurbs, g.pathSlabs,
+                g.crackedSlabs, g.drains, scene.mesh.vertices.size() - v0);
 }
 
 } // namespace sw::geo

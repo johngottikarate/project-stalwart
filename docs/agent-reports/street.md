@@ -20,6 +20,8 @@ Status: **done** (street subagent, resumed 19:35 CST). The route builds, streett
 | S12 | [gw2ru: a typical Soviet courtyard](https://www.gw2ru.com/lifestyle/234631-typical-soviet-courtyard) | Benches by the entrances, a carpet-beating frame and laundry area kept apart from children, and cars repaired in the yard. | Social description only. | A bench and a litter urn stand at the porch. Existing courtyard life is kept. |
 | S13 | Retrofit pram-ramp makers: [pandus-msk.ru, pram ramps](https://www.pandus-msk.ru/shop/pandusy/pandus-dlya-detskikh-kolyasok/) and its [universal ramp sheet](https://www.pandus-msk.ru/upload/public_files/%D0%A3%D0%BD%D0%B8%D0%B2%D0%B5%D1%80%D1%81%D0%B0%D0%BB%D1%8C%D0%BD%D1%8B%D0%B9%20%D0%BF%D0%B0%D0%BD%D0%B4%D1%83%D1%81.pdf) (seen as search excerpts) | Stair pram rails are two steel channels about 200 mm wide (allowing for twin pram wheels), 300 mm apart ("the minimum for comfortable movement with a pram"), about 700 mm overall. | Commercial and modern. No date for when they appeared. | The two channels are 200 mm wide, 300 mm apart and 700 mm overall, laid flanges up as wheel troughs. |
 | S14 | [bouw.ru: requirements for pram ramps](https://bouw.ru/article/trebovaniya-k-pandusu-dlya-detskih-kolyasok) (cites GOST R 51261 and SNiP 35-01-2001) | Channels about 20 cm wide; tie strips up to 5 × 40 mm; at least 50 mm clear of walls and railings; fixed ramps at entrance steps, installed on residents' written application to the management company. A real ramp is at most 8 % with risers of at most 15 cm. | Post-2001 rules. Installation through the management company implies the 1990s–2000s retrofit; the date is not stated. | Pram rails, not a ramp: the 0.26 m rise would need a 3.2 m ramp at 8 %, which the period porch never had. The rails have 40 × 5 mm tie strips, the canopy posts were moved off the steps so the rails keep 55 mm clear, and the accessible (level) route ends at the foot of the rails. |
+| S15 | ENiR E17-43 "Installation of curb stones (straight and curved)", in the Soviet road-construction norms, at [dnaop.com](https://dnaop.com/html/54406_10.html) | Curb stones stand in a dug earth trench ("земляной ящик") on a base that is either concrete (cast in formwork) or sand, gravel or crushed stone; the sand/gravel base is the cheapest option in the labour tables. Joints are filled with cement mortar. | The page does not show the edition year or describe the backfill. A road technology card found in the same search (not opened) says the back side of the trench is backfilled with soil and the front side with concrete or asphalt. | Behind a courtyard curb the bed and backfill are sand and soil, so the skirt that closes the verge step is soil (`MAT_DIRT`): where a stone has sunk, tipped or cracked you see bedding soil, not a dark slot. |
+| S16 | [pavingexpert.com, kerb and edging installation](https://www.pavingexpert.com/edging3) | Kerbs are bedded on a concrete bed 100 to 150 mm thick, and the haunching at the back finishes 25 to 50 mm below the top of the kerb and covers at least half its depth. | Modern UK practice, not Soviet. | On a haunched kerb the face behind a tipped stone would be grey concrete, not soil. Stalwart's courtyard curbs follow S15's sand base, so the skirt is soil; a concrete haunch would be a material swap on the same faces. |
 
 From general knowledge (not sourced online, so treat it as an assumption): nine-storey panel blocks drain their roofs through **internal downpipes** to the storm sewer, so the facade has no downpipes or splash blocks. Porches on 1970s–80s blocks are a cast landing with two or three risers and a cantilevered or post-supported slab canopy. Pram rails and an intercom on a steel door were added in the 1990s–2000s.
 
@@ -131,10 +133,9 @@ The whole scene has 1,195,739 vertices, 840,580 triangles and 32 lights (interio
 - The bin enclosure is unlit and reads only as a dark mass at dusk (`view_bins.png`).
 - Courtyard-life cars are low-poly boxes at walking height (scenery track).
 - The turning radii of the GAZ-53A and VAZ-2101 are still derived, not sourced (S6, S7).
-- **Exposed verge steps (§8):** 12 runs where tipped or cracked curb stones leave the 7 cm verge step open, plus
-  6.5 m of slits up to 6 mm beside the end returns. One fix closes all of them: a vertical skirt face along every
-  verge edge from the verge down to the lower side (in `scenery.cpp`, where the verge is raised), so the stones
-  dress the edge instead of being the only thing that hides it. A look change: owner's call, then captures.
+- ~~**Exposed verge steps (§8)**~~ **closed 2026-12-18 (claude-2):** every ground height step now has a vertical
+  soil skirt from the higher ground edge down to the lower one (`scenery.cpp` `Ground::Skirts`). `scenerytest
+  --strict-seams` reports 0 exposed runs, 0 slits and 0 open joints; only `seam_height` fails, by design (§8).
 
 ## 7. Contract requests (coordinator)
 
@@ -167,23 +168,79 @@ was added by claude-2 (coordinator) on top of it. Both run inside `scenerytest` 
     stones (the halves open about 5 cm, 48 to 54 mm on the far block's front verge, z = 98, whose comment in
     `CurbRun` says they still cover the step). Two runs of about 22 cm on the street edge near (50.3, −10.8) and
     (52.5, −12.2) step only 9 to 11 mm.
-- **What the player sees there:** the raised verge has no vertical face, so where nothing stands over the step you
-  look under the verge into empty space (back-face culled), a dark or sky-coloured slot up to 7.6 cm tall at walking
-  height. Not checked in a capture yet.
-- **Registered test:** reports all of the above and passes, like the height steps. `scenerytest --strict-seams`
-  fails on the height steps and the exposed runs. Fixing them changes the look, so it is the owner's call (§6).
+- **What the player saw there:** the raised verge had no vertical face, so where nothing stood over the step you
+  looked under the verge into empty space (back-face culled), a dark or sky-coloured slot up to 7.6 cm tall.
+
+### 8.1 The fix: ground skirts (2026-12-18, claude-2, branch `street/verge-skirt`)
+
+- **What was built.** `Ground::Skirts` (`scenery.cpp`) walks every interior edge of the ground grid once, right after
+  the grid is built. Wherever the two cells on either side have different classes (verge, lawn, asphalt) and their
+  cached vertices differ in height by 0.5 mm or more, it emits a vertical face from the higher side's edge down to the
+  lower side's edge. The face uses the very same grid vertices (looked up in the grid's vertex cache), so it meets
+  both ground edges exactly: no T-junctions, no overlap, no new seam. Neighbouring edges of a run share skirt
+  vertices, so a verge edge is one welded strip. Where the two sides swap which is higher along one edge, the edge
+  splits at the crossing into two triangles facing opposite ways. The normal faces the lower side, the tangent frame
+  follows `AxesFor` (T = right as seen from outside, B = +Y), and uv is metres along the face. The material is soil
+  (`MAT_DIRT`, S15) or, under a higher asphalt edge, `MAT_ASPHALT`. Being vertical, the shader puts no snow on it.
+  Tipped, cracked and returned curb stones are unchanged (intended realism); they now dress a closed edge.
+- **Cost:** 622 triangles and 682 vertices, 282.8 m of skirt, 16.96 m² (mean height 6 cm). 14 of the triangles are
+  asphalt. Ground grid unchanged (54,372 triangles).
+- **The check's rule, extended honestly.** A single vertical quad never satisfied the old rule, which needs a surface
+  *over* the step (vertical faces have no height at a point). The crack is the vertical gap between two ground edges
+  on one line, so `scenerytest` now also accepts a **wall**: vertical non-ground faces lying in the crack (within
+  1 mm of the step line) whose height spans, merged, reach from the lower ground edge up to the higher one at that
+  sample with no gap larger than 1 mm. A face beside the line, or one that stops short of either edge, does not
+  count. A face that fills the crack edge to edge closes it from every viewpoint, so this is the same claim the
+  over-rule makes, for the case where the cover sits in the crack instead of on top of it. The stones are still
+  measured on their own (walls off), so the skirt's share stays visible and a regression in the curbs still shows.
+  `GroundEnd` now also stops at the first vertex whose normal is not up (the ground is a height field), so the
+  skirts, which share the ground's materials, are never taken for ground by the seam check.
+- **Self-check:** the mutation now removes everything that hides the middle of the longest covered step (the stone
+  over it and the skirt in it) and must report an exposed run: 2 solids removed at (−45.00, 0, 80.50), 924 mm
+  exposed (caught).
+- **Result** (`./build-verge/scenerytest.exe --strict-seams`, before → after):
+
+```
+before:  step cover: 308 step spans, 278.1 m, sampled every 2 mm; 5334 of 139115 samples not under a solid
+           slits (a solid within 6 mm across the line): 6.53 m, widest 6.0 mm at (-36.00, 0.00, 13.09)
+           open joints (<= 40 mm along the line): 209, longest 40 mm; exposed runs: 12
+         FAIL step_exposed 12; FAIL seam_height 482
+after:   step cover: 308 step spans, 278.1 m, sampled every 2 mm; 0 of 139115 samples neither under a solid nor walled
+           stones alone (no walls): 5334 samples open, slits 6.53 m, 209 open joints, 12 exposed runs (longest 487 mm)
+           slits (a solid within 6 mm across the line): 0.00 m, widest 0.0 mm at (0.00, 0.00, 0.00)
+           open joints (<= 40 mm along the line): 0, longest 0 mm; exposed runs: 0
+         step cover mutation: without the 2 solid(s) hiding (-45.00, 0.00, 80.50) the 1.00 m step shows 1 exposed run(s), 924 mm (caught)
+         FAIL seam_height 482 (by design: the ground mesh itself still steps; the skirt is not ground)
+```
+
+- **Registered test:** `scenerytest` passes; `--strict-seams` fails only on `seam_height`, which stays by design.
+- **Captures:** `lookdiff.py` against `review/perf/variants/main24` (1600×900, 5 warm-up frames), in
+  `review/street/verge_look/` of the shared tree. Max channel difference (0 to 255) and changed pixels:
+  street_porch 1 / 0.0005 %, entrance_approach 1 / 0.0002 %, street_overview 25 / 0.0068 % (24 pixels over 2),
+  shot0 t7 1 / 0.0008 %, shot3 t5.5 1 / 0.0001 %. The only real change is in street_overview at about
+  (1054, 717): a light see-through speck at the end of the south mouth fillet's curb is now the soil face. The
+  ±1 differences are noise. The hero shots are unchanged, as expected: the skirt sits inside the curb line.
+  Close-ups at 0.75 m eye height (`closeup/*_{base,verge}.png`, `--camera`):
+  - `far_back` (eye −10.75, 0.75, 78.9 looking at the tipped stone at (−10.99, 0, 80.00)): before, a grey wedge
+    behind the tipped stone's top where you saw under the verge; after, a strip of brown, gritty soil behind it.
+  - `main_return` (eye −37.1, 0.75, 13.05, at the x = −36 return): before, a blue-grey, fog-coloured slot between
+    two stones about 5 cm tall; after, soil in the joint.
+  - `far_front` (eye −10.0, 0.75, 99.1, at the cracked stone at (−10.02, 0, 98.00)): before, a bright grey gap
+    between the cracked halves where the view went right through; after, the soil face, dark in the facade's
+    shadow like the ground around it.
 
 ## Ingenuity
 
-- **Reuse:** the route is data, not just meshes. `StreetPlan` (`street_plan.cpp`) answers the ground height at any point analytically, and the plan emits `layoutPaths` for the car, the refuse truck and the walk to `entrance_2`, with steps and slopes, plus `layoutBoxes` for the bays, bin pad, turning area and 30 `snow_store` piles. `layoutcheck` already reads them. The same paths are ready-made routes for courtyard-life cars (scenery track), a snowplough or traffic system, and the `snow_store` boxes say where a snow-accumulation system should pile cleared snow (physics/weather, HANDOFF "Snow that actually builds up").
-- **Shortcut:** avoided using the body or lane width as the vehicle path. The bands include off-tracking at the actual turn radius: 1.611 m + 0.63 m + 2 × 0.2 m = 2.7 m for the VAZ-2101 and 3.8 m for the GAZ-53 truck, which is what QA's failure exposed. Taken on purpose: the GAZ-53A and VAZ-2101 turning radii are derived, not sourced (S6, S7). The truck path breaks if the real outer radius is above about 8 m, because the band would then clip the north fillet. The 1.5 % drive cross-fall is below the norm, deliberately, as on real old courtyard drives.
-- **How did they:** the drainage is real geometry. The gutter sags 6 cm between inlets about 26 m apart (about 5 ‰), and the 19 storm inlets sit exactly at the profile's low points, which `streettest` checks (84/84). The accessible crossing measures 3.7 % along and 2.3 % across on the built mesh, not on paper.
+- **Reuse:** the route is data, not just meshes. `StreetPlan` (`street_plan.cpp`) answers the ground height at any point analytically, and the plan emits `layoutPaths` for the car, the refuse truck and the walk to `entrance_2`, with steps and slopes, plus `layoutBoxes` for the bays, bin pad, turning area and 30 `snow_store` piles. `layoutcheck` already reads them. The same paths are ready-made routes for courtyard-life cars (scenery track), a snowplough or traffic system, and the `snow_store` boxes say where a snow-accumulation system should pile cleared snow (physics/weather, HANDOFF "Snow that actually builds up"). The ground skirts (`Ground::Skirts` in `scenery.cpp`) are built from the grid's own vertex cache, so the list of class-border edges with their two heights is a ready map of every ground ledge: physics can use it as collision ledges, layoutcheck as trip edges, and a snow or water system as the line where drift and run-off stop.
+- **Shortcut:** avoided using the body or lane width as the vehicle path. The bands include off-tracking at the actual turn radius: 1.611 m + 0.63 m + 2 × 0.2 m = 2.7 m for the VAZ-2101 and 3.8 m for the GAZ-53 truck, which is what QA's failure exposed. Taken on purpose: the GAZ-53A and VAZ-2101 turning radii are derived, not sourced (S6, S7). The truck path breaks if the real outer radius is above about 8 m, because the band would then clip the north fillet. The 1.5 % drive cross-fall is below the norm, deliberately, as on real old courtyard drives. Avoided for the verge edge: hiding the 7 cm step only with curb stones, which failed wherever a stone tipped or cracked; the skirt closes it in the ground itself. Where it breaks: the skirt is one material per edge (soil, S15), so a concrete-haunched kerb (S16) would need a material swap, and it is flat, with no crumbled soil lip.
+- **How did they:** the drainage is real geometry. The gutter sags 6 cm between inlets about 26 m apart (about 5 ‰), and the 19 storm inlets sit exactly at the profile's low points, which `streettest` checks (84/84). The accessible crossing measures 3.7 % along and 2.3 % across on the built mesh, not on paper. The ground has no hole anywhere along 278 m of height steps: `scenerytest` samples them every 2 mm and finds 0 of 139,115 samples open (12 exposed runs with the stones alone), for 622 triangles.
 
 ## Restart point
 
 Done. Nothing is half-edited. If more work is needed:
-- Step cover: `./build-street/scenerytest.exe --strict-seams` lists every exposed run; after a verge skirt it
-  should report no exposed runs (height steps stay by design).
+- Verge skirts (§8.1) are committed on `street/verge-skirt` (on top of PR #27's two commits), not pushed. To verify:
+  `cmd //c "tools\\build.cmd build-verge"`, then `./build-verge/scenerytest.exe --strict-seams` must show 0 exposed
+  runs and fail only on `seam_height`. Captures are in `review/street/verge_look/` in the shared tree.
 - After the coordinator adds `porch_` to `[containment] exempt`, run `./build-street/layoutcheck.exe`. It should pass with no street rows failing.
 - After the geometry track fixes the recess, set `[street] route_door_out = -0.05` so the walk reaches the door leaf, then rerun streettest and layoutcheck.
 - Rebuild with `cmd //c "tools\\build.cmd build-street"` and verify with `python -I tools/run_tests.py build-street`.
