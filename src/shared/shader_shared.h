@@ -15,6 +15,7 @@ using float3 = DirectX::XMFLOAT3;
 using float4 = DirectX::XMFLOAT4;
 using float4x4 = DirectX::XMFLOAT4X4; // stored row-major; HLSL side uses row_major
 using uint = uint32_t;
+using uint4 = DirectX::XMUINT4;
 #define SW_ROW_MAJOR
 #else
 #define SW_ROW_MAJOR row_major
@@ -43,6 +44,11 @@ using uint = uint32_t;
 #define SLOT_LAMP_SHADOW_DATA 22 // StructuredBuffer<LampShadowGPU>, one element
 #define SLOT_BAKE          23  // StructuredBuffer<float4>: precomputed lighting (SceneGeometry::bake). Layout belongs to
                                // shaders/bake.hlsli and src/geometry/light_bake.*; element 0 is its header.
+// Mirrored puddles (pixel-projected reflections, docs/design/puddles-ppr.md). Reserved 2026-12-18; the engine creates
+// the views only when [ppr] is enabled and the format checks pass. Until then they keep the null SRV every slot gets.
+#define SLOT_PPR_INDEX_UAV 24  // RWTexture2D<uint>  winner map, R32_UINT, ceil(w/2) x ceil(h/2) (ppr_shared.h keys)
+#define SLOT_PPR_INDEX_SRV 25  // Texture2D<uint>    the same map, read by the resolve after the projection's UAV barrier
+#define SLOT_SCENE_HDR_UAV 26  // RWTexture2D<float4> SceneHDR as a typed UAV (RGBA16_FLOAT) for the in-place resolve
 #define SLOT_COUNT         32
 
 // Static samplers (declared in the root signature):
@@ -129,7 +135,9 @@ using uint = uint32_t;
 #define DEBUG_SPECULAR    8   // scene: specular terms only
 #define DEBUG_EMISSIVE    9   // scene: emitters only
 #define DEBUG_ALBEDO     10   // scene: base colour, unlit
-#define DEBUG_COUNT      11
+#define DEBUG_PPR_CONFIDENCE 11 // puddle reflections: coverage, holes and edge fades (reserved; shows the normal image
+                                // until the engine track draws it). Not a scene-isolation view (DebugScene, lighting.hlsli).
+#define DEBUG_COUNT      12
 
 // ---------------------------------------------------------------------------
 // Vertex (112 bytes). Pulled in the vertex shader from SLOT_VERTICES via SV_VertexID.
@@ -180,6 +188,16 @@ struct LampShadowGPU
     float  nearZ;  float farZ;  float texel; float pad;  // texel = 1 / face size
 };
 
+// Mirrored puddles: the one active water plane of this frame (docs/design/puddles-ppr.md). The engine fills it; all
+// zero (pprGrid.w = 0) means the projection and resolve do nothing and every pixel stays as without the feature.
+struct PprFrame
+{
+    float4 planeDisc;      // xyz = disc centre in world metres, y = the exact water level; w = visible radius (m)
+                           // (SceneGeometry::PuddlePlane center and radius, unchanged)
+    uint4  resolveBounds;  // receiver rectangle in full-resolution pixels: x0, y0, x1, y1 (x1, y1 exclusive)
+    uint4  pprGrid;        // winner map width, height (PprGridDim), integer scale (PPR_SCALE), enabled (0 / 1)
+};
+
 struct FrameConstants
 {
     SW_ROW_MAJOR float4x4 viewProj;
@@ -200,7 +218,19 @@ struct FrameConstants
     // begin == end: none). Loops that can only use indoor lights walk this span and keep their own indoor test, so
     // the result does not depend on the light order: only iterations over outdoor lights are saved (perf.md).
     uint   indoorLightBegin; uint indoorLightEnd; uint lightPad0; uint lightPad1;
+    PprFrame ppr;                              // mirrored puddles; keep it last (offset checked below, C++ and HLSL)
 };
+
+// FrameConstants layout, checked on both sides: C++ with offsetof below, HLSL with sizeof (DXC, HLSL 2021). ppr is the
+// last member and 16-byte aligned, so size - sizeof(PprFrame) is its offset in either language. The engine's constant
+// slot is 512 bytes (renderer.h kConstantStride); 80 bytes remain after this.
+#define FRAME_CONSTANTS_SIZE 432
+#define FRAME_CONSTANTS_PPR_OFFSET 384
+#ifndef __cplusplus
+_Static_assert(sizeof(PprFrame) == 48, "PprFrame must be 48 bytes");
+_Static_assert(sizeof(FrameConstants) == FRAME_CONSTANTS_SIZE, "FrameConstants size differs from the C++ side");
+_Static_assert(sizeof(FrameConstants) - sizeof(PprFrame) == FRAME_CONSTANTS_PPR_OFFSET, "FrameConstants.ppr offset");
+#endif
 
 struct DrawConstants
 {
@@ -217,6 +247,12 @@ static_assert(sizeof(PointLight) == 80, "PointLight must be 80 bytes");
 static_assert(offsetof(PointLight, shadeY) == 76, "PointLight.shadeY is the last float (the former pad)");
 static_assert(sizeof(LampShadowGPU) == 6 * 64 + 32, "LampShadowGPU layout");
 static_assert(sizeof(FrameConstants) % 16 == 0, "FrameConstants must be 16-byte aligned");
+static_assert(sizeof(PprFrame) == 48, "PprFrame must be 48 bytes");
+static_assert(sizeof(FrameConstants) == FRAME_CONSTANTS_SIZE, "FrameConstants size (also checked in HLSL)");
+static_assert(offsetof(FrameConstants, ppr) == FRAME_CONSTANTS_PPR_OFFSET, "FrameConstants.ppr offset");
+static_assert(offsetof(FrameConstants, ppr) + offsetof(PprFrame, resolveBounds) == 400, "ppr.resolveBounds offset");
+static_assert(offsetof(FrameConstants, ppr) + offsetof(PprFrame, pprGrid) == 416, "ppr.pprGrid offset");
+static_assert(SLOT_SCENE_HDR_UAV < SLOT_COUNT, "descriptor heap too small for the reserved slots");
 } // namespace sw
 #endif
 

@@ -20,7 +20,7 @@ textures and the sky are CC0 photo scans from Poly Haven (`assets/third_party/po
 - `src/shared/shader_shared.h`: vertex layout, material ids, flags, descriptor slots, constant buffers. It is shared by C++ and HLSL.
 - `src/interfaces.h`: `Mesh`, `SceneGeometry`, `BuildScene()`, `InputState`, `CameraState` and `Director`.
 - `src/config.h/.cpp`: the INI reader for `data/scene.cfg`.
-- `CMakeLists.txt`: the build. Folders are globbed, and each `shaders/*.hlsl` is compiled with DXC to `build*/shaders/<name>.<vs|ps>.cso`.
+- `CMakeLists.txt`: the build. Folders are globbed, and each `shaders/*.hlsl` is compiled with DXC to `build*/shaders/<name>.<vs|ps>.cso`, or, for compute entries, to `<name>.<Entry>CS.cso`.
 
 ## Tracks and file ownership
 
@@ -38,7 +38,7 @@ Each track writes its report to `docs/agent-reports/<track>.md`.
 - Right-handed math is avoided. The engine uses DirectXMath left-handed functions (`XMMatrixLookAtLH`, `XMMatrixPerspectiveFovLH`) with +Y up, and depth is reversed-Z off (standard 0 near → 1 far).
 - Front faces wind clockwise when seen from outside, which is the D3D default. Back-face culling is on for opaque geometry.
 - Matrices are stored row-major and multiplied as `mul(float4(p,1), viewProj)` in HLSL.
-- Shader stages: `VSMain` / `PSMain`, compiled as SM 6.6, so the HLSL can use `ResourceDescriptorHeap[SLOT_*]`. A depth-only shader must not contain the text `PSMain` anywhere.
+- Shader stages: `VSMain` / `PSMain`, compiled as SM 6.6, so the HLSL can use `ResourceDescriptorHeap[SLOT_*]`. A depth-only shader must not contain the text `PSMain` anywhere. Compute shaders declare `void <Entry>CS(` entry points (no `VSMain`), and each one builds to `<name>.<Entry>CS.cso` at cs_6_6 (`reflect_plane.hlsl`: `ProjectCS`, `ResolveCS`).
 - Shader files are found at runtime in `<exe dir>/shaders/`. Data and assets are found by walking up from the exe until `data/scene.cfg` exists.
 
 ## Controls

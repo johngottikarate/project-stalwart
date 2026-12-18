@@ -52,6 +52,14 @@ EngineSettings ReadEngineSettings(const Config& cfg)
     s.living = cfg.Num("lights", "living", s.living);
     s.street = cfg.Num("lights", "street", s.street);
     s.spare = cfg.Num("lights", "spare", s.spare);
+
+    s.pprEnabled = cfg.Int("ppr", "enabled", 0) != 0;
+    s.pprPlane = cfg.Str("ppr", "plane");
+    const int pprScale = cfg.Int("ppr", "scale", static_cast<int>(PPR_SCALE));
+    if (pprScale != static_cast<int>(PPR_SCALE))
+        Log("warning: [ppr] scale = %d is not supported (only %u); using %u", pprScale, PPR_SCALE, PPR_SCALE);
+    if (s.pprEnabled)
+        Log("ppr: [ppr] enabled = 1, but the mirrored-puddle passes are not built yet (contract only); staying off");
     return s;
 }
 
@@ -239,12 +247,16 @@ FrameConstants BuildFrameConstants(const EngineSettings& s, const Director& dire
     fc.lightSwitch = {fc.heroWindowOn, s.living, s.street, s.spare};
     fc.debugView = s.debugView;
     fc.debugLight = s.debugLight;
+    // Mirrored puddles: disabled until the engine track builds the passes (docs/design/puddles-ppr.md). All zero,
+    // pprGrid.w = 0: ProjectCS / ResolveCS and the water tag do nothing.
+    fc.ppr = {};
     return fc;
 }
 
 namespace {
 const char* const kDebugViewNames[DEBUG_COUNT] = {"off", "no_bloom", "bloom_only", "no_fog", "fog_only", "luminance",
-                                                  "direct", "indirect", "specular", "emissive", "albedo"};
+                                                  "direct", "indirect", "specular", "emissive", "albedo",
+                                                  "ppr_confidence"};
 } // namespace
 
 uint32_t DebugViewFromName(const std::string& name)

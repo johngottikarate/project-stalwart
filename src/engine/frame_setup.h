@@ -3,6 +3,7 @@
 #include "common.h"
 #include "interfaces.h"
 #include "shared/post_bloom.h"   // POST_BLOOM_BLEND, the default of [post] bloom_blend
+#include "shared/ppr_shared.h"   // PPR_SCALE, the default of [ppr] scale
 #include <vector>
 
 namespace sw {
@@ -37,6 +38,11 @@ struct EngineSettings
     // [lights] levels of the switched channels (LIGHT_CHANNEL_LIVING, _STREET, _SPARE); --switch overrides them.
     // The hero channel follows the Director's hero window (FrameConstants.lightSwitch.x).
     float living = 1.0f, street = 1.0f, spare = 0.0f;
+    // [ppr] mirrored puddles (docs/design/puddles-ppr.md). Off by default; while the runtime is not built, enabled = 1
+    // only logs that it stays off and FrameConstants.ppr stays zero.
+    bool pprEnabled = false;
+    std::string pprPlane;            // SceneGeometry::PuddlePlane::id of the one active plane; empty: none
+    uint32_t pprScale = PPR_SCALE;   // winner-map scale; only PPR_SCALE (2x2 blocks) is supported
     // Debug views (--debug-view, --debug-light): DEBUG_* and the one light kept (-1: all).
     uint32_t debugView = DEBUG_OFF;
     int debugLight = -1;
