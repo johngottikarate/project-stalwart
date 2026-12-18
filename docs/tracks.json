@@ -26,6 +26,7 @@
         "src/engine/*",
         "tools/rendertest.py",
         "tools/padtest.cpp",
+        "tools/pprframetest.cpp",
         "shaders/reflect_plane.hlsl"
       ],
       "sections": {
@@ -38,7 +39,8 @@
           "ppr"
         ],
         "tools/tests.cfg": [
-          "test.padtest"
+          "test.padtest",
+          "test.pprframetest"
         ]
       },
       "note": "Mirrored puddles (docs/design/puddles-ppr.md): shaders/reflect_plane.hlsl (ProjectCS, ResolveCS), the compute PSOs, the winner map and SceneHDR UAV, barriers, timers and the [ppr] settings."
