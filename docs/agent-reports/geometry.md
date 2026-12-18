@@ -35,7 +35,8 @@ Interfaces other agents use are stable: `BlockInfo {name, xf, length, depth, roo
 - **Stair tower** (courtyard side, stair_bay).
   - Protrudes 0.3 m (MAT_CONCRETE) up to the parapet top, with a rusty flashing cap.
   - Stairwell windows sit 0.9 m above each half landing, so they straddle the floor lines. Each has a cross frame, VF_STAIRWELL glass and the odd boarded pane.
-  - Entrance: door recess 0.4 m deep with a two-leaf steel door, a landing plus 2 steps (3 risers of 0.15 m), and a concrete canopy slab with an emissive bulb.
+  - Entrance: door recess 0.4 m deep with a two-leaf steel door, a landing plus 2 steps (3 risers of 0.15 m), and a concrete canopy slab with an emissive bulb. The dimensions are the shared constants `geo::entrance::*` in `block_gen.h`.
+  - The plinth band stops on the tower's side faces, so the doorway cuts through the plinth and the band's cut end is closed by the tower jamb (see "Door recess and plinth" below).
   - Lights: a warm entrance PointLight (1.0, 0.62, 0.30), range 7. Two cold tube lights (0.72, 1.0, 0.82), range 4.5, on random landings. In each block, the first tube of the flicker section uses flickerChannel 0 (on the main block that is the hero section, section 2, lowest landing, near `entrance_2`). All others use -1.
 - **Plinth.** 4 cm proud band with a top ledge and basement vents. Vents are recessed and end in a rusty grille, a dark hole or a board.
 - **Roof.** MAT_ROOF surface inset 0.25 m. A parapet panel row with seams, an inner parapet face and a rusty coping. Per section: an elevator machine room with flashing and a door, 2-3 vent stacks with caps, a drain, and 0-2 bent TV antennas (at least 3 per block).
@@ -79,6 +80,13 @@ Measured with a scratch harness, `build-geometry/scratch/blocktest.cpp`. It comp
 
 The far block spans world z = 83..95 (facing 180, origin z = 95). The main block spans z = 0..12, and its stair towers and steps reach z = -2.0. A split at z = 47.5 works.
 
+## Restart point
+
+Door recess task done; branch `geometry/door-recess`, committed locally, not pushed. Next:
+- The coordinator applies `[street] route_door_out = -0.03` (street track) and reruns `streettest` and `layoutcheck`.
+- Captures are in `review/geometry/door_look/` (shared tree), made with `lookdiff.py` against `review/perf/variants/main24`. The staged variant is `review/perf/variants/door/`, which can be deleted once reviewed.
+- Rebuild: `cmd //c "tools\\build.cmd build-door"`. Verify: `python -I tools/run_tests.py build-door` and `build-door/geomtest.exe --selftest --no-preview`.
+
 ## Preview
 The harness writes orthographic front and detail elevations plus perspective entrance and roof views as PNGs in `build-geometry/scratch/`. I checked them with Read:
 - The seam grid reads clearly, with the uv offset varying per panel.
@@ -98,18 +106,70 @@ The harness writes orthographic front and detail elevations plus perspective ent
 ## Known issues
 - Plain T-junctions where faces with different subdivisions meet at right angles. There are no T-junctions inside a coplanar face, because the tensor grid is shared.
 - There is a 1-2 mm notch at building corners where the panel insets meet.
+- The plinth band meets each tower side face in a plain T-junction: the band's edge lies on the side face, so there are no shared vertices. It is closed, but not welded.
 - The open fortochka (tilted vent) is not modelled; every vent is closed.
 - Stairwell tube lights sit 0.25 m behind the facade plane. Point lights are unshadowed, so they can light the stair tower reveals from inside, which is intended.
 - **Build type.** A fresh `cmake -B build-geometry` configured as **Debug** (/Od /RTC1), probably because of an environment variable. I set `-DCMAKE_BUILD_TYPE=RelWithDebInfo` explicitly. The AO bake will be far over budget in Debug, so other build dirs should check this.
 
+## Door recess and plinth (2026-12-18, claude-2)
+
+Task: the street report (section 6) says the plinth face crosses the entrance door recess up to 1.2 m.
+
+**What I found.** That defect was already fixed on `main` by the coordinator in c0543fc ("open entrance doorways": the plinth band skips the tower bays). The street report was written before that fix. At fb74d29 streettest prints no recess warning, either with the default `route_door_out = 0.08` or with -0.05. Two problems were left, and I fixed both:
+- **A see-through slit beside every tower.** The band's gaps ran from bay line to bay line (`u0..u0+W`), but the tower side faces stand half a seam (12.5 mm) inside the bay. Below the plinth top, nothing closed that 12.5 mm x 1.2 m strip: no band, no panel, no sealant. So beside all 14 tower jambs (7 entrances x 2) you could see into the void under the building. A ray probe found no surface at all behind it: 126 of 126 rays passed through.
+- **Nothing kept the doorway open.** No test checked that the doorway stays clear, so a band put back across it would only show up as a street warning at one entrance.
+
+**What changed.**
+- `block_gen.cpp`, `LongWall`: tower gaps are now `[u0 + sw/2, u0 + W - sw/2]`. The band, and its top ledge, end exactly on the tower side planes, so the side face closes the cut end. Real panel blocks are built the same way (references below): the entrance floor sits a step above the pavement, below the 1.2 m plinth of the technical basement, so the stair-tower entrance interrupts the plinth and the plinth butts against the entrance jambs.
+- `block_gen.h`: `geo::entrance::{kTowerOut, kHalfWidth, kSill, kHead, kLeafD}` are now the single source of the entrance dimensions. `StairTower` uses them, and its numbers are unchanged. New `geo::EntranceFrames(cfg)` gives the world-space frame of every entrance of every block from the config alone, with no mesh build: threshold centre, right and out vectors, opening, recess depth, jamb offset, plinth height, and whether the street track builds the porch.
+- `tools/geomtest.cpp`: new checks over all frames:
+  - `entrance_doorway`: no triangle (SAT triangle-box test) may cross the clear opening. The opening runs from the tower face to 6.5 cm in front of the leaf, which clears the handle, and stays 2 cm inside the reveals.
+  - `entrance_jamb`: 18 rays per entrance, aimed +z at 2, 6 and 10 mm outside each tower side, at 0.7 m, 0.95 m and plinth - 0.05 m, must hit a surface before the facade plane.
+  - `entrance_frame`: each `entrance_N` marker on the main block must sit within 2 cm of where its frame says.
+  - The selftest builds a doorway by hand and plants three faults: a band across the doorway, a band that stops on the bay line, and a frame shifted 0.1 m. Each must raise its category.
+
+**Proof on the real scene.**
+| Build | geomtest entrances line |
+|---|---|
+| this branch | 7 doorways, 7 clear; 126 jamb rays, 126 closed by the plinth; 0 hard failures |
+| fb74d29 gaps (`u0..u0+W`) | 126 jamb rays, **0** closed (`FAIL entrance_jamb 126`, first surface "none") |
+| pre-c0543fc (no gaps) | 7 doorways, **0** clear (`FAIL entrance_doorway 7`: concrete at 0.26 m behind the tower face, up to 0.10 m above the sill, which is the old plinth face) |
+
+Both probe runs were local reverts. They were rebuilt and restored, and are not committed. The mesh changes only at the 14 jamb strips. Blocks: 665,810 vertices and 481,086 triangles, which is +10 / +10 against fb74d29 because the shortened band runs subdivide again.
+
+**Verification.**
+- The build in `build-door` has 0 warnings.
+- `run_tests.py build-door`: 18/18 pass (geomtest, aotest, scenetracktest, directortest, scenerytest, propstest, treetest, squaretest, streettest 84/0, layoutcheck pass, interiortest 261/0, meshcheck pass, lighttest, baketest, fogtest, padtest, albedotest, posttest).
+- The geomtest selftest passes, including the 4 entrance cases.
+
+**Captures** (`review/geometry/door_look/` in the shared tree). I ran `lookdiff.py` at 1600x900 with base `review/perf/variants/main24` and the variant `review/perf/variants/door`, which is this branch's exe and shaders.
+
+| View | Max diff | Changed | >2 | What changed |
+|---|---|---|---|---|
+| street_porch | 71 | 4.48 % | 0.25 % | The doorway is unchanged and already open: the leaves reach the threshold on the landing in both images. Changes are ≤ 5 levels of bake noise around the landing, plus the plinth top-ledge line to the right of the tower, where the shortened band re-subdivides (per-vertex bake). The slits are hidden here behind the 0.3 m tower protrusion. |
+| entrance_approach | 94 | 0.62 % | 0.05 % | **The slit is visible and now gone.** In the base, column x = 710 at the left jamb of entrance_2, from the plinth top (y 488) to the ground (y 556), shows a cold blue-grey line (RGB about 90/93/104) where you see through into the void under the building. The door image shows lit plinth concrete there (about 150/130/115). The same happens at x = 1590 (the next jamb). Crop: `entrance_approach/jamb_crop_x6.png` (base left, door right). |
+| hero_closeup | 1 | 0.02 % | 0 | none |
+| shot0_t7 | 34 | 0.12 % | 0.002 % | one pixel column at x = 949, y 635-640: a distant jamb slit closed |
+| shot3_t5.5 | 1 | 0.0002 % | 0 | none |
+
+**`[street] route_door_out` (street track; tested locally, not committed).**
+| Value | Result |
+|---|---|
+| -0.05 (street report's suggestion) | streettest 84/0, but **layoutcheck FAIL**: `walk_street_to_entrance_2` is blocked at s = 88.79-88.93 m by 10 rust_metal triangles near (7.41, 1.07, 0.05). That is the door handle, 3.5-6 cm behind the facade plane. |
+| -0.03, -0.02, 0.0 | streettest 84/0 and layoutcheck pass |
+
+The recommended value is **-0.03**. The walk then ends 3 cm behind the facade plane, 0.5 cm in front of the handle and 7 cm in front of the leaf.
+
 ## Contract requests
-None needed. Suggestion only: an optional `const char*` debug name per light (or a parallel marker for each light) would help the Director target stairwell tubes. For now, lamps are exposed by the scenery agent's markers, if it adds them.
+- **Street track.** Apply `[street] route_door_out = -0.03` (not -0.05; see the table above). The stale defect comments in `tools/streettest.cpp` (`inRecess`, "plinth face crosses the recess") and `street_plan.cpp` (the walk end comment) can go. `street_plan.cpp` hardcodes `towerFront = 0.3` and the door plane at +0.05. `geo::EntranceFrames` / `geo::entrance::*` give the same numbers from the generator, and the leaf actually stands at +0.10.
+
+Earlier note (still open): no other contract request was needed. Suggestion only: an optional `const char*` debug name per light (or a parallel marker for each light) would help the Director target stairwell tubes. For now, lamps are exposed by the scenery agent's markers, if it adds them.
 
 ## Ingenuity
 
-- **Reuse:** `MeshBuilder` (`Face` tensor grids with holes, `Tube`, `OBox`, `Rect`) is the toolkit every geometry track builds with. `BlockInfo` gives other tracks each block's transform, roof heights and `entranceX`. One `Vertex.seed` per flat lets shading and the interior agree on which windows belong to one home. Each bay × floor is its own panel with sealant joints: that is the record of how the building was assembled, which the physics track needs for HANDOFF's "the building comes apart the way it was built".
-- **Shortcut:** joinery bars use a coarse 1.6 m cell because ambient occlusion along thin bars barely changes. Avoided: T-junctions inside a coplanar face, because the tensor grid shares vertices across the whole face. Where it breaks: faces with different subdivisions still meet in plain T-junctions at right angles, and the panel insets leave a 1–2 mm notch at building corners.
-- **How did they:** two nine-storey blocks, 438,317 vertices and 303,174 triangles with panels, joinery, loggias and roofs, generate in 0.06 s. A validation pass over every vertex and triangle (unit normals, winding, tangent frames, NaNs, index range, degenerate triangles) finds 0 failures.
+- **Reuse:** `MeshBuilder` (`Face` tensor grids with holes, `Tube`, `OBox`, `Rect`) is the toolkit every geometry track builds with. `BlockInfo` gives each block's transform, roof heights and `entranceX`, and the new `geo::EntranceFrames(cfg)` gives every entrance of every block in world space (threshold, opening, recess, jambs) from the config alone. The street porch, director cameras, interior stairwell and physics walk-through can use it instead of hardcoding 0.3 m and +0.05. One `Vertex.seed` per flat, and one panel per bay × floor with sealant joints, record how the building was assembled, which physics needs for "the building comes apart the way it was built".
+- **Shortcut:** avoided ending the plinth band on the bay grid line, the cheap choice that looked right from the hero camera but left a 12.5 mm see-through slit beside all 14 tower jambs; the band now ends on the tower side planes. Taken on purpose: the band meets the tower side in a plain T-junction (closed, not welded), and joinery bars use a coarse 1.6 m AO cell. It breaks if someone changes the tower protrusion or seam width without going through `geo::entrance` / `seam_width`; `geomtest` then fails loudly.
+- **How did they:** two blocks, 1.24 M scene vertices, generate in about 1.5 s, and geomtest proves every doorway with numbers. The `entrance_doorway` and `entrance_jamb` tests pass 7/7 doorways and 126/126 jamb rays on this branch. The same rays found 0/126 closed on the fb74d29 gaps, and the doorway test found 0/7 clear on the pre-c0543fc plinth. The selftest plants all three faults on a hand-built doorway.
 
 ## References
 
@@ -124,6 +184,12 @@ are the references it was checked against. Findings are not fixes: the geometry 
 | Russian Wikipedia, series P-44: https://ru.wikipedia.org/wiki/П-44 | Ceiling 2.64 m, three-layer exterior panels 300 mm thick, floor slabs 140 mm, flat roof; facade colour schemes white-blue, white-brown (1983) and white-beige (1988). | Medium. |
 | SNiP 2.08.01-89* "Residential buildings" (Gosstroy USSR, 1989): https://meganorm.ru/Data2/1/4294854/4294854790.htm | Floor-to-floor height for social housing is recommended at no more than 2.8 m; ceiling at least 2.5 m. Entrance floor at least 0.15 m above the pavement; a flight has 3 to 18 risers. Stairwells lit through windows in the outer wall on every floor. Entrance vestibules (tambour) at least 1.2 m deep in climatic regions I-III. | High: the Soviet building code itself (the 2000 reissue text; one clause is garbled in that copy). |
 | GOST 11214-86 "Wooden windows and balcony doors with double glazing for residential and public buildings": https://meganorm.ru/Data2/1/4294853/4294853217.htm | Window sizes are in 100 mm modules, named height-width in decimetres (e.g. OR 15-13.5: a 15 dm high opening). 18 dm high windows only in the coldest subregions. The standard window of the period is **double-glazed: two sashes, one behind the other**. | Medium: the size tables are images in this copy, so only the designation scheme and the title were read. |
+
+### Entrance and plinth (door recess task, 2026-12-18)
+| Source | What it told us | Confidence |
+|---|---|---|
+| SNiP 2.08.01-89* "Residential buildings", clauses 1.16, 1.28, 1.45: https://meganorm.ru/Data2/1/4294854/4294854790.htm | 1.16: the entrance floor is at least 0.15 m above the pavement in front of the entrance. 1.28: a vestibule (tambour) at least 1.2 m deep at every outside entrance in climatic regions I-III. 1.45: exits from basements, plinth floors and technical underfloors must not connect to the residential stairwell, so the basement is entered separately and its plinth wall is not the entrance. Together, the stair-tower doorway opens near ground level, well below the 1.2 m plinth top, so it must interrupt the plinth band and not sit behind it. | High: the Soviet code. |
+| Russian Wikipedia, series II-49: https://ru.wikipedia.org/wiki/II-49 | A technical basement ("техподполье") runs under the whole building, and its outer walls are keramzit-concrete plinth panels ("цокольные панели"). So the plinth is a row of precast panels with joints, and the entrance is a break in that row at the stair tower, not an opening cut through a continuous cast band. | Medium: encyclopedia. It does not describe the entrance node itself, and I found no open source that drew the plinth/jamb junction. |
 
 ### Checked against the build
 - **Floor height matches.** `[block.*] floor_height = 2.8` equals the SNiP 2.08.01-89 recommended maximum for social housing, and sits between 1-464c (2.7 m) and the 2.8-3.2 m of other series (WHE). The `scene.cfg` note that it was inferred is now backed by the norm. Roof surface y = 26.40 (1.2 m plinth + 9 x 2.8 m) follows.

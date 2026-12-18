@@ -50,4 +50,32 @@ struct BlockInfo
 // Generates one block into the builder (sets b.xf), appends lights and markers.
 BlockInfo BuildBlock(const Config& cfg, const std::string& section, bool isMain, MeshBuilder& b, SceneGeometry& scene);
 
+// The stair-tower entrance every block builds (StairTower in block_gen.cpp uses exactly these numbers).
+// As on a real panel block the entrance floor sits just above the pavement (SNiP 2.08.01-89 1.16: at least
+// 0.15 m) while the first floor stands on the 1.2 m plinth of the technical basement, so the doorway cuts
+// through the plinth: the band stops at the tower jambs and the door opens from the porch slab.
+namespace entrance {
+constexpr float kTowerOut = 0.30f;  // tower face in front of the facade plane
+constexpr float kHalfWidth = 0.65f; // clear opening 1.3 m (two steel leaves)
+constexpr float kSill = 0.45f;      // threshold above local ground (three 0.15 m risers)
+constexpr float kHead = 2.55f;      // head of the opening
+constexpr float kLeafD = 0.10f;     // door leaf behind the facade plane: the recess is kTowerOut + kLeafD deep
+} // namespace entrance
+
+// One entrance doorway in world space, computed from the config alone (no mesh needed). For tests that keep
+// the doorway open, porch and camera code, and anything that needs to walk a person or a body through it.
+struct EntranceFrame
+{
+    std::string block;           // config section, e.g. "block.main"
+    int section = 0;             // entrance_<section> on the main block
+    bool streetPorch = false;    // the street track builds this porch ([block.*] street_porch)
+    V3 sill;                     // centre of the threshold on the tower face plane (world)
+    V3 right, out;               // along the facade as seen from outside, outward normal (world, unit)
+    float halfWidth = 0, sillY = 0, headY = 0; // opening, heights relative to the block origin
+    float recess = 0;            // tower face to the door leaf
+    float jamb = 0;              // tower side faces at +-jamb along `right` from the doorway centre
+    float plinth = 0;            // plinth height of this block
+};
+std::vector<EntranceFrame> EntranceFrames(const Config& cfg);
+
 } // namespace sw::geo
