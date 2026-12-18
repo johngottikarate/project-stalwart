@@ -30,6 +30,12 @@ static const float2 POISSON16[16] =
 // - Sphere lights. Every point light is a sphere of radius LightSourceRadius (light_desc.h). Specular uses the point on
 //   the sphere nearest the reflected ray (representative point) and rescales the lobe by (a / a')^2, so a lamp mirrors as
 //   a disc of its real size on smooth surfaces and as a broad soft sheen on rough ones, with the same energy.
+// - The radiance you see. A mirror image carries the radiance of the surface it shows (radiance is constant along a
+//   ray). What the camera sees of a shaded lamp is its bulb at I * emitterTransmit / (pi r^2) (LightEmitterRadiance,
+//   scene.hlsl); the rest of the flux leaves through the shade, which glows far dimmer than that (ShadeFixtureGlass).
+//   So every reflection lobe of a point light (GGX base, water or glaze coat, cloth sheen) uses the light's irradiance
+//   times LightSeenTransmit (light_desc.h), the same share the visible emitter uses; diffuse keeps the full irradiance. Lights without
+//   a shade or lens transmission (street lamps, entrance and stair lights) have share 1 and are unchanged.
 // - Emitter cap. A reflection can never be brighter than the emitter it mirrors times Fresnel: the specular of each
 //   light is clamped to F * LightEmitterRadiance (the radiance scene.hlsl gives the visible bulb or lens). This is the
 //   physical bound, and it removes the single-pixel fireflies that bloom would otherwise smear into blocks.
@@ -168,8 +174,9 @@ float GGXSphereLobe(float3 N, float3 V, float3 Lc, float3 Ls, float a, float wid
 
 // Reflected radiance of one light. toL: vector to the light centre; E: pi-premultiplied irradiance at the surface
 // (colour * intensity * falloff * shade * level); radius: emitter radius (0: a point); emit: radiance of the visible
-// emitter toward this surface (0: no cap). Diffuse uses the centre direction, specular the representative point.
-float3 LightBRDF(Surface s, float3 V, float3 toL, float3 E, float radius, float3 emit)
+// emitter toward this surface (0: no cap); seen: share of the light's radiance seen on its emitter (LightSeenTransmit),
+// applied to the reflection lobes only. Diffuse uses the centre direction, specular the representative point.
+float3 LightBRDF(Surface s, float3 V, float3 toL, float3 E, float radius, float3 emit, float seen = 1.0)
 {
     float dist = length(toL);
     float3 Lc = toL / max(dist, 1e-4);
@@ -224,7 +231,7 @@ float3 LightBRDF(Surface s, float3 V, float3 toL, float3 E, float radius, float3
         diff *= through;
     }
 
-    float3 specRad = PI * (spec + coatSpec) * E;
+    float3 specRad = PI * (spec + coatSpec) * (E * seen);   // the reflection shows the emitter as it is seen
     if (any(emit > 0.0))   // a mirror image is never brighter than its emitter times Fresnel
         specRad = min(specRad, emit * max(max(Fb, Fc), 0.02));
     return diff * E * DebugDiffuseScale() + specRad;
@@ -401,8 +408,7 @@ float3 AmbientLight(Surface s, float3 V, float3 Ngeo)
 float3 LightEmitCap(PointLight L, float level, float shade)
 {
     float r = LightSourceRadius(L, LIGHT_SOURCE_RADIUS);
-    float tr = L.emitterTransmit > 0.0 ? L.emitterTransmit : 1.0;
-    return L.color * (L.intensity * level * shade * tr / (PI * r * r));
+    return L.color * (L.intensity * level * shade * LightSeenTransmit(L) / (PI * r * r));
 }
 
 // One point light on a surface, as ShadeLit adds it (without the shadow cube): for callers that must add or remove
@@ -417,7 +423,8 @@ float3 PointLightRadiance(Surface s, PointLight L, float3 wpos, float3 V)
     float shade = LightShadeAt(L, -Ldir.x, -Ldir.y, -Ldir.z, wpos.y);
     float level = LightFlicker(L.flickerChannel);
     float3 E = L.color * (L.intensity * level * fall * shade);
-    return LightBRDF(s, V, toL, E, LightSourceRadius(L, LIGHT_SOURCE_RADIUS), LightEmitCap(L, level, shade));
+    return LightBRDF(s, V, toL, E, LightSourceRadius(L, LIGHT_SOURCE_RADIUS), LightEmitCap(L, level, shade),
+                     LightSeenTransmit(L));
 }
 
 // Specular images of every point light on one side of a pane (indoor or outdoor lights), with their real sizes and
@@ -465,7 +472,8 @@ float3 ShadeLit(Surface s, float3 wpos, float3 Ngeo, float3 V, float sunShadow, 
             float3 E = L.color * (L.intensity * level * fall * shade);
             if (L.shadowSlot > 0.5)
                 E *= LampShadow(wpos, Ngeo, pixel);
-            c += LightBRDF(s, V, toL, E, LightSourceRadius(L, LIGHT_SOURCE_RADIUS), LightEmitCap(L, level, shade));
+            c += LightBRDF(s, V, toL, E, LightSourceRadius(L, LIGHT_SOURCE_RADIUS), LightEmitCap(L, level, shade),
+                           LightSeenTransmit(L));
         }
     }
     if (!s.indoor && DebugKeepIndirect())

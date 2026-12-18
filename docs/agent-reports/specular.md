@@ -2,7 +2,19 @@
 
 ## Restart point
 
-**Soft bulbs (2026-12-17): done.** `BulbEnvelopeProfile` in `shaders/scene.hlsl` is in the shared tree and built in `build-spec`. To check it again, run `python -I review/specular/bulbs/profile_check.py` (the energy proof) and `python -I review/specular/bulbs/bulbs.py --tag after --steps shots,timing` under `handoff/live/GPU_BUSY`. The tuning constants are `BULB_BROAD_N`, `BULB_CORE_N` and `BULB_CORE_SHARE` at the top of the block, and `profile_check.py` mirrors them. Open for the owner: the brass arms (see "Soft bulbs" below). The fix for the arms changes the reflection energy of every sized light, so the owner must decide on it first.
+**Brass arms / reflections at the radiance you see (2026-12-18, owner decision 3): built, measured.** The change is
+in `shaders/lighting.hlsli` only (shared tree, uncommitted, built in `build-spec`). See "Reflections at the radiance
+you see" below. Open:
+1. **Contract request: done (coordinator, 2026-12-18 01:30 CT).** `LightSeenTransmit` is in `src/shared/light_desc.h`
+   (with `lighttest` checks), the local prototype `LightSeenShare` is gone and its three uses call `LightSeenTransmit`.
+   No pixel change: the specular view of light 22 matches this report's after frame (`review/coordinator/integration/`).
+2. 4K timing: done (+0.018 ms, `review/specular/brass/timing.json`).
+3. Optional follow-up for the owner: the shade's own glow as a second, larger reflection lobe (kitchen bell). See "Gaps".
+
+To check the captures again: `python -I review/specular/brass/brass.py --steps shots,metrics,panels` (GPU, about
+8 minutes), or `--steps metrics,panels` (CPU only, on the PNGs already rendered).
+
+**Soft bulbs (2026-12-17): done.** `BulbEnvelopeProfile` in `shaders/scene.hlsl` is in the shared tree and built in `build-spec`. To check it again, run `python -I review/specular/bulbs/profile_check.py` (the energy proof) and `python -I review/specular/bulbs/bulbs.py --tag after --steps shots,timing` under `handoff/live/GPU_BUSY`. The tuning constants are `BULB_BROAD_N`, `BULB_CORE_N` and `BULB_CORE_SHARE` at the top of the block, and `profile_check.py` mirrors them.
 
 The material and chandelier shader changes are in the shared working tree. Build with `cmd /c tools\build.cmd build-spec`. The coordinator owns integration and GPU captures. The QA track owns the camera and probe definitions, VRAM measurements and resize checks. Use the frozen `build-before` and the same fixed camera, time and exposure on both sides. Inspect the chandelier in the normal, direct, specular and emissive views, then switch `living=0` to check that HERO remains active. Review wet paving and fabric from a second angle.
 
@@ -14,6 +26,12 @@ The material and chandelier shader changes are in the shared working tree. Build
 - Frosting is there to spread the filament's hot spot, not to remove it. ENERGY STAR's goniophotometer analysis found a 60 W frosted A-lamp still too uneven in intensity to meet the LED uniformity rule. [ENERGY STAR, Omnidirectional incandescent analysis](https://cmadmin.energystar.gov/sites/default/files/specs//Omnidirectional%20Incandescent%20Analysis.pdf)
 - Astronomers model the same effect on a star as limb darkening, a radiance profile in mu = cos(view, normal). A fitted law has to be constrained to conserve the star's flux. The bulb's lobes are normalised in the same way, so the disc keeps its intensity. [Howarth, On stellar limb darkening and exoplanetary transits (2011)](https://arxiv.org/pdf/1106.4659)
 - Frostbite describes emissive surfaces in luminance as "the visible part" of a light, separate from the light's own units. Stalwart goes one step further: the visible part is derived from the light (`LightEmitterRadiance`), so the two can't drift apart. [Lagarde and de Rousiers, Moving Frostbite to PBR 3.0 (2014)](https://blog.selfshadow.com/publications/s2014-shading-course/frostbite/s2014_pbs_frostbite_slides.pdf)
+- **What a reflection of an emitter carries (2026-12-18, owner decision 3).** Radiance "remains constant along rays through empty space" (PBR 4ed, Radiometry). A mirror lobe therefore shows the radiance of the surface that lies in the mirror direction, times Fresnel. It does not show the light's intensity spread over the bulb. The visible surface of a shaded lamp is its bulb seen through the shade, plus the shade's own glow. Confidence high: this is textbook radiometry. [Physically Based Rendering 4ed, Radiometry](https://www.pbr-book.org/4ed/Radiometry,_Spectra,_and_Color/Radiometry)
+- Karis's sphere light (cited above) gives the reflection of a sphere of radiance L_e. The representative point picks the brightest point of the disc, and the (alpha/alpha')^2 factor keeps the lobe's energy equal to that of a sphere of that radius and radiance. So the lobe's input should be the sphere's radiance as seen, which is what `LightEmitterRadiance` defines. I did not re-read the notes this session: the fetched PDF could not be decoded here. The page reference comes from the earlier reading. Confidence medium-high.
+- Lagarde and de Rousiers (Frostbite, cited above) keep the emissive "visible part" of a light separate from its photometric units and leave it to the artists to make the two agree. Stalwart has one more knob than that, `emitterTransmit`, which calibrates the visible part. The reflection has to follow that knob, or the two disagree in every mirror. The course notes (`seblagarde.wordpress.com/.../course_notes_moving_frostbite_to_pbr_v32.pdf`) were too large to fetch this session, so this rests on the slides read on 2026-12-17. Confidence medium.
+- Unreal Engine exposes a per-light **Specular Scale** described as a "Multiplier on specular highlights. Use only with great care! Any value besides 1 is not physical!" (Epic, Light properties). That is the shortcut this change avoids. Stalwart's factor is not an artist's multiplier. It is the same transmission that already sets the radiance of the visible bulb, so the reflection and the bulb cannot drift apart. Confidence high on the quote. [Light properties in Unreal Engine](https://dev.epicgames.com/documentation/unreal-engine/light-properties-in-unreal-engine)
+- **Opal and frosted shades in reflections.** Lighting practice uses diffusing opal covers to avoid glare "by lowering the lamp luminance" (ERCO glossary, "transmission"). The flux leaves over a larger area, so a mirror shows a dimmer source. Opal glass approaches a Lambertian distribution, with large scattering losses (Edmund Optics, opal diffusing glass). Both facts come from a search summary, because the ERCO page refused the fetch (HTTP 429). Confidence medium. Consequence: the part of the flux that the shade scatters reflects as the shade's own low radiance, not as the bulb's. In Stalwart that glow is `ShadeFixtureGlass` at ≤ 0.65 × colour for the tulip, against 15.35 × colour for the visible bulb. Leaving it out of the reflection loses at most about 4% of a mirror image. [ERCO, transmission](https://www.erco.com/en/glossary/t/transmission-2026), [Edmund Optics, opal diffusing glass](https://www.edmundoptics.com/f/opal-diffusing-glass/11914/)
+- Veiling reflections in lighting engineering are treated as "an image of the source" on a glossy page (NIST NBSIR 87-3525, from a search summary, not read in full). Confidence medium. This is the same picture: what you see in the gloss is the luminaire as it looks, shade included. [NIST NBSIR 87-3525](https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nbsir87-3525.pdf)
 - A dielectric interface reflects more light at grazing angles. The renderer uses that principle to split glass transmission and reflection with Fresnel. The fixture approximates scatter in a premultiplied blend. [Physically Based Rendering, Dielectric BSDF](https://www.pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF)
 
 ## Shader changes
@@ -26,6 +44,123 @@ The material and chandelier shader changes are in the shared working tree. Build
 ## Verification
 
 MSVC and DXC completed the `build-spec` build. `lighttest` passed 374 checks and built a scene with 12 sized emitters, including one HERO light and three LIVING bulbs. The final isolated captures at 1600×900 and 4K, visual acceptance, repeated resize VRAM and the before/after timings are coordinator and QA checks.
+
+## Reflections at the radiance you see (2026-12-18, owner decision 3)
+
+Owner, 2026-12-17 22:35 CT: "fix the reflection strength for all lamps, so reflections match the visible bulb."
+
+### What changed (`shaders/lighting.hlsli`, the only source file touched)
+
+- `LightBRDF` takes a new last argument, `seen`. It is the share of a light's radiance that an observer sees on the
+  emitter, so the visible bulb's `emitterTransmit`, or 1 when unset. Every reflection lobe of a point light is
+  multiplied by it: the GGX base, the water and glaze coat, and the cloth sheen. Diffuse light keeps the full
+  irradiance, including the `(1 - F)` split and the coat's `through` factor. The sun passes 1 through `DirectBRDF`.
+- `LightSeenTransmit(L)` (`light_desc.h`; a local prototype `LightSeenShare` until the coordinator added it) is the exact expression inside
+  `LightEmitterRadiance`, and it now feeds three things: the reflection lobes (in `ShadeLit` and in
+  `PointLightRadiance`, so also in `MirrorLights` for window panes and the fixture glass) and the reflection cap
+  `LightEmitCap`.
+- The emitter cap stays. The lobe and the cap now use the same share, so the cap acts as it always did for an
+  unshaded light: a bound on the mirror peak, not a flattener of a 50 times too bright tail.
+
+Why this is physically right: a mirror image carries the radiance of whatever lies in the mirror direction, and
+radiance is constant along a ray (References). For a shaded lamp in Stalwart that radiance is the bulb as seen,
+`I · emitterTransmit / (pi r^2)`. The rest of the flux leaves through the shade. The shade's visible glow
+(`ShadeFixtureGlass`) is at most 0.65 × colour on the tulip and 2.4 × colour on the kitchen bell, against 15.35 and
+25.6 for the bulbs. It is not a second copy of the bulb.
+
+Which lamps change: only lights with `emitterTransmit` set. Those are the kitchen pendant (0.014) and the three
+chandelier bulbs (0.02). Street lamps, entrance bulbs and stair lights have share 1, so their reflections on wet
+paving and in window glass are bit-identical (measured below). "All lamps" therefore holds as a rule: one definition
+applies to every light. Only the two shaded fixtures have a share below 1.
+
+### Verification (`review/specular/brass/`, 1600×900, warmup 4; not committed)
+
+A/B in one exe: `before` and `after` are `build-spec/stalwart.exe` with the compiled scene shaders swapped
+(`cso_before/` = tree at a8fa2d0 plus the post track's uncommitted edits; `cso_after/` = the same plus this change).
+Post, bloom and data are identical on both sides. `review` is `build-review/stalwart.exe`, the owner's review build.
+Captured 00:43–00:51 CT under `handoff/live/GPU_BUSY`.
+
+Arm and stem pixels are the projections of the generator's own tubes (`interior_parts.cpp` `Chandelier`: stem 7 mm,
+arms 6 mm, from the hub that `interior.cpp` places 0.095 m below and 0.24 m inside each bulb). The tulip discs and
+the hub are left out. "At the emitter cap" is counted as any channel ≥ 250: the cap is the visible bulb's radiance
+times Fresnel, and the bulb's core tone-maps to white.
+
+| arm + stem pixels with a channel ≥ 250 | review | before | after |
+|---|---|---|---|
+| `qa_gothic_chandelier`, `--debug-view specular --debug-light 22` (5273 px) | 514 | 506 | **0** |
+| `qa_gothic_chandelier`, normal (owner's magenta measure) | 1135 | 1092 | **21** |
+| second angle CAM2, specular light 22 (8131 px) | 639 | 623 | **84** |
+| second angle CAM2, normal | 2075 | 1983 | **137** |
+
+- Mean luma on the arms and stem, specular light 22: 78.0 → 21.3 (chandelier), 45.3 → 22.1 (CAM2). Normal view:
+  152.9 → 90.3, 138.0 → 88.9. The stem now reads as a modelled brass tube: a narrow highlight line on the facet
+  that faces the mirror angle, darker brass on either side. Before it was a flat white strip
+  (`compare_arms_4x.png`, `compare_arms_cam2_4x.png`; `compare_marked_2x.png` marks clipped pixels magenta, and
+  each of its rows is before | after).
+- The 84 (CAM2 specular) and 21/137 (normal) pixels left are thin glint lines exactly at the mirror angle of a bulb.
+  They are the bulb's own image. The visible bulb core is clipped too, so F × that radiance is clipped as well, which
+  is correct.
+- **Second angle (culture audit):** CAM2 = `--camera 13.3000,19.8000,4.8500,13.8200,20.2600,3.8500,40 --hero 1`,
+  from the door side, 0.45 m below the bulbs, looking up at the hub, arms and stem. The view is opposite in azimuth
+  to `qa_gothic_chandelier`.
+- **Street lamp on wet paving** (`qa_gothic_streetlamp`): before and after are **byte-identical**
+  (sha256 equal, mean |Δluma| 0.000). The approved wet-paving and lens reflections are untouched.
+- **Kitchen** (`interior_kitchen_stove`): mean |Δluma| 1.07. The visible change is the pendant mirrored in the
+  window pane (`compare_kitchen_window_pendant_4x.png`). Before, it was a soft disc about 30 px across: the GGX tail
+  of the 71 times too bright source, which happened to look a little like the glowing bell. After, it is a sharper
+  disc the size of the bulb. See Gaps: the bell's own glow is the missing piece there.
+- `qa_gothic_chandelier` normal: mean |Δluma| 1.89 over the frame. The broad specular sheen of the ceiling around
+  the bulbs disappears in the specular view (it was the tail of the 50 times source). In the normal view the ceiling
+  is lit by diffuse light and looks the same.
+- Determinism: a repeat render of the after chandelier frame is byte-identical.
+- Build: `build-spec`, MSVC /W4 and DXC, 0 warnings. Tests: `python -I tools/run_tests.py build-spec` 17/17
+  (lighttest 415 checks).
+- **GPU time:** scene pass, `qa_gothic_chandelier`, 3840×2160, warmup 60, 5 interleaved before/after runs (01:10–01:14 CT, after `cs2.exe` had exited and the GPU passed the idle gate of `review/owner-2026-12-17/tools/render.py`): median **9.250 → 9.268 ms (+0.018 ms**, budget +0.05). Runs before 9.309, 9.237, 9.202, 9.261, 9.250; after 9.283, 9.259, 9.224, 9.268, 9.277: the difference is inside the run-to-run spread (one multiply per light). `timing.json`. The absolute value is higher than the 7.6 ms in "Soft bulbs" because the shared tree has moved on since then. Both sides of this A/B use the same tree.
+
+- Incident during the timing: `brass.py`'s first idle check imported `review/owner-2026-12-17/tools/render.py`, which runs `main()` when imported. Its timing step found every key already measured and rendered nothing. It did rewrite the gitignored `work/timing/medians.json` and `gate_log.json` from the unchanged `raw.json` (mtime 2026-12-17 22:15), so their content is reproduced, not changed. `brass.py` now carries its own copy of the gate.
+
+### Contract requests
+
+1. **`src/shared/light_desc.h` (coordinator):** add this function directly above `LightEmitterRadiance`, and
+   compute `LightEmitterRadiance` from it:
+
+```c
+// Share of the light's radiance an observer sees on its emitter, through its shade or lens (emitterTransmit; 1 when
+// unset). One definition for the visible emitter (LightEmitterRadiance), the reflection of the emitter (lighting.hlsli
+// LightBRDF and its cap) and, later, mirrored puddles. Diffuse illumination, the bake and the fog use the full intensity.
+SWL_FN float LightSeenTransmit(SWL_IN(PointLight) L)
+{
+    return L.emitterTransmit > 0.0f ? L.emitterTransmit : 1.0f;
+}
+
+SWL_FN float LightEmitterRadiance(SWL_IN(PointLight) L)
+{
+    if (L.radius <= 0.0f) return 0.0f;
+    return L.intensity * LightSeenTransmit(L) / (kLightPi * L.radius * L.radius);
+}
+```
+
+   Proposed `lighttest` checks: `LightSeenTransmit(Bare(...)) == 1`; with `emitterTransmit = 0.5`, it is 0.5; and
+   `LightEmitterRadiance(L) · pi r^2 == I · LightSeenTransmit(L)` for the scene's lights. Effect on pixels: none.
+   It is the same expression. Landed 2026-12-18; `LightSeenShare` was removed from `lighting.hlsli`.
+2. None needed from bake, post or engine. The bake is diffuse, and the fog halos use the light's full intensity.
+
+### Gaps
+
+- **The shade's own glow is not a reflection source.** Where the bulb is hidden by its shade, a mirror would show
+  the glowing glass. The clearest case is the kitchen's opal bell seen from the window. The bell's glow is about 2.0
+  (2.4 shoulder × tint × coverage) over a side area about 17 times the bulb's disc (rim radius 0.12 m, height
+  0.245 m against a 0.028 m bulb). In a broad lobe that is about 1.3 times the bulb's reflected power. In a sharp
+  one it is a large dim disc around the small bright one. For the tulip (glow ≤ 0.65, about 4% of the bulb) the gap
+  is negligible. A faithful fix is a second sphere lobe per shaded light, with the shade's radius and the radiance
+  `ShadeFixtureGlass` already gives the glass, so the visible shade and its reflection would also share one
+  function. That needs a new `PointLight` field (shade radius and its centre offset) set by `interior.cpp` from the
+  same constants that build the bell and tulip. Cost estimate: one more `GGXSphereLobe` for 4 indoor lights,
+  < 0.05 ms at 1600×900 (not measured). It is not built: it is a light-contract change and should be the owner's call.
+- The shade factor (`LightShadeAt`) stays in the reflection as the shade's directional visibility. The visible
+  emitter in `scene.hlsl` does not apply it toward the camera, because the camera sees the real shade geometry.
+  From below the tulip (outside its upward cone) a mirror image is therefore 0.8 × the bulb as seen directly.
+- "At the cap" is measured on 8-bit captures (channel ≥ 250), not on the shader's own `min()`.
 
 ## Puddle reflections: options (2026-12-17)
 
@@ -85,7 +220,7 @@ Owner: "Soften the bulbs." In `qa_gothic_chandelier`, every living-room bulb was
 
 - `EmitterRadiance` (`scene.hlsl`) gave every point of a bulb one radiance, `LightEmitterRadiance` = I · emitterTransmit / (pi r^2). The living bulbs come out at 15.35 × colour, or R 17.6, G 9.9 and B 3.9 after exposure. The tone curve (`post.hlsl`, ACES fit × 0.85) reaches 250 at about 3.6. All three channels clip over the whole disc and the neck, so you get a flat white cut-out. Its edge is the 12-sided lathe silhouette. B sits only just above the threshold, and the grain flips it in and out. That is why the old "all channels ≥ 250" count (251–340) was lower than the luma-255 count (342–417).
 - `--debug-view emissive` shows the same disc without bloom or glass (`before/qa_gothic_chandelier__emissive.png`), so the emitter is the cause, not bloom and not the tulip. `--debug-light 22` isolates the middle bulb (living bulbs are lights 21–23). `bloom_only` peaks at luma 154 on each bulb, both before and after.
-- **Brass arms (diagnosed, not changed).** `--debug-view specular --debug-light 22` (`before|after/qa_gothic_chandelier__specular__light22.png`) shows the stem and the far arm lit by one bulb along 0.2–0.3 m of their length. The colour there is clipped, at 0.8–1.0 of the emitter cap. The cause is the GGX tail of a source that is 50 times brighter than the bulb you see. Specular uses the light's full intensity, and for LIVING that is a sphere of radiance I/(pi r^2) ≈ 767. The visible bulb is calibrated to 2% of that (`living_emitter_transmit = 0.02`). The cap `min(spec, F · emitter)` in `LightBRDF` limits only the peak. Far from the mirror angle, the tail of the 767 source still exceeds the cap, so the `min` flattens it into a plateau along the flat-shaded tube facets. Specular anti-aliasing is not involved. The tubes are faceted, so `ddx(N)` is 0 on each facet. I tested an anisotropic specular-AA variant and it changed nothing (the specular view was identical), so I removed it. For the arms to agree with the dim visible bulb, the image-forming part of each lamp's reflection would have to use I · emitterTransmit. That also changes how much specular energy the room's glossy surfaces get. It is a light-contract decision for the owner, together with the bloom-threshold question the post track has open.
+- **Brass arms (diagnosed here; fixed 2026-12-18 after the owner's decision 3, see "Reflections at the radiance you see").** `--debug-view specular --debug-light 22` (`before|after/qa_gothic_chandelier__specular__light22.png`) shows the stem and the far arm lit by one bulb along 0.2–0.3 m of their length. The colour there is clipped, at 0.8–1.0 of the emitter cap. The cause is the GGX tail of a source that is 50 times brighter than the bulb you see. Specular uses the light's full intensity, and for LIVING that is a sphere of radiance I/(pi r^2) ≈ 767. The visible bulb is calibrated to 2% of that (`living_emitter_transmit = 0.02`). The cap `min(spec, F · emitter)` in `LightBRDF` limits only the peak. Far from the mirror angle, the tail of the 767 source still exceeds the cap, so the `min` flattens it into a plateau along the flat-shaded tube facets. Specular anti-aliasing is not involved. The tubes are faceted, so `ddx(N)` is 0 on each facet. I tested an anisotropic specular-AA variant and it changed nothing (the specular view was identical), so I removed it. For the arms to agree with the dim visible bulb, the image-forming part of each lamp's reflection would have to use I · emitterTransmit. That also changes how much specular energy the room's glossy surfaces get. It is a light-contract decision for the owner, together with the bloom-threshold question the post track has open.
 
 ### Fix: a frosted envelope (`BulbEnvelopeProfile`, `scene.hlsl`)
 
@@ -117,10 +252,29 @@ Before and after are the same tree with only this change swapped in. Both compil
 
 ### Restart point (soft bulbs)
 
-Done. If the owner wants a stronger or weaker core, change `BULB_CORE_SHARE` (0.6) or `BULB_BROAD_N` (3) in `scene.hlsl` and the matching line in `profile_check.py`. Then rebuild `build-spec` and rerun `bulbs.py --tag after --steps shots,timing,panels`. Brass arms: waiting on the owner (see Cause).
+Done. If the owner wants a stronger or weaker core, change `BULB_CORE_SHARE` (0.6) or `BULB_BROAD_N` (3) in `scene.hlsl` and the matching line in `profile_check.py`. Then rebuild `build-spec` and rerun `bulbs.py --tag after --steps shots,timing,panels`. Brass arms: fixed 2026-12-18 (see "Reflections at the radiance you see").
 
 ## Ingenuity
 
-- **Reuse:** `BulbEnvelopeProfile` derives the visible bulb from the same `PointLight` (radius, centre, `LightEmitterRadiance`) that lights the room. Its disc average is exactly the old radiance, so `LightEmitCap`, the bake and the fog halos keep describing the bulb you see. Any future emitter that sits around a point source (a frosted globe or a lantern) can reuse the same Gauss-normalised profile.
-- **Shortcut:** I avoided a painted gradient texture on the bulb, which would break when the camera walks around it. The core follows the camera because it comes from the exit lobe. The shortcut I took on purpose: the frost is one fixed lobe pair for every bulb, not a measured BSDF per glass type. It breaks for clear bulbs with a visible filament and for opal globes that are nearly Lambertian. The transparent tulip still uses one scatter term per surface, which breaks under strong refraction through thick patterned glass.
-- **How did they:** The bulb now has a hot core that follows the camera, yet its total light is provably unchanged. `profile_check.py` integrates every lobe and fade to 1.00000 and the real lathe envelope to 0.975 of the source flux. Bloom peak per bulb moved only from 154.5 to 155.6, while luma-255 pixels fell to 28–37% of before, for +0.039 ms at 1600×900.
+- **Reuse:** One definition of "the radiance you see" now feeds three places. The visible emitter uses it
+  (`LightEmitterRadiance`, `scene.hlsl`, through `BulbEnvelopeProfile`, whose disc average is exactly that value).
+  So does every reflection of a point light: the GGX, coat and sheen lobes, the reflection cap, window panes through
+  `MirrorLights` and the fixture glass. The third use is planned: the mirrored puddles (`docs/design/puddles-ppr.md`,
+  option D) keep the bulb as this analytic lobe and skip emitter pixels in the projection. A bulb mirrored in a
+  puddle and the same bulb seen directly therefore cannot disagree, whether the image comes from the analytic lobe
+  or from projected pixels. The definition is one expression, requested as `LightSeenTransmit` in `light_desc.h`.
+  The bake, the fog and the visible bulb already compile that file.
+- **Shortcut:** I avoided three shortcuts that fail up close or from another angle. One was making the brass
+  rougher or darker. That fixes one camera and breaks the material everywhere else. The second was a per-light
+  "specular scale" knob, which Epic itself labels as not physical. The third was a tighter cap, which only moves the
+  plateau. The shortcut I took on purpose: the shade's own glow is not a reflection source. It breaks for a mirror
+  that sees the kitchen's opal bell side-on (the window pane from inside, see Gaps), where the bell should appear as
+  a large dim disc around the bulb's image. For the chandelier's tulips it is below 4% of the image and does not show.
+  Earlier (soft bulbs): one fixed frost lobe pair for every bulb, which breaks for clear bulbs and Lambertian opal globes.
+- **How did they:** The approach was to measure before building. The 50× figure came from reading the light
+  contract, not from tuning. The fix is one multiplication by a value that already existed. In the specular view
+  from one bulb, clipped arm and stem pixels went from 506 to 0, and from the second angle from 623 to 84. Every
+  remaining pixel is a true mirror glint of a clipped bulb. Street-lamp reflections on wet paving are byte-identical,
+  which proves that "all lamps" changed only where a lamp's visible emitter differs from its light. Earlier (soft
+  bulbs): a hot core that follows the camera, with its total light provably unchanged (`profile_check.py`, every
+  lobe integrates to 1.00000).
