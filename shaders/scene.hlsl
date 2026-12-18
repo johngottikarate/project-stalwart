@@ -50,10 +50,50 @@ VSOut VSMain(uint vertexId : SV_VertexID)
     return o;
 }
 
+// ---- frosted bulb envelope (specular track, docs/agent-reports/specular.md "Soft bulbs") --------------------------
+// A frosted or opal bulb is a glass envelope lit from inside by a filament at the light's centre. The glass at p
+// receives E = I cos(theta_i) / d^2 from the filament (d = |p - centre|, theta_i between the glass normal and the ray
+// from the centre) and sends it on through the etched surface in a lobe around that ray, the refracted direction of a
+// rough interface (Walter et al. 2007). Seen from outside, the point of the globe that faces the camera looks down
+// the lobe (bright core) and the limb looks across it (dim edge): limb darkening, as on a star.
+//   Profile D(mu), mu = cos(exit ray, view): a broad lobe for the frost plus a narrow one for the filament blurred
+//   through it. Each lobe is normalised over the projected hemisphere (integral of D(mu) 2 mu dmu = 1), so
+//   (1) every point of the glass keeps its exitance, (2) a sphere keeps the intensity I * emitterTransmit toward every
+//   direction (its disc averages to the old uniform radiance), and (3) by Gauss's theorem the flux through ANY
+//   closed envelope, globe and neck alike, is the light's own. The reflection cap (lighting.hlsli LightEmitCap) is
+//   the disc average, so mirrored and seen bulbs still agree; light_desc.h is unchanged.
+static const float BULB_BROAD_N = 3.0;    // frost: (n + 2) / 2 mu^n
+static const float BULB_CORE_N = 16.0;    // filament glow through the frost, half-width about 0.29 of the disc radius
+static const float BULB_CORE_SHARE = 0.6; // share of the light in the core lobe
+// Pixel prefilter: a lobe narrower than a pixel is replaced by its disc average (exactly 1), so a distant bulb neither
+// sparkles nor changes its total brightness. Fade ranges in projected radius (pixels).
+static const float2 BULB_CORE_KEEP = float2(3.0, 7.0);
+static const float2 BULB_BROAD_KEEP = float2(1.0, 3.0);
+
+float NormalisedLobe(float mu, float n) { return 0.5 * (n + 2.0) * pow(mu, n); }
+
+// Radiance of the envelope at wpos (geometric normal Ng) toward V, relative to LightEmitterRadiance.
+float BulbEnvelopeProfile(PointLight L, float3 wpos, float3 Ng, float3 V)
+{
+    float3 t = wpos - L.pos;
+    float d2 = max(dot(t, t), 1e-10);
+    t *= rsqrt(d2);
+    float irr = saturate(dot(Ng, t)) * min(L.radius * L.radius / d2, 1.0);   // facets lie just inside the sphere
+    float mu = saturate(dot(t, V));
+    // Projected radius of the globe in pixels: the y scale of the projection over the view depth.
+    float py = length(float3(g.viewProj[0][1], g.viewProj[1][1], g.viewProj[2][1]));
+    float w = max(mul(float4(L.pos, 1.0), g.viewProj).w, 1e-3);
+    float rpx = L.radius * py / w * 0.5 * g.screenSize.y;
+    float core = BULB_CORE_SHARE * saturate((rpx - BULB_CORE_KEEP.x) / (BULB_CORE_KEEP.y - BULB_CORE_KEEP.x));
+    float lobes = lerp(NormalisedLobe(mu, BULB_BROAD_N), NormalisedLobe(mu, BULB_CORE_N), core);
+    return irr * lerp(1.0, lobes, saturate((rpx - BULB_BROAD_KEEP.x) / (BULB_BROAD_KEEP.y - BULB_BROAD_KEEP.x)));
+}
+
 // The visible emitter takes its light's level and, when the light has an emitter radius, its radiance too
 // (light_desc.h LightEmitterRadiance): the bulb you see is the light that lights the room. The nearest light
-// within 2.5 m owns the surface; without one it keeps the material's emissive value, steady.
-float3 EmitterRadiance(float3 wpos, float3 materialEmissive)
+// within 2.5 m owns the surface; without one it keeps the material's emissive value, steady. A bulb (MAT_BULB)
+// spreads that radiance over its envelope as frosted glass does (BulbEnvelopeProfile); lenses stay uniform.
+float3 EmitterRadiance(float3 wpos, float3 materialEmissive, float3 Ng, float3 V, bool bulb)
 {
     StructuredBuffer<PointLight> lights = ResourceDescriptorHeap[SLOT_LIGHTS];
     float best = 6.25; // only lights within 2.5 m count
@@ -68,7 +108,9 @@ float3 EmitterRadiance(float3 wpos, float3 materialEmissive)
     if (g.debugLight >= 0 && owner != g.debugLight) return 0;
     PointLight L = lights[owner];
     float level = LightFlicker(L.flickerChannel);
-    return (L.radius > 0.0 ? L.color * LightEmitterRadiance(L) : materialEmissive) * level;
+    if (L.radius <= 0.0) return materialEmissive * level;
+    float profile = bulb ? BulbEnvelopeProfile(L, wpos, Ng, V) : 1.0;
+    return L.color * (LightEmitterRadiance(L) * level * profile);
 }
 
 float4 PSMain(VSOut i) : SV_Target
@@ -117,6 +159,8 @@ float4 PSMain(VSOut i) : SV_Target
 
     float3 nts = normalize(lerp(float3(0, 0, 1), tn, m.normalStrength));
     float3 N = normalize(T * nts.x + B * nts.y + Ng * nts.z);
+    // Specular anti-aliasing (uniform control flow): how far the shading normal turns across the pixel.
+    float specAA = SpecularAAVariance(N);
 
     float3 albedo = textured ? texAlb * m.tint : m.tint;
     float rough = textured ? saturate(arm.g * m.roughScale) : saturate(m.roughScale);
@@ -132,8 +176,11 @@ float4 PSMain(VSOut i) : SV_Target
     if (m.kind == KIND_TRANSPARENT || (m.kind == KIND_GLASS && (i.flags & VF_REAL_INTERIOR) != 0u))
     {
         float4 tc = ShadeTransparent(pin, V, sunShadow, albedo, rough);
-        float3 inscatter = ApplyFog(0.0, i.wpos);
-        float3 trans = ApplyFog(1.0, i.wpos) - inscatter;
+        if (DebugScene()) return float4(max(tc.rgb, 0.0), saturate(tc.a));
+        // The surface's radiance is attenuated; the fog in front of it is added in proportion to its coverage.
+        float trans;
+        float3 inscatter;
+        FogSplit(i.wpos, trans, inscatter);
         return float4(max(tc.rgb * trans + inscatter * tc.a, 0.0), saturate(tc.a));
     }
 
@@ -141,11 +188,15 @@ float4 PSMain(VSOut i) : SV_Target
     if (m.kind == KIND_GLASS)
     {
         rad = ShadeGlass(pin, V, sunShadow);
+        if (DebugScene() && !DebugKeepEmissive())   // interior-mapped panes count as emission in the debug views
+            rad = g.debugView == DEBUG_ALBEDO ? m.tint : 0.0;
     }
     else
     {
         if (i.material == MAT_FRAME)
             ShadeFrame(pin, texAlb, albedo, rough, metal);
+        if (i.material == MAT_BARK)
+            ShadeBark(pin, albedo, rough, V);
         if (i.material == MAT_STATUE)
             ShadeStatue(pin, texAlb, albedo, rough, metal, N);
         if (i.material == MAT_CLOTH)
@@ -183,6 +234,8 @@ float4 PSMain(VSOut i) : SV_Target
         s.occl = saturate(i.ao) * texAO;
         s.indoor = (i.flags & VF_INDOOR) != 0u;
         s.bake = BakeDiffuse(i.bake, i.wpos, Ng);
+        s.specAA = specAA;
+        MaterialSpecular(pin, s, V);   // f0, glaze, sheen, metal edge (weathering.hlsli)
         float snow = 0.0;
         if (!s.indoor)
         {
@@ -191,15 +244,18 @@ float4 PSMain(VSOut i) : SV_Target
         }
         if (i.material == MAT_ASPHALT || i.material == MAT_DIRT)
             s.N = dot(s.N, V) < 0.0 ? normalize(s.N + Ng * 0.5) : s.N; // no back-facing bumps
+        if (g.debugView == DEBUG_ALBEDO)
+            return float4(s.albedo, 1.0);
 
         rad = ShadeLit(s, i.wpos, Ng, V, sunShadow, i.pos.xy);
-        if (s.indoor)
+        if (s.indoor && DebugKeepIndirect() && g.debugView != DEBUG_SPECULAR)
             rad += BakeIndoorAmbient(s.bake, s.albedo * (1.0 - s.metal), IndoorAmbient(s, pin, V));
 
-        if (m.kind == KIND_EMISSIVE)
-            rad += EmitterRadiance(i.wpos, m.emissive);
+        if (m.kind == KIND_EMISSIVE && DebugKeepEmissive())
+            rad += EmitterRadiance(i.wpos, m.emissive, Ng, V, i.material == MAT_BULB);
     }
 
-    rad = ApplyFog(rad, i.wpos);
+    if (!DebugScene())   // the scene's own debug views show the surface terms without fog
+        rad = ApplyFog(rad, i.wpos);
     return float4(max(rad, 0.0), 1.0);
 }
