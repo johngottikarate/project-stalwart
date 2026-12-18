@@ -2,6 +2,17 @@
 
 ## Restart point
 
+**CPU reflection regression:** `tools/spectest.cpp` is registered in `tools/tests.cfg`. Run
+`python -I tools/run_tests.py build-spectest spectest` after building with `tools\build.cmd build-spectest`.
+The 60 checks cover unset and unit transmission, both shaded fixtures, the GGX base, coat and cloth
+sheen, the emitter cap, the legacy radius and full diffuse irradiance. The numeric cases use the
+shared light helpers. Separate source checks verify composition and caller wiring in `lighting.hlsli`.
+Five edited copies of that file failed as expected when they dropped lobe or cap transmission, scaled
+diffuse, or bypassed transmission at either point-light call site. This is CPU radiometry and source
+coverage. It does not execute the shader or verify appearance. The /W4 build emitted zero warnings
+and the registered CPU suite passed 19/19 in the isolated worktree. The albedo test reported six
+texture comparisons skipped because that worktree has no downloaded asset cache.
+
 **Brass arms / reflections at the radiance you see (2026-12-18, owner decision 3): built, measured.** The change is
 in `shaders/lighting.hlsli` only (shared tree, uncommitted, built in `build-spec`). See "Reflections at the radiance
 you see" below. Open:
