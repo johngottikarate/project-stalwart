@@ -767,10 +767,27 @@ void FinishStreetPlan(const Config& cfg, const std::vector<BlockInfo>& blocks, c
     {
         std::vector<float> pd = cfg.List(S, "puddles");   // x, out, radius per puddle (block frame)
         if (pd.size() < 3) pd = {10.8f, 6.6f, 1.5f, 44.0f, 9.7f, 1.5f, 21.0f, 9.4f, 1.2f, -63.0f, 9.0f, 2.3f};
+        // Ids follow the [street] puddles list order (puddle_1, puddle_2, ...), so they change only with the config.
+        const size_t firstPuddle = P.dips.size();
         for (size_t i = 0; i + 2 < pd.size(); i += 3)
-            P.dips.push_back({{O.x + pd[i], 0, Wz(pd[i + 1])}, pd[i + 2], 0.03f + 0.01f * rng.Uniform(), true});
+            P.dips.push_back({{O.x + pd[i], 0, Wz(pd[i + 1])}, pd[i + 2], 0.03f + 0.01f * rng.Uniform(), true,
+                              "puddle_" + std::to_string(i / 3 + 1)});
         // One along the street's west gutter between two lows (the gutter has settled there).
-        P.dips.push_back({{street.area.x0 + 0.9f, 0, cfg.Num(S, "street_puddle_z", -57.0f)}, 1.6f, 0.035f, true});
+        P.dips.push_back({{street.area.x0 + 0.9f, 0, cfg.Num(S, "street_puddle_z", -57.0f)}, 1.6f, 0.035f, true,
+                          "street_gutter"});
+        // The listed puddle nearest the hero door is the one on the walk to entrance_2: the mirrored-puddle hero
+        // candidate (docs/design/puddles-ppr.md). It keeps the readable id whatever its place in the list.
+        if (P.porch.valid)
+        {
+            size_t best = P.dips.size();
+            float bestD = 1e30f;
+            for (size_t i = firstPuddle; i + 1 < P.dips.size(); ++i)
+            {
+                const float d = std::hypot(P.dips[i].c.x - P.porch.door.x, P.dips[i].c.z - P.porch.door.z);
+                if (d < bestD) bestD = d, best = i;
+            }
+            if (best < P.dips.size()) P.dips[best].id = "entrance_2_approach";
+        }
         std::vector<float> pt = cfg.List(S, "patches");   // x, out, half x, half z, yaw (block frame)
         if (pt.size() < 5) pt = {0.5f, 8.4f, 1.1f, 0.7f, 4.0f, 26.0f, 7.2f, 1.5f, 0.55f, -2.0f, -20.0f, 9.0f, 0.8f, 0.5f, 9.0f,
                                  -66.0f, 4.5f, 1.3f, 1.0f, 3.0f};

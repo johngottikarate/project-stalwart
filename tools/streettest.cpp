@@ -18,7 +18,10 @@
 //   8. drainage: cross-falls, inlets at local low points of the gutter profile, every gutter low drains to an inlet
 //      (or is a deliberate puddle);
 //   9. lights: the porch light is outdoor, steady and in front of the door; lit street lamps exist;
-//  10. determinism: two BuildScene runs hash identical.
+//  10. determinism: two BuildScene runs hash identical;
+//  11. puddle planes: every SceneGeometry::PuddlePlane matches the water disc it was built with (centre, exact
+//      water level, radius = visible rim), one per water dip, ids unique, readable, identical across the two
+//      builds of 10, and entrance_2_approach is the water disc nearest the hero door.
 // References for the limits: docs/agent-reports/street.md.
 #include "geometry/block_gen.h"
 #include "geometry/mesh_builder.h"
@@ -385,8 +388,10 @@ int main(int, char** argv)
     // ---- full scene (as rendered) twice: determinism, then the envelope checks on it
     std::printf("[10] determinism (two BuildScene runs)\n");
     SceneGeometry full = BuildScene(cfg);
+    std::vector<SceneGeometry::PuddlePlane> puddlesAgain;   // section 11 compares the second build's records
     {
         SceneGeometry again = BuildScene(cfg);
+        puddlesAgain = again.puddles;
         const uint64_t h0 = HashScene(full), h1 = HashScene(again);
         std::printf("    hash %016llx / %016llx\n", static_cast<unsigned long long>(h0), static_cast<unsigned long long>(h1));
         Check(h0 == h1, "two builds differ");
@@ -793,6 +798,95 @@ int main(int, char** argv)
         std::printf("    porch light %s, %zu lit street lamps of %zu\n", porchLight ? "found" : "MISSING", lit, plan.lamps.size());
         Check(porchLight, "no outdoor light in front of the entrance_2 door");
         Check(lit >= 3, "fewer than 3 lit street lamps");
+    }
+
+    // ---- 11. puddle planes (the PPR mirror records) against the water mesh they were built with
+    std::printf("[11] puddle planes\n");
+    {
+        const auto& pl = full.puddles;
+        size_t waterDips = 0;
+        for (const auto& d : plan.dips) waterDips += d.water ? 1 : 0;
+        Check(pl.size() == waterDips, "one PuddlePlane per water dip", Fmt("%zu planes, %zu water dips", pl.size(), waterDips));
+        // Water vertices: MAT_SNOW with snow kind 2 (street_build.cpp kSnowWater). Each must belong to exactly one plane.
+        std::vector<std::vector<V3>> owned(pl.size());
+        size_t orphan = 0, shared = 0;
+        for (const Vertex& v : full.mesh.vertices)
+        {
+            if (v.material != MAT_SNOW || v.extra.y != 2.0f) continue;
+            const V3 p = P(v.pos);
+            size_t hits = 0;
+            for (size_t k = 0; k < pl.size(); ++k)
+                if (std::hypot(p.x - pl[k].center.x, p.z - pl[k].center.z) <= pl[k].radius * 1.001f + 1e-4f &&
+                    std::fabs(p.y - pl[k].center.y) < 0.05f)
+                {
+                    owned[k].push_back(p);
+                    ++hits;
+                }
+            orphan += hits == 0;
+            shared += hits > 1;
+        }
+        Check(orphan == 0, "water vertex outside every PuddlePlane", Fmt("%zu", orphan));
+        Check(shared == 0, "water vertex inside two PuddlePlanes", Fmt("%zu", shared));
+        size_t badLevel = 0, badRim = 0, badCentre = 0;
+        std::string eLevel, eRim, eCentre;
+        for (size_t k = 0; k < pl.size(); ++k)
+        {
+            const auto& q = pl[k];
+            const auto& vs = owned[k];
+            float rimMax = 0, rimMin = 1e30f;
+            V3 sum{0, 0, 0};
+            bool level = !vs.empty();
+            for (const V3& p : vs)
+            {
+                level &= p.y == q.center.y;   // exact: the record is the number the mesh was built from
+                const float r = std::hypot(p.x - q.center.x, p.z - q.center.z);
+                if (r > 1e-3f) rimMin = std::min(rimMin, r), rimMax = std::max(rimMax, r);
+                sum = sum + p;
+            }
+            const float n = static_cast<float>(std::max<size_t>(vs.size(), 1));
+            // Rim vertices sit at the radius; the centroid of the fan (centre + rim, all triangles) is the centre.
+            const bool rimOk = !vs.empty() && std::fabs(rimMax - q.radius) < 1e-4f && std::fabs(rimMin - q.radius) < 1e-4f;
+            const bool centreOk = std::hypot(sum.x / n - q.center.x, sum.z / n - q.center.z) < 1e-3f;
+            if (!level && !badLevel++) eLevel = Fmt("%s y %.5f", q.id.c_str(), q.center.y);
+            if (!rimOk && !badRim++)
+                eRim = vs.empty() ? Fmt("%s radius %.4f, no water vertex inside", q.id.c_str(), q.radius)
+                                  : Fmt("%s radius %.4f, rim %.4f..%.4f", q.id.c_str(), q.radius, rimMin, rimMax);
+            if (!centreOk && !badCentre++) eCentre = Fmt("%s (%.3f, %.3f)", q.id.c_str(), q.center.x, q.center.z);
+            std::printf("    %-20s (%8.3f, %.4f, %8.3f) r %.3f, %zu water verts\n", q.id.c_str(), q.center.x, q.center.y,
+                        q.center.z, q.radius, vs.size());
+        }
+        Check(badLevel == 0, "PuddlePlane centre.y is not the water mesh level", eLevel);
+        Check(badRim == 0, "PuddlePlane radius is not the visible water rim", eRim);
+        Check(badCentre == 0, "PuddlePlane centre is not the water disc centre", eCentre);
+        // Ids: non-empty, readable ([a-z0-9_]), unique, identical (with the numbers) in the second build.
+        size_t badId = 0, dup = 0;
+        for (size_t k = 0; k < pl.size(); ++k)
+        {
+            bool ok = !pl[k].id.empty();
+            for (char ch : pl[k].id) ok &= (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
+            badId += !ok;
+            for (size_t j = 0; j < k; ++j) dup += pl[j].id == pl[k].id;
+        }
+        Check(badId == 0, "PuddlePlane id empty or not [a-z0-9_]", Fmt("%zu", badId));
+        Check(dup == 0, "PuddlePlane ids not unique", Fmt("%zu duplicates", dup));
+        bool same = puddlesAgain.size() == pl.size();
+        for (size_t k = 0; same && k < pl.size(); ++k)
+            same = puddlesAgain[k].id == pl[k].id && puddlesAgain[k].radius == pl[k].radius &&
+                   std::memcmp(&puddlesAgain[k].center, &pl[k].center, sizeof(pl[k].center)) == 0;
+        Check(same, "PuddlePlanes differ between two builds");
+        // entrance_2_approach: present once, and the water disc nearest the hero door.
+        const auto& pc = plan.porch;
+        size_t hero = pl.size(), nearest = pl.size(), heroCount = 0;
+        float best = 1e30f;
+        for (size_t k = 0; k < pl.size(); ++k)
+        {
+            if (pl[k].id == "entrance_2_approach") hero = k, ++heroCount;
+            const float d = std::hypot(pl[k].center.x - pc.door.x, pl[k].center.z - pc.door.z);
+            if (d < best) best = d, nearest = k;
+        }
+        Check(pc.valid && heroCount == 1, "entrance_2_approach present exactly once", Fmt("%zu", heroCount));
+        Check(hero == nearest, "entrance_2_approach is not the water disc nearest the entrance_2 door");
+        if (hero < pl.size()) std::printf("    entrance_2_approach %.2f m from the door\n", best);
     }
 
     std::printf("\n%d checks, %d failed\n", g_checks, g_fail);
