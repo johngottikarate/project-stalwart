@@ -265,6 +265,8 @@ Before and after are the same tree with only this change swapped in. Both compil
 - Scene pass GPU ms, `qa_gothic_chandelier`, 5 interleaved A/B runs, median: 1600×900 1.766 → 1.805 (+0.039, budget +0.05). 3840×2160 7.569 → 7.615 (+0.046, budget +0.2).
 - Crops: `compare_normal_bulbs_4x.png`, `compare_emissive_bulbs_4x.png` and `compare_bloom_only_bulbs_4x.png` (each row is one bulb: before | after). Full frames and 1× and 4× crops are in `before/` and `after/`, with `metrics.json` and `timing.json`.
 
+**Second close angle** (culture audit 2026-12-18): QA rendered the bulbs from `qa_gothic_chandelier_side`, the eye moved about 1.53 m sideways with the same target and 50° FOV, on the `13f2a22` build: `review/qa/chandelier-second-angle/` (full, emissive and fog-only frames for both angles; `quality-review.md` "Chandelier bulbs and halo from the second close angle"). The three globes stay distinct with graded warm rims. Bright cores still clip in both angles, which is the limit already noted above.
+
 ### Restart point (soft bulbs)
 
 Done. If the owner wants a stronger or weaker core, change `BULB_CORE_SHARE` (0.6) or `BULB_BROAD_N` (3) in `scene.hlsl` and the matching line in `profile_check.py`. Then rebuild `build-spec` and rerun `bulbs.py --tag after --steps shots,timing,panels`. Brass arms: fixed 2026-12-18 (see "Reflections at the radiance you see").
@@ -320,14 +322,16 @@ This is the specular half of the PPR contract (`docs/design/puddles-ppr.md`, "Co
 
 ## Ingenuity
 
-- **Reuse:** One definition of "the radiance you see" now feeds three places. The visible emitter uses it
-  (`LightEmitterRadiance`, `scene.hlsl`, through `BulbEnvelopeProfile`, whose disc average is exactly that value).
-  So does every reflection of a point light: the GGX, coat and sheen lobes, the reflection cap, window panes through
-  `MirrorLights` and the fixture glass. The third use is planned: the mirrored puddles (`docs/design/puddles-ppr.md`,
-  option D) keep the bulb as this analytic lobe and skip emitter pixels in the projection. A bulb mirrored in a
-  puddle and the same bulb seen directly therefore cannot disagree, whether the image comes from the analytic lobe
-  or from projected pixels. The definition is one expression, requested as `LightSeenTransmit` in `light_desc.h`.
-  The bake, the fog and the visible bulb already compile that file. Mirrored puddles (2026-12-18): one `CoatSkyReflection` now feeds three places. `AmbientLight` adds it to every coat, the PPR receiver encodes its share as the weight, and the resolve subtracts `StillWaterSky` where a reflection replaces it. So the sky a puddle shows and the sky the reflection takes away come from the same expression, and the swap cannot add or lose energy.
+- **Reuse:** two shared expressions keep what you see directly and what you see in a reflection from drifting apart.
+  `LightSeenTransmit` (`light_desc.h`) is "the radiance you see" of a lamp. The visible emitter uses it
+  (`LightEmitterRadiance`, `scene.hlsl`, through `BulbEnvelopeProfile`, whose disc average is exactly that value), and
+  so does every reflection of a point light: the GGX, coat and sheen lobes, the reflection cap, window panes through
+  `MirrorLights` and the fixture glass. The bake, the fog and the visible bulb compile the same file. `CoatSkyReflection`
+  (`lighting.hlsli`) is the sky a coat reflects. `AmbientLight` adds it to every coat, the mirrored-puddle receiver
+  tag encodes its share as the weight (`PprWaterWeight`, `weathering.hlsli`), and the engine's resolve subtracts `StillWaterSky` where a
+  projected reflection replaces it (#39 merged; the engine passes are in review). The puddle keeps a bulb as the
+  analytic `LightSeenTransmit` lobe and the projection skips emitter-tagged pixels. So a bulb seen directly and in the
+  water cannot disagree, and the sky the swap removes is exactly the sky it added: no energy gained or lost.
 - **Shortcut:** I avoided three shortcuts that fail up close or from another angle. One was making the brass
   rougher or darker. That fixes one camera and breaks the material everywhere else. The second was a per-light
   "specular scale" knob, which Epic itself labels as not physical. The third was a tighter cap, which only moves the
