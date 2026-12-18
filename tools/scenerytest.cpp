@@ -1,9 +1,9 @@
 // scenerytest.cpp - validates geo::BuildScenery against the real blocks and writes a top-down preview.
-//   scenerytest [out.bmp]       (default build-scenery/scenery_top.bmp next to the project root)
+//   scenerytest [--strict-seams] [out.bmp]  (default scenery_top.bmp beside the test executable)
 // Loads data/scene.cfg (walking up from the exe and the working directory), builds every [block.*] with
 // geo::BuildBlock, then BuildScenery on the same builder. Checks only what BuildScenery appended:
 // unit normals / tangents, tangent perpendicular to the normal, winding vs every vertex normal, index range,
-// degenerate triangles, NaNs, no scenery vertex inside a footprint, markers, lamps and flicker channels,
+// degenerate triangles, NaNs, planned ground seams, no scenery vertex inside a footprint, markers, lamps and flicker channels,
 // per-material triangle counts and the tree triangle budget. Exit code 0 ok, 1 failures, 2 setup error.
 //
 // If scenery_trees.cpp / scenery_props.cpp are not on disk yet, SCENERYTEST_STANDINS stand-ins are compiled
@@ -12,13 +12,17 @@
 #include "geometry/mesh_builder.h"
 #include "geometry/scenery.h"
 #include "geometry/scenery_parts.h"
+#include "geometry/street.h"
 #include "interfaces.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #if !__has_include("geometry/scenery_trees.cpp")
@@ -65,6 +69,254 @@ std::string Fmt(V3 p)
     return buf;
 }
 bool Finite(V3 v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+
+// One millimetre is wider than float round-off at the courtyard extents and much
+// smaller than the generator's 50 mm grid-line merge and 30 mm slab undercut.
+constexpr float kSeamTolerance = 0.001f;
+
+struct Seam
+{
+    int axis;             // fixed x (0) or fixed z (1)
+    float line, lo, hi;   // interval on the other axis
+    bool corners = true;  // rectangle corners are requested grid vertices
+};
+
+struct GridEdge
+{
+    float line, lo, hi, y0, y1;
+    int side;             // side of the incident triangle, 0 below / 1 above the line
+
+    float Height(float at) const { return y0 + (y1 - y0) * (at - lo) / (hi - lo); }
+};
+using EdgeLists = std::array<std::vector<GridEdge>, 2>;
+
+float Across(V3 p, int axis) { return axis == 0 ? p.x : p.z; }
+
+std::vector<Seam> RequestedSeams(const geo::ScenerySite& site)
+{
+    std::vector<Seam> seams;
+    auto add = [&](const geo::Area& a) {
+        seams.insert(seams.end(), {{0, a.x0, a.z0, a.z1}, {0, a.x1, a.z0, a.z1},
+                                    {1, a.z0, a.x0, a.x1}, {1, a.z1, a.x0, a.x1}});
+    };
+    for (const geo::Area& a : site.verges) add(a);
+    if (site.street && site.street->enabled)
+    {
+        for (const geo::Area& a : site.street->hardAreas) add(a);
+        const size_t rectEdges = seams.size();
+        for (const geo::StreetPlan::Curb& curb : site.street->curbs)
+            for (size_t i = 1; i < curb.pts.size(); ++i)
+                for (int axis = 0; axis < 2; ++axis)
+                {
+                    const V3 a = curb.pts[i - 1], b = curb.pts[i];
+                    const float line = Across(a, axis);
+                    if (std::fabs(line - Across(b, axis)) > kSeamTolerance) continue;
+                    const float lo = std::min(Across(a, 1 - axis), Across(b, 1 - axis));
+                    const float hi = std::max(Across(a, 1 - axis), Across(b, 1 - axis));
+                    if (hi - lo <= kSeamTolerance) continue;
+                    for (size_t j = 0; j < rectEdges; ++j)
+                        if (seams[j].axis == axis && std::fabs(seams[j].line - line) <= kSeamTolerance)
+                        {
+                            seams.push_back({axis, seams[j].line, lo, hi, false});
+                            break;
+                        }
+                }
+    }
+    // Curved fillets and individual stone edges don't set grid lines.
+    auto key = [](const Seam& s) { return std::tie(s.axis, s.line, s.lo, s.hi); };
+    std::stable_sort(seams.begin(), seams.end(), [&](const Seam& a, const Seam& b) { return key(a) < key(b); });
+    seams.erase(std::unique(seams.begin(), seams.end(), [&](const Seam& a, const Seam& b) { return key(a) == key(b); }),
+                seams.end());
+    return seams;
+}
+
+EdgeLists GroundEdges(const Mesh& mesh, size_t firstVertex, size_t firstIndex)
+{
+    // Ground::Grid emits the initial asphalt/dirt vertex run with world x/z UVs,
+    // before any curb concrete. Keep later meshes from hiding a ground fault.
+    size_t end = firstVertex;
+    for (; end < mesh.vertices.size(); ++end)
+    {
+        const Vertex& v = mesh.vertices[end];
+        if (v.material != MAT_ASPHALT && v.material != MAT_DIRT) break;
+        if (v.uv.x != v.pos.x || v.uv.y != v.pos.z) break;
+    }
+    EdgeLists edges;
+    for (size_t i = firstIndex; i + 2 < mesh.indices.size(); i += 3)
+    {
+        const uint32_t a = mesh.indices[i], b = mesh.indices[i + 1], c = mesh.indices[i + 2];
+        if (std::min({a, b, c}) < firstVertex || std::max({a, b, c}) >= end) break;
+        const V3 p[] = {P(mesh.vertices[a].pos), P(mesh.vertices[b].pos), P(mesh.vertices[c].pos)};
+        for (int j = 0; j < 3; ++j)
+            for (int axis = 0; axis < 2; ++axis)
+            {
+                V3 lo = p[j], hi = p[(j + 1) % 3];
+                const float line = Across(lo, axis);
+                if (line != Across(hi, axis)) continue;
+                const int along = 1 - axis;
+                if (Across(lo, along) > Across(hi, along)) std::swap(lo, hi);
+                const float start = Across(lo, along), stop = Across(hi, along);
+                if (start == stop) continue;
+                edges[axis].push_back({line, start, stop, lo.y, hi.y,
+                                       Across(p[(j + 2) % 3], axis) > line ? 1 : 0});
+            }
+    }
+    return edges;
+}
+
+bool ExpectsGround(const geo::ScenerySite& site, const geo::Area& extent, const Seam& seam, float at, int side)
+{
+    const float line = seam.line + (side == 0 ? -2.0f : 2.0f) * kSeamTolerance;
+    const float x = seam.axis == 0 ? line : at, z = seam.axis == 0 ? at : line;
+    auto inside = [=](const geo::Area& a) { return x > a.x0 && x < a.x1 && z > a.z0 && z < a.z1; };
+    return inside(extent) && std::none_of(site.footprints.begin(), site.footprints.end(),
+                                           [&](const geo::Footprint& f) { return inside(f.area); });
+}
+
+constexpr size_t kNoEdge = std::numeric_limits<size_t>::max();
+struct SeamResult
+{
+    size_t spans = 0, missing = 0, tJunctions = 0, heightSteps = 0, missingCorners = 0;
+    float worstGap = 0.0f, worstHeight = 0.0f, worstOffset = 0.0f;
+    bool unmeasuredOffset = false;
+    size_t mutationEdge = kNoEdge;
+};
+
+SeamResult InspectSeam(const geo::ScenerySite& site, const geo::Area& extent, const Seam& s,
+                       const std::vector<GridEdge>& edges)
+{
+    // Split the seam at both edge chains' vertices and at footprint boundaries
+    // where one side of the ground surface can legitimately be absent.
+    constexpr float kSearch = 0.052f;  // covers the generator's 50 mm line merge
+    std::vector<size_t> candidates;
+    std::vector<float> cuts{s.lo, s.hi};
+    auto cut = [&](float at) { if (at > s.lo && at < s.hi) cuts.push_back(at); };
+    for (const geo::Footprint& f : site.footprints)
+    {
+        cut(s.axis == 0 ? f.area.z0 : f.area.x0);
+        cut(s.axis == 0 ? f.area.z1 : f.area.x1);
+    }
+    for (size_t i = 0; i < edges.size(); ++i)
+    {
+        const GridEdge& e = edges[i];
+        if (std::fabs(e.line - s.line) > kSearch || e.lo >= s.hi || e.hi <= s.lo) continue;
+        candidates.push_back(i);
+        cut(e.lo);
+        cut(e.hi);
+    }
+    std::sort(cuts.begin(), cuts.end());
+    SeamResult result;
+    float gap = 0.0f;
+    for (size_t i = 1; i < cuts.size(); ++i)
+    {
+        const float lo = cuts[i - 1], hi = cuts[i], mid = lo + (hi - lo) * 0.5f;
+        if (hi - lo < kSeamTolerance) continue;
+        const GridEdge* match[2]{};
+        float offset[2]{kSearch, kSearch};
+        for (size_t j : candidates)
+        {
+            const GridEdge& e = edges[j];
+            const float d = std::fabs(e.line - s.line);
+            if (mid < e.lo || mid > e.hi || d >= offset[e.side]) continue;
+            offset[e.side] = d;
+            match[e.side] = &e;
+        }
+        const bool expected[2] = {ExpectsGround(site, extent, s, mid, 0), ExpectsGround(site, extent, s, mid, 1)};
+        if (!expected[0] && !expected[1]) { gap = 0.0f; continue; }
+        ++result.spans;
+        bool missing = false;
+        for (int side = 0; side < 2; ++side)
+        {
+            if (!expected[side]) continue;
+            missing |= offset[side] > kSeamTolerance;
+            if (match[side]) result.worstOffset = std::max(result.worstOffset, offset[side]);
+            else result.unmeasuredOffset = true;
+            if (!s.corners || offset[side] > kSeamTolerance) continue;
+            if (lo == s.lo && std::fabs(match[side]->lo - lo) > kSeamTolerance) ++result.missingCorners;
+            if (hi == s.hi && std::fabs(match[side]->hi - hi) > kSeamTolerance) ++result.missingCorners;
+        }
+        gap = missing ? gap + (hi - lo) : 0.0f;
+        if (missing)
+        {
+            ++result.missing;
+            result.worstGap = std::max(result.worstGap, gap);
+        }
+        if (missing || !expected[0] || !expected[1]) continue;
+        const GridEdge& a = *match[0], &b = *match[1];
+        const bool tJunction = std::fabs(std::max(s.lo, a.lo) - std::max(s.lo, b.lo)) > kSeamTolerance ||
+                               std::fabs(std::min(s.hi, a.hi) - std::min(s.hi, b.hi)) > kSeamTolerance;
+        if (tJunction) ++result.tJunctions;
+        const float height = std::max(std::fabs(a.Height(lo) - b.Height(lo)), std::fabs(a.Height(hi) - b.Height(hi)));
+        result.worstHeight = std::max(result.worstHeight, height);
+        if (height > kSeamTolerance) ++result.heightSteps;
+        else if (!tJunction && offset[0] == 0.0f && offset[1] == 0.0f)
+            result.mutationEdge = static_cast<size_t>(match[1] - edges.data());
+    }
+    return result;
+}
+
+void CheckGroundSeams(const Config& cfg, const geo::ScenerySite& site, const Mesh& mesh, size_t firstVertex,
+                      size_t firstIndex, bool strict)
+{
+    const float margin = cfg.Num("scenery", "ground_margin", 30.0f);
+    const geo::Area& c = site.courtyard;
+    const geo::Area extent{c.x0 - margin, c.z0 - margin, c.x1 + margin, c.z1 + margin};
+    EdgeLists edges = GroundEdges(mesh, firstVertex, firstIndex);
+    const auto seams = RequestedSeams(site);
+    SeamResult total;
+    Seam worstHeightSeam{};
+    bool mutationRun = false;
+    for (const Seam& s : seams)
+    {
+        const SeamResult r = InspectSeam(site, extent, s, edges[s.axis]);
+        total.spans += r.spans;
+        total.missing += r.missing;
+        total.tJunctions += r.tJunctions;
+        total.heightSteps += r.heightSteps;
+        total.missingCorners += r.missingCorners;
+        total.worstGap = std::max(total.worstGap, r.worstGap);
+        if (r.worstHeight > total.worstHeight)
+        {
+            total.worstHeight = r.worstHeight;
+            worstHeightSeam = s;
+        }
+        total.worstOffset = std::max(total.worstOffset, r.worstOffset);
+        total.unmeasuredOffset |= r.unmeasuredOffset;
+        if (mutationRun || r.mutationEdge == kNoEdge) continue;
+
+        // Perturb one triangle's edge in the test data, leaving the neighbor as built.
+        GridEdge& edge = edges[s.axis][r.mutationEdge];
+        const GridEdge original = edge;
+        constexpr float kPlantedGap = 0.005f;
+        edge.line += kPlantedGap;
+        const SeamResult gap = InspectSeam(site, extent, s, edges[s.axis]);
+        edge = original;
+        edge.y0 += kPlantedGap;
+        edge.y1 += kPlantedGap;
+        const SeamResult step = InspectSeam(site, extent, s, edges[s.axis]);
+        edge = original;
+        mutationRun = true;
+        const bool caught = gap.missing > r.missing && step.heightSteps > r.heightSteps;
+        std::printf("  seam mutations: %.1f mm gap gave %zu -> %zu missing spans; %.1f mm rise gave %zu -> %zu height steps (%s)\n",
+                    1000.0f * kPlantedGap, r.missing, gap.missing, 1000.0f * kPlantedGap,
+                    r.heightSteps, step.heightSteps, caught ? "caught both" : "missed");
+        Fail("seam_mutation", caught ? 0u : 1u, "a displaced incident triangle edge passed the seam check");
+    }
+    Fail("seam_coverage", total.spans == 0 || edges[0].empty() || edges[1].empty() ? 1u : 0u, "no ground seams inspected");
+    Fail("seam_mutation", mutationRun ? 0u : 1u, "no intact two-sided edge for the mutation");
+    Fail("seam_topology", total.missing + total.tJunctions + total.missingCorners, "see ground seam counts below");
+    // Raised verges and ground lowered beneath slabs are existing height splits.
+    // The registered test reports them; strict mode checks a continuous ground mesh.
+    if (strict) Fail("seam_height", total.heightSteps, "adjacent ground edges disagree by more than 1 mm");
+    std::printf("  ground seams: %zu requested, %zu spans, %zu missing/off-line, %zu T-junctions, %zu height steps, %zu missing corners\n",
+                seams.size(), total.spans, total.missing, total.tJunctions, total.heightSteps, total.missingCorners);
+    std::printf("  worst missing run %.3f m; worst measured line offset %.2f mm%s; worst height step %.2f mm\n",
+                total.worstGap, total.worstOffset * 1000.0f, total.unmeasuredOffset ? " (some exceed search)" : "",
+                total.worstHeight * 1000.0f);
+    if (total.heightSteps)
+        std::printf("  height steps remain in the ground mesh (worst seam %c=%.3f, along %.3f..%.3f m)\n",
+                    worstHeightSeam.axis == 0 ? 'x' : 'z', worstHeightSeam.line, worstHeightSeam.lo, worstHeightSeam.hi);
+}
 
 const char* kMat[MAT_COUNT] = {"panel", "concrete", "sealant", "glass", "frame", "rust_metal", "roof", "asphalt", "bark", "lamp", "dirt"};
 
@@ -226,6 +478,7 @@ fs::path FindRoot(const char* argv0)
 
 int main(int argc, char** argv)
 {
+    const bool strictSeams = argc > 1 && std::string(argv[1]) == "--strict-seams";
     const fs::path root = FindRoot(argv[0]);
     if (root.empty())
     {
@@ -342,6 +595,7 @@ int main(int argc, char** argv)
     // ---- ground coverage: every asphalt/dirt triangle is outside the footprints (checked above) and the
     // ground spans the courtyard.
     const geo::ScenerySite site = geo::ComputeSite(cfg, blocks);
+    CheckGroundSeams(cfg, site, scene.mesh, v0, i0, strictSeams);
     float gx0 = 1e30f, gx1 = -1e30f, gz0 = 1e30f, gz1 = -1e30f;
     for (size_t i = v0; i < nv; ++i)
         if (V[i].material == MAT_ASPHALT || V[i].material == MAT_DIRT)
@@ -404,7 +658,8 @@ int main(int argc, char** argv)
                     l.pos.z, l.color.x, l.color.y, l.color.z, l.range, l.intensity, l.flickerChannel);
     }
 
-    fs::path out = argc > 1 ? fs::path(argv[1]) : root / "build-scenery" / "scenery_top.bmp";
+    const int outputArg = strictSeams ? 2 : 1;
+    fs::path out = argc > outputArg ? fs::path(argv[outputArg]) : fs::absolute(argv[0]).parent_path() / "scenery_top.bmp";
     const float pad = 4;
     Preview(scene, out, site.courtyard.x0 - pad, site.courtyard.z0 - pad - 25, site.courtyard.x1 + pad, site.courtyard.z1 + pad, 4.0f);
 
