@@ -137,7 +137,7 @@ Sample status: `Stalwart | shot 3/5 hero_window t=4.2s age=0.65`.
 ## Ingenuity
 
 - **Reuse:** With the same scene and config, `Director::Seek` reconstructs the scripted camera and signals at a sampled shot time. The weather and physics tracks can use `Director::SceneTime()` as their scripted clock and carry their own replay state. `src/director/signals.h` also exposes the analytic noise, flicker and bulb curves.
-- **Shortcut:** The scripted camera uses analytic two-octave drift in place of a simulated rig. Free-roam has a 0.3 m floor clamp and can pass through walls. Seek resets manual hero, age and free-roam state, but preserves the pause flag and live clock (`src/director/director.cpp:177–189`). A live frame can depend on:
+- **Shortcut:** The scripted camera uses analytic two-octave drift in place of a simulated rig. Free-roam has a 0.3 m floor clamp and can pass through walls. Seek resets manual hero, age and free-roam state, but preserves the pause flag and live clock (`src/director/director.cpp:177–189`). The shortcut breaks for a live frame that followed manual input: Seek cannot rebuild it, because such a frame can depend on:
   - Pause and shot navigation. Pause gates scene-time advance, and next/previous starts another shot at the current time (`src/director/director.cpp:226–236`, `:315–322`, `:355–359`).
   - The manual hero toggle and its previous brightness. The ramp uses clamped `liveTime`, which advances while paused (`src/director/director.cpp:306–313`, `:341–346`, `:429–434`).
   - The manual age offset, integrated from held input and elapsed time even when paused (`src/director/director.cpp:348–353`, `:412–416`).
