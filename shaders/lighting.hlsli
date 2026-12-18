@@ -444,7 +444,7 @@ float3 PointLightRadiance(Surface s, PointLight L, float3 wpos, float3 V)
     if (fall <= 0.0) return 0;
     float3 Ldir = toL * rsqrt(max(d2, 1e-8));
     float shade = LightShadeAt(L, -Ldir.x, -Ldir.y, -Ldir.z, wpos.y);
-    float level = LightFlicker(L.flickerChannel);
+    float level = LightLevel(L);
     float3 E = L.color * (L.intensity * level * fall * shade);
     return LightBRDF(s, V, toL, E, LightSourceRadius(L, LIGHT_SOURCE_RADIUS), LightEmitCap(L, level, shade),
                      LightSeenTransmit(L));
@@ -491,7 +491,7 @@ float3 ShadeLit(Surface s, float3 wpos, float3 Ngeo, float3 V, float sunShadow, 
             if (fall <= 0.0) continue;
             float3 Ldir = toL * rsqrt(max(d2, 1e-8));
             float shade = LightShadeAt(L, -Ldir.x, -Ldir.y, -Ldir.z, wpos.y);
-            float level = LightFlicker(L.flickerChannel);
+            float level = LightLevel(L);
             float3 E = L.color * (L.intensity * level * fall * shade);
             if (L.shadowSlot > 0.5)
                 E *= LampShadow(wpos, Ngeo, pixel);

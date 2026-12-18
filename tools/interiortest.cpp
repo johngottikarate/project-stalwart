@@ -17,6 +17,7 @@
 //   budget        triangles of the flat <= 150k
 // Exit code 0 when everything passes.
 #include "config.h"
+#include "shared/light_desc.h"
 #include "geometry/block_gen.h"
 #include "geometry/facade_life.h"
 #include "geometry/interior.h"
@@ -634,13 +635,13 @@ int main(int argc, char** argv)
         if (l.shadowSlot > 0.5f && !firstShadow) firstShadow = &l;
         if (l.indoor < 0.5f) continue;
         const V3 p = plan.xf.InvPoint(P(l.pos));
-        if (l.flickerChannel == LIGHT_CHANNEL_HERO)
+        if (LightCircuit(l) == LIGHT_CHANNEL_HERO)
         {
             ++kitchenLights;
             ck.Expect(Inside(p, kr.inner.mn, kr.inner.mx) && l.axis.y < -0.99f && l.radius > 0.0f,
                       "lights", "hero pendant must be in the kitchen with a downward shade");
         }
-        else if (l.flickerChannel == LIGHT_CHANNEL_LIVING)
+        else if (LightCircuit(l) == LIGHT_CHANNEL_LIVING)
         {
             livingBulbs.push_back(p);
             const auto& room = plan.rooms[1].inner;
@@ -648,7 +649,7 @@ int main(int argc, char** argv)
                       "lights", "living bulb must be in the living room with an upward shade and no shadow cube");
         }
         else
-            ck.Expect(false, "lights", "unexpected indoor light channel %.1f", l.flickerChannel);
+            ck.Expect(false, "lights", "unexpected indoor light channel %.1f", static_cast<double>(LightCircuit(l)));
         ck.Expect(l.range > 0.5f && l.range <= 4.0f, "lights", "indoor light range %.2f", l.range);
     }
     ck.Expect(kitchenLights == 1, "lights", "%d HERO pendant lights (expected 1)", kitchenLights);

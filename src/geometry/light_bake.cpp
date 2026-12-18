@@ -42,12 +42,6 @@ uint32_t Pack(V3 v)
 
 float Bits(uint32_t bits) { return std::bit_cast<float>(bits); }
 
-unsigned Group(const PointLight& l)
-{
-    if (l.flickerChannel < 0.0f) return 1;
-    return 2 + std::min(static_cast<unsigned>(l.flickerChannel + 0.5f), static_cast<unsigned>(LIGHT_CHANNEL_COUNT - 1));
-}
-
 // Bounce reflectance of one vertex. The 0.9 cap is a physical safety limit (no measured diffuse white exceeds it:
 // fresh snow 0.85-0.90, white paint 0.75-0.85); with measured albedos it binds only on flat
 // colours (tint or per-vertex override) above 0.9.
@@ -71,7 +65,7 @@ float RadicalInverse(uint32_t n)
 }
 
 Groups Gather(const SceneGeometry& scene, const MeshRayCaster& rays, const std::vector<V3>& albedos,
-              const Vertex& receiver, unsigned count, V3 sky, float reach)
+              const Vertex& receiver, unsigned count, V3 sky, float reach, uint32_t droppedCircuit)
 {
     Groups sum{};
     const V3 pos = Vec(receiver.pos), n = Normalize(Vec(receiver.normal));
@@ -104,7 +98,7 @@ Groups Gather(const SceneGeometry& scene, const MeshRayCaster& rays, const std::
         const V3 p = origin + direction * hit.distance;
         for (const auto& light : scene.lights)
         {
-            if (Indoor(a) && light.indoor < 0.5f) continue;
+            if (LightCircuit(light) == droppedCircuit || (Indoor(a) && light.indoor < 0.5f)) continue;
             const V3 to = Vec(light.pos) - p;
             const float d2 = Dot(to, to);
             if (d2 <= 1e-8f) continue;
@@ -117,7 +111,12 @@ Groups Gather(const SceneGeometry& scene, const MeshRayCaster& rays, const std::
             const float shade = LightShadeAt(light, -l.x, -l.y, -l.z, p.y);
             if (shade <= 0.0f || rays.Occluded(p + facing * kBias, l, dist - LightSourceRadius(light, 0.0f) - kBias))
                 continue;
-            sum[Group(light)] += Modulate(albedo, Vec(light.color)) * (light.intensity * falloff * shade * cosine);
+            const unsigned group = LightBakeGroup(light);
+            const V3 contribution = Modulate(albedo, Vec(light.color)) * (light.intensity * falloff * shade * cosine);
+            sum[group] += contribution;
+            // Preserve the legacy steady-light sum and RGB9E5 rounding when
+            // street and stairs share a level. The split groups handle independent control.
+            if (group == 1u || group == 9u) sum[4] += contribution;
         }
     }
     for (auto& light : sum) light = light * (1.0f / static_cast<float>(count));
@@ -138,7 +137,7 @@ std::vector<MaterialAlbedo> MeanMaterialAlbedos(const Config& cfg)
     return out;
 }
 
-void BuildLightBake(SceneGeometry& scene, const Config& cfg)
+void BuildLightBake(SceneGeometry& scene, const Config& cfg, uint32_t droppedCircuit)
 {
     scene.bake.clear();
     if (!cfg.Int("bake", "enabled", 1) || scene.mesh.vertices.empty() || scene.mesh.indices.empty()) return;
@@ -158,7 +157,7 @@ void BuildLightBake(SceneGeometry& scene, const Config& cfg)
     for (const MaterialAlbedo& material : MeanMaterialAlbedos(cfg)) albedos.push_back(Vec(material.rgb));
     std::vector<const PointLight*> street;
     for (const auto& light : scene.lights)
-        if (light.flickerChannel == LIGHT_CHANNEL_STREET && light.indoor < 0.5f) street.push_back(&light);
+        if (LightBakeAnchor(light) && light.indoor < 0.5f) street.push_back(&light);
     const auto& vertices = scene.mesh.vertices;
     std::vector<uint32_t> selected;
     std::vector<uint32_t> offsets((vertices.size() + 3) / 4 * 4);
@@ -192,7 +191,7 @@ void BuildLightBake(SceneGeometry& scene, const Config& cfg)
             for (size_t sample = start; sample < std::min(start + 64, selected.size()); ++sample)
             {
                 const Vertex& v = vertices[selected[sample]];
-                const auto groups = Gather(scene, rays, albedos, v, count, sky, reach);
+                const auto groups = Gather(scene, rays, albedos, v, count, sky, reach, droppedCircuit);
                 const float weight = courtyardWeight(v);
                 auto at = [&](size_t i) { return Bits(Pack(groups[i] * weight)); };
                 const size_t row = first + sample * kRecords;

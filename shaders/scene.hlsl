@@ -107,7 +107,7 @@ float3 EmitterRadiance(float3 wpos, float3 materialEmissive, float3 Ng, float3 V
     if (owner < 0) return materialEmissive;
     if (g.debugLight >= 0 && owner != g.debugLight) return 0;
     PointLight L = lights[owner];
-    float level = LightFlicker(L.flickerChannel);
+    float level = LightLevel(L);
     if (L.radius <= 0.0) return materialEmissive * level;
     float profile = bulb ? BulbEnvelopeProfile(L, wpos, Ng, V) : 1.0;
     return L.color * (LightEmitterRadiance(L) * level * profile);

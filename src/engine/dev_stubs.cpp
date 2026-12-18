@@ -4,6 +4,7 @@
 #ifdef SW_DEV_STUBS
 
 #include "common.h"
+#include "shared/light_desc.h"
 #include "interfaces.h"
 #include <algorithm>
 #include <cfloat>
@@ -120,6 +121,11 @@ void AddFacadeBlock(Mesh& m, float x0, float z0, int bays, int floors, float dep
 
 SceneGeometry BuildScene(const Config& cfg)
 {
+    return BuildScene(cfg, 0);
+}
+
+SceneGeometry BuildScene(const Config& cfg, uint32_t)
+{
     SceneGeometry s;
     Mesh& m = s.mesh;
     const float2 yard = cfg.Vec2("scenery", "courtyard_size", {140, 160});
@@ -146,13 +152,13 @@ SceneGeometry BuildScene(const Config& cfg)
     lamp.range = 18;
     lamp.color = {1.0f, 0.62f, 0.3f};
     lamp.intensity = 6;
-    lamp.flickerChannel = -1;
+    lamp.routing = LightRouting(LIGHT_CHANNEL_HERO, -1, false);
     s.lights.push_back(lamp);
     PointLight stair = lamp;
     stair.pos = {-28.5f, 2.5f, -0.6f};
     stair.color = {0.75f, 0.9f, 1.0f};
     stair.range = 8;
-    stair.flickerChannel = 0;
+    stair.routing = LightRouting(LIGHT_CHANNEL_STAIRWELL, 0, false);
     s.lights.push_back(stair);
 
     XMFLOAT3 lo = {FLT_MAX, FLT_MAX, FLT_MAX}, hi = {-FLT_MAX, -FLT_MAX, -FLT_MAX};

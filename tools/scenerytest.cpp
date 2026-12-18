@@ -9,6 +9,7 @@
 // If scenery_trees.cpp / scenery_props.cpp are not on disk yet, SCENERYTEST_STANDINS stand-ins are compiled
 // here (and the tree / prop checks are reported as skipped).
 #include "geometry/block_gen.h"
+#include "shared/light_desc.h"
 #include "geometry/mesh_builder.h"
 #include "geometry/scenery.h"
 #include "geometry/scenery_parts.h"
@@ -807,7 +808,7 @@ void Preview(const SceneGeometry& g, const fs::path& out, float x0, float z0, fl
         if (l.range > 10) // street lamps only
         {
             dot(l.pos.x, l.pos.z, 8.0f, {0.9f, 0.6f, 0.2f}, true);
-            dot(l.pos.x, l.pos.z, 0.8f, l.flickerChannel == 1.0f ? RGB{1, 0.2f, 1} : RGB{1, 0.85f, 0.3f}, false);
+            dot(l.pos.x, l.pos.z, 0.8f, static_cast<float>(LightFlickerChannel(l)) == 1.0f ? RGB{1, 0.2f, 1} : RGB{1, 0.85f, 0.3f}, false);
         }
     for (const auto& m : g.markers)
         if (m.name == "playground" || m.name == "block_center") dot(m.pos.x, m.pos.z, 1.0f, {1, 0.1f, 0.1f}, false);
@@ -987,7 +988,7 @@ int main(int argc, char** argv)
     size_t flick1 = 0, lamps = 0;
     for (size_t i = 0; i < scene.lights.size(); ++i)
     {
-        flick1 += scene.lights[i].flickerChannel == 1.0f ? 1 : 0;
+        flick1 += LightFlickerChannel(scene.lights[i]) == 1.0f ? 1 : 0;
         lamps += i >= l0 ? 1 : 0;
     }
     if (flick1 != 1) Fail("flicker_channel_1", 1, std::to_string(flick1) + " lights on channel 1 (want exactly 1)");
@@ -1018,7 +1019,7 @@ int main(int argc, char** argv)
     {
         const PointLight& l = scene.lights[i];
         std::printf("  (%7.2f, %5.2f, %7.2f) colour (%.2f, %.2f, %.2f) range %.1f intensity %.1f flicker %.0f\n", l.pos.x, l.pos.y,
-                    l.pos.z, l.color.x, l.color.y, l.color.z, l.range, l.intensity, l.flickerChannel);
+                    l.pos.z, l.color.x, l.color.y, l.color.z, l.range, l.intensity, static_cast<float>(LightFlickerChannel(l)));
     }
 
     const int outputArg = strictSeams ? 2 : 1;

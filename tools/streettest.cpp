@@ -24,6 +24,7 @@
 //      builds of 10, and entrance_2_approach is the water disc nearest the hero door.
 // References for the limits: docs/agent-reports/street.md.
 #include "geometry/block_gen.h"
+#include "shared/light_desc.h"
 #include "geometry/mesh_builder.h"
 #include "geometry/scenery.h"
 #include "geometry/scenery_parts.h"
@@ -791,7 +792,7 @@ int main(int, char** argv)
             {
                 porchLight = true;
                 Check(l.indoor == 0.0f, "porch light marked indoor");
-                Check(l.flickerChannel < 0.0f, "porch light flickers");
+                Check(LightFlickerChannel(l) < 0 && LightCircuit(l) == LIGHT_CHANNEL_STAIRWELL, "porch light flickers");
             }
             if (std::fabs(p.x - plan.lamps.front().base.x) < 3.0f && p.y > 6.0f) ++lit;
         }

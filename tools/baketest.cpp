@@ -80,7 +80,7 @@ PointLight Lamp(int channel)
     light.range = 10;
     light.color = {1, 0.5f, 0.25f};
     light.intensity = 4;
-    light.flickerChannel = static_cast<float>(channel);
+    light.routing = LightRouting(static_cast<uint32_t>(channel), -1, false);
     light.indoor = 1;
     light.radius = 0.05f;
     return light;
@@ -229,9 +229,32 @@ void TestDiffuse()
     Check(flux >= 0.92 * oneBounce && flux <= 1.08 * oneBounce / (1.0f - kAlbedo),
           "area-weighted bounce falls outside closed-box flux bounds");
 
+    box.lights[0].routing = LightRouting(LIGHT_CHANNEL_STAIRWELL, 0, false);
+    std::vector<PackedGroups> flickering;
+    if (!BakeSamples(box, flickering)) return;
+    const uint32_t flickerGroup = LightBakeGroup(box.lights[0]);
+    bool litFlicker = false;
+    for (const auto& groups : flickering) litFlicker |= groups[flickerGroup] != 0;
+    Check(litFlicker && BakeGroupCircuit(flickerGroup) == LIGHT_CHANNEL_STAIRWELL &&
+              BakeGroupFlicker(flickerGroup) == 0 && LightModulate(0.0f, 0.65f) == 0.0f,
+          "flickering stairs need an independently switchable bake group");
+    geo::BuildLightBake(box, Config{}, LIGHT_CHANNEL_STAIRWELL);
+    std::vector<PackedGroups> withoutStairs;
+    const bool droppedBakeValid = ReadBake(box, withoutStairs);
+    Check(droppedBakeValid, "invalid packed bake after dropping the stairwell circuit");
+    if (!droppedBakeValid) return;
+    bool exact = true;
+    for (size_t id = 0; id < withoutStairs.size(); ++id)
+    {
+        auto expected = flickering[id];
+        expected[flickerGroup] = 0;
+        exact &= expected == withoutStairs[id];
+    }
+    Check(exact, "dropping a flickering circuit must only clear its own bake contribution");
+
     // Re-bake with both lamps on one circuit and compare against the sum that
     // the shader will assemble when both original switches are on.
-    box.lights[0].flickerChannel = box.lights[1].flickerChannel;
+    box.lights[0].routing = box.lights[1].routing;
     std::vector<PackedGroups> combined;
     if (!BakeSamples(box, combined)) return;
     bool additive = true;
@@ -245,7 +268,7 @@ void TestDiffuse()
     }
     Check(additive, "summed circuits differ from one combined circuit by over 1% of peak bounce");
 
-    box.lights[0].flickerChannel = static_cast<float>(LIGHT_CHANNEL_HERO);
+    box.lights[0].routing = LightRouting(LIGHT_CHANNEL_HERO, -1, false);
     box.lights[0].intensity = 0;
     std::vector<PackedGroups> single;
     if (!BakeSamples(box, single)) return;

@@ -1,5 +1,6 @@
 // Engine-test scene shader (throwaway). Pulls vertices from SLOT_VERTICES via SV_VertexID.
 #include "dev_common.hlsli"
+#include "light_desc.h"
 
 struct VSOut
 {
@@ -94,7 +95,8 @@ float4 PSMain(VSOut i) : SV_Target
             float3 d = L.pos - i.wpos;
             float dist = length(d);
             float att = saturate(1 - dist / L.range);
-            float fl = L.flickerChannel < 0 ? 1 : F.flicker[(uint)L.flickerChannel];
+            int flicker = LightFlickerChannel(L);
+            float fl = LightModulate(F.lightSwitch[LightCircuit(L) - LIGHT_CHANNEL_HERO], flicker < 0 ? 1 : F.flicker[flicker]);
             color += albedo * L.color * L.intensity * att * att * saturate(dot(N, d / dist)) * fl;
         }
     }

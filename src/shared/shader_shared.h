@@ -114,13 +114,12 @@ using uint4 = DirectX::XMUINT4;
 #define VF_ALBEDO_OVERRIDE 512u // windowRect.rgb = linear albedo replacing the material tint; windowRect.a = roughness (0 = material's)
 #define VF_INDOOR       1024u // surface inside a modelled interior: no sky ambient, no sun, no snow or wetness
 
-// PointLight.flickerChannel is the light's level channel: < 0 steady (always 1), 0..3 FrameConstants.flicker,
-// 4..7 FrameConstants.lightSwitch.xyzw (switched groups). The bake stores each channel's contribution separately,
-// so switched and flickering lights stay independent after baking.
+// PointLight.routing packs independent switch and flicker selectors (see light_desc.h).
+// Circuits 4..7 index FrameConstants.lightSwitch.xyzw. The bake groups lights by circuit and flicker.
 #define LIGHT_CHANNEL_HERO   4   // hero window and the hero kitchen pendant (lightSwitch.x mirrors heroWindowOn)
 #define LIGHT_CHANNEL_LIVING 5   // the hero flat's living-room chandelier
 #define LIGHT_CHANNEL_STREET 6   // street and courtyard lamps on the district circuit
-#define LIGHT_CHANNEL_SPARE  7
+#define LIGHT_CHANNEL_STAIRWELL 7
 #define LIGHT_CHANNEL_COUNT  8
 
 // FrameConstants.debugView: isolate one part of the image (--debug-view NAME, docs/agent-reports/post.md).
@@ -167,7 +166,7 @@ struct PointLight
 {
     float3 pos;    float range;      // metres
     float3 color;  float intensity;  // linear colour; intensity: irradiance at 1 m toward the brightest direction = color * intensity
-    float  flickerChannel;           // level channel (see LIGHT_CHANNEL_*): < 0 steady, 0..3 flicker, 4..7 switched groups
+    uint   routing;                  // circuit, flicker selector, bake-anchor bit and capture-only mute bit
     float  indoor;                   // 1: inside a modelled interior. Outdoor lights (0) never light VF_INDOOR surfaces.
     float  shadowSlot;               // 0: unshadowed; n > 0: per-light shadow map n - 1 (reserved, engine)
     float  radius;                   // emitter radius (m): bulb, tube or lens. > 0: sphere falloff and emitter radiance from this light

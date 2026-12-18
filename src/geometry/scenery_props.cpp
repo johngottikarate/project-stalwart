@@ -11,6 +11,7 @@
 //   garage_count   lock-up garages in the row along the far -Z courtyard edge (default 8)
 //   prop_seed      per-object variation (default tree_seed + 1000)
 #include "geometry/scenery_parts.h"
+#include "shared/light_desc.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -892,7 +893,7 @@ void BuildProps(const Config& cfg, const ScenerySite& site, MeshBuilder& b, Scen
             pl.outside = 0.05f;          // flat lens: little light above the horizon
             bool flick = !flickerGiven && HDist(l.base, playLamp.base) < 1e-3f;
             flickerGiven = flickerGiven || flick;
-            pl.flickerChannel = flick ? 1.0f : static_cast<float>(LIGHT_CHANNEL_STREET);
+            pl.routing = LightRouting(LIGHT_CHANNEL_STREET, flick ? 1 : -1, !flick);
             scene.lights.push_back(pl);
             cx.occupied.push_back({l.base.x - 0.4f, l.base.z - 0.4f, l.base.x + 0.4f, l.base.z + 0.4f});
         }

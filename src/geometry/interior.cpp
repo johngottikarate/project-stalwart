@@ -283,7 +283,7 @@ void BuildInteriors(const Config& cfg, const std::vector<BlockInfo>& blocks, Mes
     kl.range = cfg.Num("interior", "lamp_range", 3.6f);
     kl.color = lampColour;
     kl.intensity = cfg.Num("interior", "lamp_intensity", 4.5f);
-    kl.flickerChannel = static_cast<float>(LIGHT_CHANNEL_HERO);
+    kl.routing = LightRouting(LIGHT_CHANNEL_HERO, -1, false);
     kl.indoor = 1.0f;
     kl.radius = 0.028f;
     kl.axis = {0, -1, 0};
@@ -296,7 +296,7 @@ void BuildInteriors(const Config& cfg, const std::vector<BlockInfo>& blocks, Mes
     PointLight ll = kl;
     ll.range = cfg.Num("interior", "living_lamp_range", 3.2f);
     ll.intensity = cfg.Num("interior", "living_lamp_intensity", 3.5f) / 3.0f;
-    ll.flickerChannel = LIGHT_CHANNEL_LIVING;
+    ll.routing = LightRouting(LIGHT_CHANNEL_LIVING, -1, false);
     ll.radius = 0.022f;
     ll.axis = {0, 1, 0};
     ll.coneCos = 0.70f;

@@ -41,6 +41,7 @@ struct Args
     float hero = -1.0f;  // --hero
     std::string debugView;   // --debug-view NAME (frame_setup.cpp DebugViewFromName)
     int debugLight = -1;     // --debug-light INDEX into SceneGeometry::lights
+    std::string dropCircuit; // fixed-time reference capture only
     std::string switches;    // --switch living=0,street=1
 };
 
@@ -100,6 +101,7 @@ Args ParseArgs()
         else if (k == L"--hero") { a.hero = static_cast<float>(toInt(need(i, L"--hero"), "--hero")); ++i; }
         else if (k == L"--debug-view") { a.debugView = Narrow(need(i, L"--debug-view")); ++i; }
         else if (k == L"--debug-light") { a.debugLight = toInt(need(i, L"--debug-light"), "--debug-light"); ++i; }
+        else if (k == L"--drop-circuit") { a.dropCircuit = Narrow(need(i, L"--drop-circuit")); ++i; }
         else if (k == L"--switch") { a.switches = Narrow(need(i, L"--switch")); ++i; }
         else Fail("unknown argument " + Narrow(k));
     }
@@ -271,7 +273,10 @@ int Run(const fs::path& exeDir)
     renderer.Init(window.Handle(), rd);
 
     double t = NowSeconds();
-    SceneGeometry scene = BuildScene(cfg);
+    if (!args.dropCircuit.empty() && !args.shotMode) Fail("--drop-circuit requires a fixed-time capture");
+    const uint32_t droppedCircuit = args.dropCircuit.empty() ? 0u : LightCircuitFromName(args.dropCircuit);
+    if (droppedCircuit == LIGHT_CHANNEL_HERO) settings.heroSwitch = 0.0f;
+    SceneGeometry scene = BuildScene(cfg, droppedCircuit);
     Log("BuildScene: %zu vertices, %zu triangles, %zu lights, %zu markers in %.0f ms", scene.mesh.vertices.size(),
         scene.mesh.indices.size() / 3, scene.lights.size(), scene.markers.size(), (NowSeconds() - t) * 1000.0);
     for (uint32_t idx : scene.mesh.indices)

@@ -15,6 +15,7 @@
 //   extra.y     rain-streak amount 0..1 (runoff accumulated down the surface from the ledges)
 //   uv.y        height above the plinth top (m), uv.x a horizontal coordinate (m)
 #include "geometry/scenery_parts.h"
+#include "shared/light_desc.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -1010,7 +1011,7 @@ void BuildStatue(const Config& cfg, const ScenerySite& site, MeshBuilder& b, Sce
         float3 col = cfg.Vec3("statue", "light_color", {0.75f, 0.85f, 1.0f});
         L.color = col;
         L.intensity = cfg.Num("statue", "light_intensity", 4.5f);
-        L.flickerChannel = -1.0f;
+        L.routing = LightRouting(LIGHT_CHANNEL_STREET, -1, false);
         scene.lights.push_back(L);
     }
 

@@ -30,6 +30,7 @@
 // Box yaw follows the geometry track's Xform::RotY: local +X maps to world (cos a, 0, -sin a), local +Z to
 // (sin a, 0, cos a). Output is deterministic: no timings unless --timing, BuildScene's own stdout is muted.
 #include "config.h"
+#include "shared/light_desc.h"
 #include "interfaces.h"
 
 #include <algorithm>
@@ -1447,7 +1448,7 @@ bool ExportScene(const SceneGeometry& s, const std::string& path)
         const sw::PointLight& l = s.lights[i];
         std::fprintf(f, "    {\"pos\": %s, \"range\": %.3f, \"intensity\": %.3f, \"indoor\": %.0f, \"shadowSlot\": %.0f, "
                         "\"flicker\": %.0f}%s\n", JsonV(l.pos).c_str(), l.range, l.intensity, l.indoor, l.shadowSlot,
-                     l.flickerChannel, i + 1 < s.lights.size() ? "," : "");
+                     static_cast<double>(sw::LightFlickerChannel(l)), i + 1 < s.lights.size() ? "," : "");
     }
     std::fprintf(f, "  ],\n  \"layoutBoxes\": [\n");
     for (size_t i = 0; i < s.layoutBoxes.size(); ++i)

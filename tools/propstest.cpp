@@ -19,6 +19,7 @@
 //   props_lamp.bmp        one lamp close up
 // Exit code: 0 ok, 1 validation failure, 2 setup error.
 #include "geometry/block_gen.h"
+#include "shared/light_desc.h"
 #include "geometry/mesh_builder.h"
 #include "geometry/scenery_parts.h"
 #include "interfaces.h"
@@ -337,7 +338,7 @@ void Overlay(const View& v, Image& im, const SceneGeometry& props)
     {
         int x, y;
         Project(v, im, ToV(l.pos), x, y);
-        V3 c = l.flickerChannel >= 0 ? V3{0.2f, 1.0f, 1.0f} : V3{1.0f, 0.85f, 0.2f};
+        V3 c = static_cast<float>(LightFlickerChannel(l)) >= 0 ? V3{0.2f, 1.0f, 1.0f} : V3{1.0f, 0.85f, 0.2f};
         for (int dy = -2; dy <= 2; ++dy)
             for (int dx = -2; dx <= 2; ++dx)
                 if (std::abs(dx) == 2 || std::abs(dy) == 2) im.Put(x + dx, y + dy, c);
@@ -467,9 +468,9 @@ int main(int argc, char** argv)
     for (size_t i = 0; i < props.lights.size(); ++i)
     {
         const PointLight& l = props.lights[i];
-        if (l.flickerChannel == 1.0f) ++flick1;
-        else if (l.flickerChannel >= 0.0f && l.flickerChannel != static_cast<float>(LIGHT_CHANNEL_STREET))
-            rep.Add(true, "light_flicker", "light %zu channel %.1f (want 1 or the street circuit)", i, l.flickerChannel);
+        if (static_cast<float>(LightFlickerChannel(l)) == 1.0f) ++flick1;
+        else if (LightFlickerChannel(l) >= 0)
+            rep.Add(true, "light_flicker", "light %zu channel %.1f (want 1 or the street circuit)", i, static_cast<float>(LightFlickerChannel(l)));
         if (std::fabs(l.range - rangeCfg) > 1e-4f || std::fabs(l.intensity - intCfg) > 1e-4f)
             rep.Add(true, "light_settings", "light %zu range %.2f intensity %.2f", i, l.range, l.intensity);
         if (std::fabs(l.color.x - 1.0f) > 1e-4f || std::fabs(l.color.y - 0.5f) > 1e-4f || std::fabs(l.color.z - 0.15f) > 1e-4f)
@@ -488,7 +489,7 @@ int main(int argc, char** argv)
         float d = std::hypot(p.x - site.playground.x, p.z - site.playground.z);
         nearestPlay = std::min(nearestPlay, d);
         std::printf("  lamp %zu: light (%.2f, %.2f, %.2f) ch %.0f, %.1f m from playground\n", i, p.x, p.y, p.z,
-                    props.lights[i].flickerChannel, d);
+                    static_cast<float>(LightFlickerChannel(props.lights[i])), d);
         for (size_t j = i + 1; j < props.lights.size(); ++j)
         {
             V3 q = ToV(props.lights[j].pos);
