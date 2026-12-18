@@ -155,7 +155,106 @@ Request (coordinator): put the controller behind one interface, add `STALWART_PL
   After that, `check_pr --track engine --head WORKTREE` lists only `CMakeLists.txt` for the engine. That file has the agreed `include(src/engine/platform.cmake)` line, plus `${SW_PLATFORM_*}` in place of `xinput` on the `stalwart` target. The coordinator lands it.
 - `src/interfaces.h`: the `InputState` comment still says "XInput, first connected pad". It is still true for the PC build. Change it only if the GDK work resumes.
 
+## Mirrored puddles: the engine half (2026-12-18, claude-3, branch `engine/ppr-passes`)
+
+This adds pixel-projected reflection in one water disc (`docs/design/puddles-ppr.md`, "Passes" 2–5), on top of street's `PuddlePlane` records (#38) and specular's HDR alpha tags and `StillWaterSky` (#39).
+
+### What
+- **Format gate (`CheckPprSupport`).** It needs `TypedUAVLoadAdditionalFormats`, typed UAV load and store on RGBA16_FLOAT, and atomic min/max on R32_UINT. If any is missing, the feature stays off and the log says why, once. The RTX 5070 supports all of them.
+- **Resources.** SceneHDR gets `ALLOW_UNORDERED_ACCESS` only when PPR is enabled at renderer creation, so the default build creates exactly the resource it did before. The winner map is R32_UINT at `PprGridDim(w) × PprGridDim(h)`: 800×450 at 1600×900 (1.44 MB), 1920×1080 at 4K (8.29 MB). Its UAV is in slot 24 and its SRV in slot 25, the HDR UAV in slot 26, plus one CPU-only descriptor for `ClearUnorderedAccessViewUint`. A size whose map does not fit `PprGridSupported` turns PPR off for that size only. Resize (F11) resets the map with the other size-dependent resources after `WaitIdle` and recreates it.
+- **Pipelines.** `reflect_plane.ProjectCS` and `ResolveCS` run on the existing root signature. The b0 constants and b1 root constants are bound again with the compute calls (pass ids 8 and 9).
+- **Frame order and states (`RecordPpr`), between sky and transparent:**
+  1. Unbind the render targets. HDR goes from RENDER_TARGET to shader resource, depth from DEPTH_WRITE to shader resource.
+  2. Clear the map (in UNORDERED_ACCESS) to `PPR_KEY_EMPTY`, then a UAV barrier.
+  3. Dispatch `ProjectCS`, one thread per map texel.
+  4. The map goes from UAV to shader resource; this transition orders the resolve after every `InterlockedMin`. HDR goes from shader resource to UAV.
+  5. Dispatch `ResolveCS` over `resolveBounds` only.
+  6. HDR back to RENDER_TARGET, depth back to DEPTH_WRITE, the map back to UAV for the next frame's clear. Rebind the scene's targets, then the transparent pass.
+- **Timers.** The two new timers sit between "sky" and "transparent": "ppr project" (clear plus project) and "ppr resolve". When PPR is off they are recorded empty and read 0.
+- **`ProjectCS`.** It uses only `ppr_shared.h` rules:
+  - the representative pixel is picked from depth alone (`PprSourceValid`, `PprFootprintMask`, `PprPickRepresentative`), then dropped if its tag says emitter;
+  - the point is mirrored with `PprReflectY` and kept only if `PprSegmentHitsDisc`;
+  - it is projected with `viewProj`; w ≤ 0 and destinations outside the receiver rectangle are rejected;
+  - the key is `InterlockedMin(PprPackKey(PprDepthRank(w), block))`.
+- **`ResolveCS`.** It works on receiver-tagged pixels only. Each one must also reconstruct onto the plane, inside the disc, within a depth-derived tolerance (1 cm + 2e-5·d² m).
+  - **Hole repair:** an empty cell takes a key from its 3×3 neighbours. Within 20 ranks (about 7 % in distance) the nearest wins; across a larger gap the farther one wins, so a hole never thickens a pole. Confidence for a repaired cell is 0.8.
+  - **Source pixel:** the resolve repeats the depth-only pick on the source block, then fades with `PprEdgeFade`.
+  - **Composite:** `HDR.rgb = max(HDR.rgb + conf · weight · (reflected − StillWaterSky(V)), 0)`.
+  - **Debug view:** `--debug-view ppr_confidence` paints receivers green (own cell), yellow (repaired) or red (no source; the sky stays).
+- **CPU side (`src/engine/ppr_frame.h`, header-only).** Three functions:
+  - `ParsePprArg` reads `--ppr <plane-id>|off`, a new flag that overrides `[ppr]` for one run and is logged once. It lets one build be timed off and on through `review/perf/variants/<name>/args.txt`.
+  - `FindPuddlePlane` looks up the plane.
+  - `BuildPprFrame` fills `FrameConstants.ppr`: `planeDisc` from the record, `resolveBounds` (the disc's square projected, with 1 px of margin), and `pprGrid`. It returns all zero, so PPR is skipped, in these cases: no plane, renderer not ready, the material-isolation debug views, the camera at or below the water, or all corners behind the camera. If only some corners are behind the camera, the rectangle is the whole frame.
+
+### Byte-identical gate (PPR off)
+`lookdiff.py` at 1600×900 compares the final build with `--ppr off` against main 8607491 (`review/perf/look_ppr_passes/look.json`, `run_ppr_passes2.log`). `street_porch`, `entrance_approach`, `hero_closeup`, `interior_living` and `qa_gothic_facade_halo` all show max 0 and 0.0000 % changed. The coordinator re-renders all 21 review views.
+
+### Captures (PPR on, `--ppr entrance_2_approach`, 1600×900)
+- **Changed views, on against main:** `entrance_approach` 0.44 % of pixels (max 22), `qa_gothic_facade_halo` 0.23 % (max 14). Every changed pixel is inside the puddle; the bounding boxes are (1199, 599)–(1436, 681) and (1195, 825)–(1340, 899).
+- **Unchanged views:** `street_porch` (the puddle is behind that camera, so the frame skips), `hero_closeup` and `interior_living`. I added no `[view.ppr_*]`: view sections are not engine-owned.
+- **The puddle seen toward the door** (`--camera 14.2,1.7,-13.2,9.6,0.4,-4.3,60`, `review/engine/ppr/smoke_{off,on,conf}.png`, 3× crops `crop_*.png`):
+  - The water shows the rusty door upside down, the canopy-lit wall beside it, the teal canopy post and the dark edges of the doorway.
+  - The street-lamp glint above the puddle is unchanged.
+  - Nothing reflects outside the disc's rim.
+  - Brightness in sRGB: the door reads 176/134/86 in the scene and 96/67/48 in the reflection; the lit wall 193/173/148 against 135/109/82. That is about 0.26 in linear light, which is water's Fresnel at about 12° above the surface.
+  - `ppr_confidence`: almost all green, a few thin yellow (repaired) streaks, and one red speck.
+- **A 15° zoom on the same puddle** (`zoom_*.png`): the disc is all red, because the facade it would mirror is above the frame. The water keeps the sky and the image is identical to off. This is the screen-space limit, and it degrades the way the design intends.
+- **What I looked for and did not see:** reflection outside the disc, a sliver through foreground geometry, a doubled bulb (emitters are dropped). Popping in a moving camera is not checked: these are fixed-time stills.
+
+### Timing (`perfab.py`, RTX 5070, 3 views × 5 interleaved runs × 30 warm-up frames, idle-gated; `review/perf/ab/ppr_passes_{1600x900,3840x2160}.json`, `run_ppr_passes2.log`)
+GPU "passes total" in ms (medians), the paired on−off delta, and the two PPR timers when on:
+
+| 1600×900 | main | off | on | on − off | off − main | project + resolve |
+|---|---:|---:|---:|---:|---:|---:|
+| `street_porch` | 1.910 | 2.053 | 2.056 | +0.019 | +0.143 | 0.000 + 0.000 (skipped) |
+| `entrance_approach` | 2.103 | 2.102 | 2.085 | −0.008 | −0.005 | 0.016 + 0.004 |
+| `qa_gothic_facade_halo` | 1.991 | 2.170 | 2.100 | −0.083 | +0.181 | 0.016 + 0.004 |
+| all 15 pairs | | | | **−0.008** (mean −0.021) | +0.028 (mean +0.067) | |
+
+| 3840×2160 | main | off | on | on − off | off − main | project + resolve |
+|---|---:|---:|---:|---:|---:|---:|
+| `street_porch` | 5.549 | 5.589 | 5.577 | −0.012 | +0.018 | 0.000 + 0.000 (skipped) |
+| `entrance_approach` | 5.830 | 5.785 | 5.976 | **+0.312** | −0.190 | 0.062 + 0.006 |
+| `qa_gothic_facade_halo` | 6.169 | 6.179 | 6.269 | +0.090 | −0.052 | 0.061 + 0.005 |
+| all 15 pairs | | | | **+0.060** (mean +0.123) | −0.037 (mean −0.072) | |
+
+- **Budget (≤ 0.20 ms incremental at 1600×900): met.**
+  - The two passes' own timestamps sum to 0.020 ms.
+  - The pooled paired median of the whole frame is −0.008 ms.
+  - The worst single view at 900p is `street_porch` at +0.019 ms, a frame that runs nothing.
+- **4K:** the passes cost 0.067 ms. The projection is 1920×1080 threads with 4 depth loads each; the resolve covers only the puddle's rectangle.
+- **Miss:** `entrance_approach` at 4K has a paired total median of +0.312 ms, while its two timers sum to 0.068 ms. The difference is beyond what the passes themselves record. The off−main column moves by up to ±0.19 ms with no PPR work at all, so I read it as noise, but I have not proven that. It is the number to re-check with more runs.
+- **Worst case of the full-frame fallback:** an earlier staging of this branch resolved the whole frame whenever any corner was behind the camera (`review/perf/ab/old_stage/`). That cost 0.078 ms for the resolve at 4K and 0.015 ms at 900p on `street_porch`. The final code skips frames where all four corners are behind the camera; the full frame remains only when some corners are behind.
+
+### Tests
+- `pprframetest` (new, engine, `[test.pprframetest]`) runs 17 checks:
+  - `--ppr`: off, an id, an empty value;
+  - the plane lookup, including that an empty id never matches;
+  - every skip rule;
+  - 2,000 seeded cameras around `entrance_2_approach`, at 1600×900, 3840×2160 and 1279×721, against an independent double-precision pinhole camera (no DirectXMath). Every visible disc point (rim every 2°, 3 inner rings) lies inside `resolveBounds`, and a disc wholly on screen gets at most 3× its own box. 1,949 of the cameras see the disc; 49 get a full-frame rectangle.
+- **Mutation self-check** (each fault reverted):
+  - the projected square at half the radius: 1 failure, "every visible disc point lies inside resolveBounds";
+  - never skipping a disc behind the camera: 1 failure.
+- `run_tests` 20/20. Build `build-ppr-passes` with 0 warnings.
+
+### References
+- Cichocki, *Optimized pixel-projected reflections for planar reflectors*, SIGGRAPH 2017 Advances (https://advances.realtimerendering.com/s2017/PixelProjectedReflectionsAC_v_1.92_withNotes.pdf): scatter through the plane with `InterlockedMin` so the nearest source wins regardless of thread order, then a resolve that fills holes from neighbours. I kept its two-pass shape and the coverage limits (on-screen sources only).
+- Microsoft, *Typed unordered access view loads* (https://learn.microsoft.com/en-us/windows/win32/direct3d12/typed-unordered-access-view-loads): loading RGBA16_FLOAT through a typed UAV is optional beyond a small set of formats and must be checked with `D3D12_FEATURE_FORMAT_SUPPORT` (`UAV_TYPED_LOAD`). That is the gate in `CheckPprSupport`.
+- Microsoft, `ID3D12GraphicsCommandList::ClearUnorderedAccessViewUint` (https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-clearunorderedaccessviewuint): it needs the UAV both in the shader-visible heap (GPU handle) and in a non-shader-visible heap (CPU handle). Hence `pprCpuHeap_`.
+- Génin, *Screen space planar reflections in Ghost Recon Wildlands* (https://remi-genin.github.io/posts/screen-space-planar-reflections-in-ghost-recon-wildlands/): at a hole, prefer the farther neighbour so foreground objects do not grow. My fill rule takes that idea, with the nearest kept when depths agree.
+
+### Not verified
+- **Debug layer.** It is enabled when the SDK layers exist, but its messages go to the debugger, not to `stalwart.log`. No validation output was read, so the barrier sequence is checked by reading and by correct images only.
+- **F11 leaks.** No repeated-toggle memory measurement. Resize resets and recreates the map by reading only; no VRAM counter was compared.
+- **Motion.** No moving camera: popping and shimmer across a walk are not reviewed.
+- **Resolution coverage.** Odd sizes are covered by `pprframetest` but were not rendered.
+- **The 4K miss above.**
+
+**Task log:** 2026-12-18 13:35 CT · claude-3 · engine · mirrored puddles: format gate, HDR UAV, winner map, ProjectCS/ResolveCS, barriers, timers, `ppr_confidence`, `--ppr`, `pprframetest`; enabled on `entrance_2_approach` · off byte-identical 5/5 views; passes 0.020 ms at 900p and 0.067 ms at 4K; pooled on−off −0.008 ms at 900p; pprframetest 17/17 with 2 mutations caught; run_tests 20/20
+
 ## Restart point
+
+**Mirrored puddles (2026-12-18):** two local commits on `engine/ppr-passes` (`../stalwart-ppr-passes`), not pushed. Variants `ppr_base`, `ppr_off` and `ppr_on` (`args.txt`) are in `review/perf/variants/` of the shared tree. Re-check the 4K `entrance_approach` delta with more runs.
 
 **The GDK port is paused at phase 1 by the owner's decision (PC only, 2026-12-17).** The win32 build is done and measured (table above), and nothing is half-edited.
 
@@ -173,6 +272,6 @@ To resume the GDK later (only if the owner asks):
 
 ## Ingenuity
 
-- **Reuse:** one mapping feeds every platform. `pad_map.h` (`PadState` + `PadMapper`) is the only place dead zones, curves, edges and bindings live. A back end is a pure translation (`PadStateFromXInput`) plus a reader, so a later GameInput back end cannot drift from XInput's feel. The same header-only file lets `tools/padtest.cpp` run the new mapping beside the verbatim legacy code without the engine. The engine's capture mode (`--shot`/`--time`/`--out`) proved the split changed no pixel; `tools/rendertest.py` and the review tools rest on that mode too.
-- **Shortcut:** avoided the usual port shortcut of `#ifdef` blocks scattered through the engine. The platform split is whole files chosen in `platform.cmake`, and no engine file tests a platform macro. A default configure never touches the GDK. I also did not trust "byte-identical" against a moving tree: both exes rendered from one copied shader folder, because other agents were editing shaders between builds. Where it breaks: padtest proves the mapping, not the 2 s slot-rescan timing, which moved unchanged but is checked only by reading. No physical pad was moved through the new path.
-- **How did they:** `padtest` compares 6,170,017 frames of legacy against new code in 0.6 s: max diff 3.58e-7, 0 button mismatches. Two planted faults prove it bites: swapped LB/RB fails, and the wrong right-stick dead zone fails with diff 0.0171. Before the owner paused the GDK work, the same split rendered the same sha256 on `gdk_desktop` in 4/4 captures. Startup still decodes the 12 PNGs and the sky HDR on up to 8 threads during device creation (about 0.93 s).
+- **Reuse:** one mapping feeds every platform. `pad_map.h` (`PadState` + `PadMapper`) is the only place dead zones, curves, edges and bindings live. A back end is a pure translation (`PadStateFromXInput`) plus a reader, so a later GameInput back end cannot drift from XInput's feel. The same header-only file lets `tools/padtest.cpp` run the new mapping beside the verbatim legacy code without the engine. The engine's capture mode (`--shot`/`--time`/`--out`) proved the split changed no pixel; `tools/rendertest.py` and the review tools rest on that mode too. Mirrored puddles: one depth-only pick (`PprRepresentative`, from `ppr_shared.h`) serves both passes, so the map stores 32 bits per block and the resolve recovers the exact source pixel without a second buffer. The swap subtracts specular's own `StillWaterSky`, so the street's record, the specular weight and the engine's passes meet in one equation. `BuildPprFrame` is header-only, so the engine and `pprframetest` run the same code. The new `--ppr` flag, with per-variant `args.txt`, times any build off and on without a rebuild.
+- **Shortcut:** avoided the usual port shortcut of `#ifdef` blocks scattered through the engine. The platform split is whole files chosen in `platform.cmake`, and no engine file tests a platform macro. A default configure never touches the GDK. I also did not trust "byte-identical" against a moving tree: both exes rendered from one copied shader folder, because other agents were editing shaders between builds. Where it breaks: padtest proves the mapping, not the 2 s slot-rescan timing, which moved unchanged but is checked only by reading. No physical pad was moved through the new path. Mirrored puddles: reflections come from the screen only, so what is off screen or hidden falls back to the sky. Where it breaks: zoomed in on a puddle, the facade it should show is above the frame and the water shows sky (`zoom_on.png`). A camera standing at the disc's edge resolves the whole frame (4K: 0.078 ms). The reflected colour carries the fog of the source's own sightline, not the mirrored path.
+- **How did they:** `padtest` compares 6,170,017 frames of legacy against new code in 0.6 s: max diff 3.58e-7, 0 button mismatches. Two planted faults prove it bites: swapped LB/RB fails, and the wrong right-stick dead zone fails with diff 0.0171. Before the owner paused the GDK work, the same split rendered the same sha256 on `gdk_desktop` in 4/4 captures. Startup still decodes the 12 PNGs and the sky HDR on up to 8 threads during device creation (about 0.93 s). Mirrored puddles: the passes cost what their timers say: 0.020 ms at 900p and 0.067 ms at 4K. The disc rectangle is checked against an independent pinhole camera on 2,000 seeded cameras, and two planted faults fail that test.

@@ -1,5 +1,6 @@
 // renderer.cpp - D3D12 implementation of the Stalwart frame.
 #include "renderer.h"
+#include "shared/ppr_shared.h"
 #include <DirectXMath.h>
 #include <algorithm>
 #include <cfloat>
@@ -162,9 +163,34 @@ void Renderer::Init(HWND hwnd, const RendererDesc& desc)
     timingSum_.gpuAvailable = timestampPeriodMs_ > 0;
 
     CreateRootSignature();
+    pprSupported_ = desc_.ppr && CheckPprSupport();
     CreatePipelines();
     CreateShadowMap();
     CreateSizeDependent();
+}
+
+// The format gate of "Formats and nominal allocation": the resolve loads and stores SceneHDR (RGBA16_FLOAT) through a
+// typed UAV, and the projection uses InterlockedMin on an R32_UINT UAV. Typed UAV loads of RGBA16_FLOAT are optional
+// (Microsoft, "Typed unordered access view loads"), so the check is per format, not per feature level.
+bool Renderer::CheckPprSupport()
+{
+    D3D12_FEATURE_DATA_D3D12_OPTIONS opt = {};
+    device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &opt, sizeof(opt));
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT hdr = {kHdrFormat, {}, {}};
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT map = {DXGI_FORMAT_R32_UINT, {}, {}};
+    const bool hdrOk = SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &hdr, sizeof(hdr))) &&
+                       (hdr.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) && (hdr.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE);
+    const bool mapOk = SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &map, sizeof(map))) &&
+                       (map.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) && (map.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) &&
+                       (map.Support2 & D3D12_FORMAT_SUPPORT2_UAV_ATOMIC_UNSIGNED_MIN_OR_MAX);
+    if (!opt.TypedUAVLoadAdditionalFormats || !hdrOk || !mapOk)
+    {
+        Log("ppr: off: the device lacks typed UAV %s (additional formats %d, RGBA16_FLOAT %d, R32_UINT %d)",
+            "load/store or atomic min", static_cast<int>(opt.TypedUAVLoadAdditionalFormats), hdrOk ? 1 : 0, mapOk ? 1 : 0);
+        return false;
+    }
+    Log("ppr: typed UAV load/store on RGBA16_FLOAT and atomic min on R32_UINT supported; mirrored puddles on");
+    return true;
 }
 
 void Renderer::CreateDevice()
@@ -394,6 +420,21 @@ void Renderer::CreatePipelines()
     d.PS = {bloomPs.data(), bloomPs.size()};
     d.RTVFormats[0] = kHdrFormat;
     build(d, psoBloom_, "bloom");
+
+    // Mirrored puddles: compute on the same root signature (both parameters are visible to all stages).
+    if (pprSupported_)
+    {
+        auto buildCs = [&](const wchar_t* file, ComPtr<ID3D12PipelineState>& pso, const char* what) {
+            auto cs = LoadShader(file);
+            D3D12_COMPUTE_PIPELINE_STATE_DESC c = {};
+            c.pRootSignature = rootSig_.Get();
+            c.CS = {cs.data(), cs.size()};
+            HRESULT hr = device_->CreateComputePipelineState(&c, IID_PPV_ARGS(&pso));
+            if (FAILED(hr)) Fail(std::string("compute pipeline '") + what + "': " + HrText(hr));
+        };
+        buildCs(L"reflect_plane.ProjectCS", psoPprProject_, "ppr project");
+        buildCs(L"reflect_plane.ResolveCS", psoPprResolve_, "ppr resolve");
+    }
 }
 
 void Renderer::CreateShadowMap()
@@ -459,7 +500,11 @@ void Renderer::CreateSizeDependent()
     }
 
     D3D12_HEAP_PROPERTIES def = HeapProps(D3D12_HEAP_TYPE_DEFAULT);
-    D3D12_RESOURCE_DESC hd = Tex2DDesc(kHdrFormat, width_, height_, 1, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+    // The UAV flag only while mirrored puddles can run (step 0 measured no cost from the flag alone, but the default
+    // build keeps today's resource exactly).
+    const D3D12_RESOURCE_FLAGS hdrFlags = pprSupported_ ? D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+                                                        : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    D3D12_RESOURCE_DESC hd = Tex2DDesc(kHdrFormat, width_, height_, 1, hdrFlags);
     D3D12_CLEAR_VALUE hcv = {};
     hcv.Format = kHdrFormat;
     SW_CHECK(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &hd, kSrvState, &hcv, IID_PPV_ARGS(&hdr_)));
@@ -501,6 +546,53 @@ void Renderer::CreateSizeDependent()
     sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     sv.Texture2D.MipLevels = 1;
     device_->CreateShaderResourceView(depth_.Get(), &sv, SrvCpu(SLOT_SCENE_DEPTH));
+    CreatePprSizeDependent();
+}
+
+// The winner map and the two UAVs for the current size. A size whose map does not fit the key turns the feature off
+// for that size only (logged); the next resize tries again.
+void Renderer::CreatePprSizeDependent()
+{
+    pprReady_ = false;
+    pprMap_.Reset();
+    if (!pprSupported_) return;
+    if (!PprGridSupported(width_, height_, PPR_SCALE))
+    {
+        Log("ppr: off at %ux%u: a %ux%u winner map exceeds the key's %u blocks", width_, height_, PprGridDim(width_, PPR_SCALE),
+            PprGridDim(height_, PPR_SCALE), PPR_MAX_BLOCKS);
+        return;
+    }
+    pprGridW_ = PprGridDim(width_, PPR_SCALE);
+    pprGridH_ = PprGridDim(height_, PPR_SCALE);
+    D3D12_HEAP_PROPERTIES def = HeapProps(D3D12_HEAP_TYPE_DEFAULT);
+    D3D12_RESOURCE_DESC md = Tex2DDesc(DXGI_FORMAT_R32_UINT, pprGridW_, pprGridH_, 1, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    SW_CHECK(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &md, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                              IID_PPV_ARGS(&pprMap_)));
+    pprMap_->SetName(L"PprWinnerMap");
+
+    D3D12_UNORDERED_ACCESS_VIEW_DESC mu = {};
+    mu.Format = DXGI_FORMAT_R32_UINT;
+    mu.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+    device_->CreateUnorderedAccessView(pprMap_.Get(), nullptr, &mu, SrvCpu(SLOT_PPR_INDEX_UAV));
+    if (!pprCpuHeap_)
+    {
+        D3D12_DESCRIPTOR_HEAP_DESC hd = {};
+        hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        hd.NumDescriptors = 1;
+        SW_CHECK(device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&pprCpuHeap_)));
+    }
+    device_->CreateUnorderedAccessView(pprMap_.Get(), nullptr, &mu, pprCpuHeap_->GetCPUDescriptorHandleForHeapStart());
+    D3D12_SHADER_RESOURCE_VIEW_DESC ms = {};
+    ms.Format = DXGI_FORMAT_R32_UINT;
+    ms.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    ms.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    ms.Texture2D.MipLevels = 1;
+    device_->CreateShaderResourceView(pprMap_.Get(), &ms, SrvCpu(SLOT_PPR_INDEX_SRV));
+    D3D12_UNORDERED_ACCESS_VIEW_DESC hu = {};
+    hu.Format = kHdrFormat;
+    hu.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+    device_->CreateUnorderedAccessView(hdr_.Get(), nullptr, &hu, SrvCpu(SLOT_SCENE_HDR_UAV));
+    pprReady_ = true;
 }
 
 void Renderer::Resize(uint32_t width, uint32_t height)
@@ -513,6 +605,7 @@ void Renderer::Resize(uint32_t width, uint32_t height)
     hdr_.Reset();
     for (auto& b : bloom_) b.Reset();
     depth_.Reset();
+    pprMap_.Reset();
     captureBuffer_.Reset();
     SW_CHECK(swapchain_->ResizeBuffers(kFrames, width, height, kBackbufferFormat, 0));
     width_ = width;
@@ -912,6 +1005,22 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     list_->DrawInstanced(3, 1, 0, 0);
     stamp();
 
+    // Passes 8-9: mirrored puddles between sky and transparent (stamps "ppr project", "ppr resolve" either way).
+    if (pprReady_ && frame.ppr.pprGrid.w != 0u)
+    {
+        RecordPpr(frame, cb, stamp);
+        // Back to the scene's targets for the transparent pass.
+        list_->OMSetRenderTargets(1, &hdrRtv, FALSE, &depthDsv);
+        list_->SetGraphicsRootSignature(rootSig_.Get());
+        list_->SetGraphicsRootConstantBufferView(0, cb);
+        setViewport(width_, height_);
+    }
+    else
+    {
+        stamp();
+        stamp();
+    }
+
     // Pass 6: transparent surfaces over the lit frame (no depth write).
     if (transparentCount_)
     {
@@ -993,6 +1102,54 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     if (hr != DXGI_STATUS_OCCLUDED) CheckDeviceRemoved(hr, "Present");
     Signal(slot);
     timingPending_[slot] = measure;
+}
+
+// Mirrored puddles, "Passes" 2-5 of docs/design/puddles-ppr.md. Enters with HDR as RENDER_TARGET, depth as DEPTH_WRITE
+// and the map as UNORDERED_ACCESS, and leaves them in the same states.
+//   clear:   the map (UAV) to PPR_KEY_EMPTY; UAV barrier.
+//   project: HDR and depth as shader resources, the map as UAV (InterlockedMin). "ppr project" covers clear + project.
+//   resolve: map -> shader resource (the transition orders it after the projection), HDR -> UAV (in-place, receivers
+//            only), depth stays a shader resource.
+//   restore: HDR -> RENDER_TARGET, depth -> DEPTH_WRITE, map -> UNORDERED_ACCESS for the next frame's clear.
+void Renderer::RecordPpr(const FrameConstants& frame, D3D12_GPU_VIRTUAL_ADDRESS cb, const std::function<void()>& stamp)
+{
+    list_->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+    Transition(hdr_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kSrvState);
+    Transition(depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kSrvState);
+    FlushBarriers();
+
+    const D3D12_GPU_DESCRIPTOR_HANDLE gpuStart = srvHeap_->GetGPUDescriptorHandleForHeapStart();
+    D3D12_GPU_DESCRIPTOR_HANDLE mapGpu = gpuStart;
+    mapGpu.ptr += static_cast<UINT64>(SLOT_PPR_INDEX_UAV) * srvStride_;
+    const UINT empty[4] = {PPR_KEY_EMPTY, PPR_KEY_EMPTY, PPR_KEY_EMPTY, PPR_KEY_EMPTY};
+    list_->ClearUnorderedAccessViewUint(mapGpu, pprCpuHeap_->GetCPUDescriptorHandleForHeapStart(), pprMap_.Get(), empty, 0, nullptr);
+    D3D12_RESOURCE_BARRIER uav = {};
+    uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    uav.UAV.pResource = pprMap_.Get();
+    list_->ResourceBarrier(1, &uav);
+
+    list_->SetComputeRootSignature(rootSig_.Get());
+    list_->SetComputeRootConstantBufferView(0, cb);
+    const DrawConstants dc = {8, 0, 0, 0};
+    list_->SetComputeRoot32BitConstants(1, 4, &dc, 0);
+    list_->SetPipelineState(psoPprProject_.Get());
+    list_->Dispatch((pprGridW_ + PPR_GROUP_X - 1) / PPR_GROUP_X, (pprGridH_ + PPR_GROUP_Y - 1) / PPR_GROUP_Y, 1);
+    stamp();
+
+    Transition(pprMap_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kSrvState);
+    Transition(hdr_.Get(), kSrvState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    FlushBarriers();
+    const uint4 rb = frame.ppr.resolveBounds;
+    const uint32_t rw = rb.z > rb.x ? rb.z - rb.x : 0u, rh = rb.w > rb.y ? rb.w - rb.y : 0u;
+    const DrawConstants rc = {9, 0, 0, 0};
+    list_->SetComputeRoot32BitConstants(1, 4, &rc, 0);
+    list_->SetPipelineState(psoPprResolve_.Get());
+    if (rw && rh) list_->Dispatch((rw + PPR_GROUP_X - 1) / PPR_GROUP_X, (rh + PPR_GROUP_Y - 1) / PPR_GROUP_Y, 1);
+    Transition(hdr_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    Transition(depth_.Get(), kSrvState, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    Transition(pprMap_.Get(), kSrvState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    FlushBarriers();
+    stamp();
 }
 
 void Renderer::ReadCapture(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height, size_t& rowPitch)

@@ -7,6 +7,7 @@
 //     [--view NAME]                                camera from [view.NAME] in scene.cfg (inspection views)
 //     [--camera ex,ey,ez,tx,ty,tz[,fov]]           explicit camera (world metres)
 //     [--hero 0|1]                                 force the hero window lamp off or on
+//     [--ppr PLANE|off]                            mirrored puddles on that SceneGeometry::PuddlePlane id, or off
 #include "common.h"
 #include "frame_setup.h"
 #include "image_io.h"
@@ -43,6 +44,7 @@ struct Args
     int debugLight = -1;     // --debug-light INDEX into SceneGeometry::lights
     std::string dropCircuit; // fixed-time reference capture only
     std::string switches;    // --switch living=0,street=1
+    std::string ppr;         // --ppr <PuddlePlane id> | off (overrides [ppr] enabled and plane)
 };
 
 bool g_interactive = false;  // windowed mode: also show errors in a message box
@@ -103,6 +105,7 @@ Args ParseArgs()
         else if (k == L"--debug-light") { a.debugLight = toInt(need(i, L"--debug-light"), "--debug-light"); ++i; }
         else if (k == L"--drop-circuit") { a.dropCircuit = Narrow(need(i, L"--drop-circuit")); ++i; }
         else if (k == L"--switch") { a.switches = Narrow(need(i, L"--switch")); ++i; }
+        else if (k == L"--ppr") { a.ppr = Narrow(need(i, L"--ppr")); ++i; }
         else Fail("unknown argument " + Narrow(k));
     }
     LocalFree(argv);
@@ -244,6 +247,11 @@ int Run(const fs::path& exeDir)
 
     EngineSettings settings = ReadEngineSettings(cfg);
     if (!args.switches.empty()) ApplySwitchArg(settings, args.switches);
+    if (!args.ppr.empty())
+    {
+        ApplyPprArg(settings, args.ppr);
+        Log("--ppr %s: [ppr] enabled = %d, plane = %s", args.ppr.c_str(), settings.pprEnabled ? 1 : 0, settings.pprPlane.c_str());
+    }
     if (!args.debugView.empty()) settings.debugView = DebugViewFromName(args.debugView);
     settings.debugLight = args.debugLight;
     if (settings.debugView != DEBUG_OFF || settings.debugLight >= 0)
@@ -269,6 +277,7 @@ int Run(const fs::path& exeDir)
     rd.lampShadowDepthBias = settings.lampShadowDepthBias;
     rd.lampShadowSlopeBias = settings.lampShadowSlopeBias;
     rd.vsync = !args.shotMode && !args.noVsync;
+    rd.ppr = settings.pprEnabled;
     Renderer renderer;
     renderer.Init(window.Handle(), rd);
 
@@ -281,6 +290,25 @@ int Run(const fs::path& exeDir)
         scene.mesh.indices.size() / 3, scene.lights.size(), scene.markers.size(), (NowSeconds() - t) * 1000.0);
     for (uint32_t idx : scene.mesh.indices)
         if (idx >= scene.mesh.vertices.size()) Fail("BuildScene returned an index out of range");
+    // Mirrored puddles: the one active plane ([ppr] plane, a SceneGeometry::PuddlePlane id).
+    const SceneGeometry::PuddlePlane* pprPlane = settings.pprEnabled ? FindPuddlePlane(scene, settings.pprPlane) : nullptr;
+    if (settings.pprEnabled)
+    {
+        if (pprPlane)
+            Log("ppr: plane %s at (%.3f, %.4f, %.3f), radius %.3f m%s", pprPlane->id.c_str(), pprPlane->center.x,
+                pprPlane->center.y, pprPlane->center.z, pprPlane->radius, renderer.PprReady() ? "" : " (renderer not ready: off)");
+        else
+        {
+            std::string ids;
+            for (const auto& p : scene.puddles) ids += (ids.empty() ? "" : ", ") + p.id;
+            Log("ppr: off: [ppr] plane = '%s' is not a puddle of this scene (%s)", settings.pprPlane.c_str(), ids.c_str());
+        }
+    }
+    auto withPpr = [&](FrameConstants fc) {
+        fc.ppr = BuildPprFrame(pprPlane, renderer.PprReady(), settings.debugView, fc.viewProj, fc.cameraPos,
+                               renderer.Width(), renderer.Height());
+        return fc;
+    };
 
     Director director;
     director.Load(cfg, scene);
@@ -315,8 +343,8 @@ int Run(const fs::path& exeDir)
             const bool measure = i >= warmupFrames;
             const double f0 = measure ? NowSeconds() : 0;
             director.Update(0.0, InputState{});
-            FrameConstants fc = BuildFrameConstants(settings, director, sunViewProj, lightCounts, renderer.Width(),
-                                                    renderer.Height(), frameIndex++, view);
+            FrameConstants fc = withPpr(BuildFrameConstants(settings, director, sunViewProj, lightCounts, renderer.Width(),
+                                                            renderer.Height(), frameIndex++, view));
             renderer.RenderFrame(fc, i == args.warmup - 1, measure);
             if (measure) cpuSum += NowSeconds() - f0;
         }
@@ -347,7 +375,8 @@ int Run(const fs::path& exeDir)
         pad.Poll(now);
         pad.Apply(input);
         director.Update(dt, input);
-        FrameConstants fc = BuildFrameConstants(settings, director, sunViewProj, lightCounts, renderer.Width(), renderer.Height(), frameIndex++);
+        FrameConstants fc = withPpr(BuildFrameConstants(settings, director, sunViewProj, lightCounts, renderer.Width(),
+                                                        renderer.Height(), frameIndex++));
         renderer.RenderFrame(fc, false);
 
         titleTimer += dt;

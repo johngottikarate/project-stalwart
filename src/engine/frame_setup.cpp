@@ -58,9 +58,12 @@ EngineSettings ReadEngineSettings(const Config& cfg)
     const int pprScale = cfg.Int("ppr", "scale", static_cast<int>(PPR_SCALE));
     if (pprScale != static_cast<int>(PPR_SCALE))
         Log("warning: [ppr] scale = %d is not supported (only %u); using %u", pprScale, PPR_SCALE, PPR_SCALE);
-    if (s.pprEnabled)
-        Log("ppr: [ppr] enabled = 1, but the mirrored-puddle passes are not built yet (contract only); staying off");
     return s;
+}
+
+void ApplyPprArg(EngineSettings& s, const std::string& value)
+{
+    if (!ParsePprArg(value, s.pprEnabled, s.pprPlane)) Fail("--ppr needs a PuddlePlane id or off");
 }
 
 
@@ -248,8 +251,8 @@ FrameConstants BuildFrameConstants(const EngineSettings& s, const Director& dire
     fc.lightSwitch = {fc.heroWindowOn, s.living, s.street, s.stairwell};
     fc.debugView = s.debugView;
     fc.debugLight = s.debugLight;
-    // Mirrored puddles: disabled until the engine track builds the passes (docs/design/puddles-ppr.md). All zero,
-    // pprGrid.w = 0: ProjectCS / ResolveCS and the water tag do nothing.
+    // Mirrored puddles: filled by the caller with BuildPprFrame (it needs the scene's PuddlePlane and the renderer's
+    // state). Zero here: pprGrid.w = 0, ProjectCS / ResolveCS and the water tag do nothing.
     fc.ppr = {};
     return fc;
 }

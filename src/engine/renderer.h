@@ -5,6 +5,7 @@
 #include "interfaces.h"
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <vector>
 
 namespace sw {
@@ -21,9 +22,11 @@ struct RendererDesc
     int   lampShadowDepthBias = 200;
     float lampShadowSlopeBias = 1.5f;
     bool  vsync = true;
+    bool  ppr = false;             // [ppr] enabled at creation: SceneHDR gets a UAV and the mirrored-puddle passes exist
 };
 
-inline constexpr std::array kTimedRenderPasses = {"shadow", "scene", "sky", "transparent", "bloom 1/4", "bloom 1/16", "post"};
+inline constexpr std::array kTimedRenderPasses = {"shadow", "scene", "sky", "ppr project", "ppr resolve", "transparent",
+                                                  "bloom 1/4", "bloom 1/16", "post"};
 
 struct PassTimings
 {
@@ -64,6 +67,9 @@ public:
     uint32_t Width() const { return width_; }
     uint32_t Height() const { return height_; }
     const std::string& AdapterName() const { return adapterName_; }
+    // Mirrored puddles can run at the current size: enabled at creation, typed UAV support, and a winner map that fits
+    // the key (PprGridSupported). FrameConstants.ppr.pprGrid.w may be 1 only while this holds.
+    bool PprReady() const { return pprReady_; }
 
     // The latest measured GPU total and matched CPU/GPU averages for completed frames.
     double LastGpuMilliseconds() const { return lastGpuMs_; }
@@ -86,6 +92,9 @@ private:
     std::vector<uint8_t> LoadShader(const std::wstring& name) const;
     D3D12_CPU_DESCRIPTOR_HANDLE SrvCpu(uint32_t slot) const;
     void CheckDeviceRemoved(HRESULT hr, const char* what);
+    bool CheckPprSupport();
+    void CreatePprSizeDependent();
+    void RecordPpr(const FrameConstants& frame, D3D12_GPU_VIRTUAL_ADDRESS cb, const std::function<void()>& stamp);
 
     RendererDesc desc_;
     HWND hwnd_ = nullptr;
@@ -146,6 +155,17 @@ private:
     RenderTimings timingSum_;
 
     std::vector<D3D12_RESOURCE_BARRIER> barriers_;
+
+    // Mirrored puddles (docs/design/puddles-ppr.md): two compute pipelines on the shared root signature, the
+    // half-resolution R32_UINT winner map (SLOT_PPR_INDEX_UAV / _SRV, kept in UNORDERED_ACCESS between frames) and
+    // SceneHDR's UAV (SLOT_SCENE_HDR_UAV). The map is cleared with ClearUnorderedAccessViewUint, which needs its UAV
+    // in a CPU-only heap as well.
+    bool pprSupported_ = false;   // desc_.ppr and the device can do it (checked once at Init)
+    bool pprReady_ = false;       // ... and the map fits at the current size
+    ComPtr<ID3D12PipelineState> psoPprProject_, psoPprResolve_;
+    ComPtr<ID3D12Resource> pprMap_;
+    ComPtr<ID3D12DescriptorHeap> pprCpuHeap_;
+    uint32_t pprGridW_ = 0, pprGridH_ = 0;
 };
 
 // Orthographic sun view-projection fitted tightly around an AABB, with the window snapped
