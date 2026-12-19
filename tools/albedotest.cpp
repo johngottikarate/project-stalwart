@@ -12,6 +12,8 @@
 // The failure message prints the tint that would restore the target. --suggest prints it for every material.
 // Without the asset cache (CI runners) check 2 is skipped for textured materials and said so.
 #include "config.h"
+#include "../shaders/weathering.hlsli"
+#include "geometry/block_gen.h"
 #include "geometry/light_bake.h"   // MeanMaterialAlbedo: the same value the light bake bounces
 
 #include <windows.h>
@@ -94,16 +96,86 @@ bool LinearMean(const fs::path& png, float3& mean)
     return true;
 }
 
+void TestPanelWalls(const Config& cfg, const fs::path& assetRoot, bool requireAssets)
+{
+    const float3 tint = cfg.Vec3("material.panel", "tint", {});
+    const float3 reference = {0.26738f, 0.23665f, 0.16052f}; // ShadePanelScan calibration to set 1
+    for (const uint set : {TEXSET_PRECONCRETE, TEXSET_CONCRETE_006})
+    {
+        const std::string prefix = cfg.Str("textures", "set" + std::to_string(set));
+        const fs::path image = assetRoot / (prefix + "_diff_2k.png");
+        float3 measured{};
+        if (prefix.empty() || !LinearMean(image, measured))
+        {
+            if (requireAssets) Fail("cannot read panel set " + std::to_string(set));
+            else std::printf("  panel set%u: asset unavailable, scan mean skipped\n", set);
+            continue;
+        }
+        const float3 mean = PanelScanMean(set);
+        const float contrast = PanelScanContrast(set);
+        auto adjusted = [contrast](float sample, float calibrated, float base, float tintChannel) {
+            return std::lerp(calibrated, sample, contrast) * base * tintChannel / calibrated;
+        };
+        const float lum = Lum({adjusted(measured.x, mean.x, reference.x, tint.x),
+                               adjusted(measured.y, mean.y, reference.y, tint.y),
+                               adjusted(measured.z, mean.z, reference.z, tint.z)});
+        std::printf("  panel set%u adjusted mean luminance %.4f\n", set, lum);
+        if (lum < 0.35f || lum > 0.55f) Fail("adjusted panel scan mean outside 0.35..0.55");
+    }
+
+    int links = 0;
+    for (const auto& section : cfg.SectionsWithPrefix("block."))
+    {
+        SceneGeometry scene;
+        geo::MeshBuilder builder(scene.mesh);
+        const auto block = geo::BuildBlock(cfg, section, section == "block.main", builder, scene);
+        std::map<std::array<int, 3>, const geo::FacadeSlot*> panels;
+        for (const auto& slot : block.slots)
+            if (slot.kind != geo::FacadeSlot::kStair)
+                panels[{slot.wall, slot.column, slot.floor}] = &slot;
+        auto orientation = [](const geo::FacadeSlot& slot) {
+            // Same seed on both sides is the worst case for scan reuse.
+            return PanelScanFrame(0.25f, geo::Dot(slot.panelOrigin, slot.right), slot.panelOrigin.y,
+                                  slot.panelW, slot.panelH).orientation;
+        };
+        for (const auto& [index, slot] : panels)
+            for (const auto& offset : {std::array{1, 0}, std::array{0, 1}})
+            {
+                const auto other = panels.find({index[0], index[1] + offset[0], index[2] + offset[1]});
+                if (other == panels.end()) continue;
+                ++links;
+                if (orientation(*slot) == orientation(*other->second))
+                    Fail(section + " neighbours share a mirror and can reuse the same scan");
+            }
+    }
+    if (links == 0) Fail("no generated window or loggia neighbour pairs");
+    for (float reach : {1.25f, 1.8f})
+        if (PanelRunoff(-0.01f, reach) != 0.0f || PanelRunoff(0.0f, reach) != 0.0f ||
+            PanelRunoff(0.10f, reach) <= 0.0f || PanelRunoff(reach, reach) != 0.0f)
+            Fail("window or parapet runoff lies outside the downward source interval");
+    std::printf("  panel walls: %d generated window/loggia neighbour pairs, downward-only runoff support\n", links);
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
-    const bool suggest = argc > 1 && std::string(argv[1]) == "--suggest";
+    bool suggest = false;
+    fs::path assetRoot;
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string arg = argv[i];
+        if (arg == "--suggest") suggest = true;
+        else if (arg == "--asset-root" && i + 1 < argc) assetRoot = argv[++i];
+        else { std::puts("albedotest [--suggest] [--asset-root project-root]"); return 1; }
+    }
     const fs::path root = FindRoot();
     if (root.empty()) { std::printf("albedotest: data/scene.cfg not found above %s\n", fs::current_path().string().c_str()); return 1; }
     Config cfg;
     std::string error;
     if (!cfg.Load((root / "data" / "scene.cfg").string(), &error)) { std::printf("albedotest: %s\n", error.c_str()); return 1; }
+    const bool requirePanelAssets = !assetRoot.empty();
+    if (assetRoot.empty()) assetRoot = root;
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
     std::map<int, float3> means;
@@ -139,7 +211,7 @@ int main(int argc, char** argv)
             if (!readable.count(tex))
             {
                 const std::string prefix = cfg.Str("textures", "set" + std::to_string(tex));
-                const fs::path png = root / (prefix + "_diff_2k.png");
+                const fs::path png = assetRoot / (prefix + "_diff_2k.png");
                 readable[tex] = !prefix.empty() && fs::exists(png) && LinearMean(png, means[tex]);
                 if (readable[tex])
                     std::printf("  texture set%d %s: linear mean (%.4f, %.4f, %.4f), luminance %.4f\n", tex,
@@ -166,6 +238,7 @@ int main(int argc, char** argv)
             std::printf("    derived: tint = %.3f, %.3f, %.3f\n", want.x, want.y, want.z);
         }
     }
+    TestPanelWalls(cfg, assetRoot, requirePanelAssets);
     if (declared == 0) Fail("no [material.*] declares albedo");
     std::printf("albedotest: %d materials declare a measured albedo, %d checked against their texture, %d texture checks skipped "
                 "(asset cache missing), %d failures\n", declared, measured, skipped, failures);

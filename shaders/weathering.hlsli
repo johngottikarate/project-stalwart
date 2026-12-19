@@ -4,17 +4,63 @@
 #ifndef STALWART_WEATHERING_HLSLI
 #define STALWART_WEATHERING_HLSLI
 
+// The selector and runoff support are also compiled by albedotest.
+#ifdef __cplusplus
+#include "shared/texset_shared.h"
+namespace sw {
+#define WALL_FN inline
+#else
 #include "lighting.hlsli"
+#define WALL_FN
+#endif
+
+WALL_FN uint PanelScanSet(float seed)
+{
+    return (TexHash(TexAsUint(seed) ^ 0x454cbe19u) & 3u) == 0u
+        ? TEXSET_PRECONCRETE : TEXSET_CONCRETE_006;
+}
+
+WALL_FN float3 PanelScanMean(uint set)
+{
+    return set == TEXSET_PRECONCRETE ? float3(0.474941f, 0.341153f, 0.233269f)
+                                    : float3(0.107922f, 0.083524f, 0.062028f);
+}
+
+WALL_FN float PanelScanContrast(uint set)
+{
+    return set == TEXSET_PRECONCRETE ? 0.40f : 0.62f;
+}
+
+WALL_FN ScanFrame PanelScanFrame(float seed, float across, float base, float width, float height)
+{
+    ScanFrame frame = ScanUvFrame(seed, SCAN_UPRIGHT);
+    // The authored 3 x 2.8 m bays alternate mirror parity. Neighbours in that
+    // lattice cannot share scan + orientation even if they choose the same scan.
+    if (width > 2.99 && width < 3.01 && height > 2.79 && height < 2.81)
+    {
+        int bay = int(TexFloor((across + 0.5f * width) / 3.0f));
+        int storey = int(TexFloor((base + 1.60f) / 2.8f));
+        frame = ScanFrameOf(uint((bay + storey) & 1) * 4u, frame.ox, frame.oy);
+    }
+    return frame;
+}
+
+WALL_FN float PanelRunoff(float below, float reach)
+{
+    if (below <= 0.0f || below >= reach) return 0.0f;
+    // Fade across the first 2 cm under the lip instead of making a hard strip.
+    float enter = below < 0.02f ? below * 50.0f : 1.0f;
+    float remain = 1.0f - below / reach;
+    return enter * remain * remain;
+}
+
+#undef WALL_FN
+#ifdef __cplusplus
+} // namespace sw
+#else
 #include "ppr_shared.h"   // mirrored puddles: HDR alpha tags and the disc test (coordinator contract)
 
 // ---- tunables -------------------------------------------------------------------------
-static const float SEAM_DAMP_DARKEN   = 0.30;  // albedo loss at full seam damp
-static const float STREAK_STRENGTH    = 0.55;  // window-corner / sill run-off streaks
-static const float RUNOFF_STRENGTH    = 0.40;  // parapet grime down the top floors
-static const float RUNOFF_REACH       = 8.0;   // metres below the roof where runoff can show
-static const float RISING_DAMP_DARKEN = 0.38;
-static const float SPALL_DARKEN       = 0.45;
-static const float LOGGIA_DARKEN      = 0.80;
 static const float ROOF_Y_MAIN        = 26.4;  // [block.main]: plinth 1.2 + 9 x 2.8 (see contract request)
 static const float ROOF_Y_FAR         = 34.8;  // [block.far]:  plinth 1.2 + 12 x 2.8
 static const float FAR_BLOCK_SPLIT_Z  = 47.5;  // z between the two blocks
@@ -31,6 +77,7 @@ struct PixelIn
     float2 panelSize;
     float2 extra;
     float4 windowRect;
+    float  panelHeight;
     float  seed;
     uint   flags;
     uint   material;
@@ -50,147 +97,88 @@ float3 BumpNormal(float3 N, float3 T, float3 B, float2 dhduv, float strength)
 }
 
 // ---- facade (VF_FACADE) ----------------------------------------------------------------
+void ShadePanelScan(inout PixelIn pin, float tileMeters, out float3 alb, out float3 normal, out float3 arm)
+{
+    float across = dot(pin.wpos, pin.T) - pin.panelPos.x;
+    float base = pin.wpos.y - pin.panelPos.y;
+    ScanFrame frame = PanelScanFrame(pin.seed, across, base, pin.panelSize.x, pin.panelSize.y);
+    uint set = PanelScanSet(pin.seed);
+    float2 uv = ScanApply(frame, float2(pin.uv.x, -pin.uv.y) / max(tileMeters, 0.01));
+    // Keep the existing panel tint calibrated to set 1. Centre each alternate
+    // scan on that source mean, with a narrower contrast on cracked set 8.
+    float3 scanMean = PanelScanMean(set);
+    float contrast = PanelScanContrast(set);
+    float3 scan = lerp(scanMean, TexSetAlbedo(set, uv), contrast);
+    alb = scan * float3(0.26738, 0.23665, 0.16052) / scanMean;
+    normal = ScanNormal(frame, TexSetNormalMap(set, uv));
+    normal.xy *= set == TEXSET_PRECONCRETE ? 0.34 : 0.43;
+    arm = TexSetArm(set, uv);
+    arm.g = lerp(0.82, arm.g, 0.48);
+    arm.b = 0.0;
+    float3 eye = pin.wpos - g.cameraPos;
+    float nearHeight = 1.0 - smoothstep(144.0, 400.0, dot(eye, eye));
+    float2 dx = ddx(uv), dy = ddy(uv);
+    // Single-pixel pore relief has already filtered out at street distance.
+    [branch] if (nearHeight > 0.0)
+        pin.panelHeight = lerp(0.5, TexSetHeightMap(set).SampleGrad(sWrap, uv, dx, dy), nearHeight);
+}
+
 void WeatherFacade(PixelIn pin, inout float3 albedo, inout float rough, inout float3 N)
 {
     float2 p = pin.panelPos;
-    float2 S = max(pin.panelSize, float2(0.2, 0.2));
-    float4 w = pin.windowRect;
-    float2 uv = pin.uv;
-    float sd = pin.seed * 61.7;
-    bool hasWin = (w.z - w.x) > 0.05 && (w.w - w.y) > 0.05;
+    float2 size = max(pin.panelSize, 0.2);
+    float4 opening = pin.windowRect;
+    float wet = saturate(g.wetness);
+    float old = Reveal(0.12, 0.74);
+    float side = min(p.x, size.x - p.x);
+    float seamWidth = lerp(0.092, 0.027, saturate(p.y / size.y));
+    float seam = max(1.0 - smoothstep(0.012, seamWidth, side),
+                     0.72 * (1.0 - smoothstep(0.014, 0.105, p.y)));
 
-    // Panel batch variation: each slab was cast separately.
-    float batch = HashF(pin.seed + 0.37);
-    albedo *= lerp(0.92, 1.06, batch) * lerp(float3(1.0, 0.99, 0.97), float3(0.97, 0.99, 1.02), HashF(pin.seed + 0.71));
-    // Large-scale tonal drift across the facade.
-    albedo *= lerp(0.9, 1.05, Fbm(uv * 0.07 + 3.1, 3));
-
-    float dl = p.x, dr = S.x - p.x, db = p.y, dt = S.y - p.y;
-    float edgeMin = min(min(dl, dr), min(db, dt));
-
-    // (a) damp seams: bands along the joints, widest at the bottom where water collects.
+    float windowRunoff = 0.0;
+    if (opening.z > opening.x + 0.05 && opening.y > 0.10)
     {
-        float yRel = saturate(p.y / S.y);
-        float wv = lerp(0.20, 0.06, yRel);
-        float e = min(min(dl, dr) / wv, min(db / 0.30, dt / 0.07));
-        float n = Fbm(uv * float2(2.6, 1.3) + sd, 3);
-        float thr = 0.12 + 0.70 * saturate(e) + 0.40 * (n - 0.5);
-        float damp = Reveal(thr, 0.2) * (1.0 - smoothstep(1.0, 1.4, e));
-        albedo *= lerp(float3(1, 1, 1), float3(0.68, 0.70, 0.69), damp * (SEAM_DAMP_DARKEN / 0.32));
-        rough *= lerp(1.0, 0.82, damp);
+        float below = opening.y - p.y;
+        float corner = min(abs(p.x - opening.x), abs(p.x - opening.z));
+        float width = 0.028 + 0.045 * saturate(below);
+        float ends = 1.0 - smoothstep(width * 0.34, width, corner);
+        float sill = smoothstep(opening.x - 0.015, opening.x + 0.035, p.x) *
+                     (1.0 - smoothstep(opening.z - 0.035, opening.z + 0.015, p.x));
+        windowRunoff = max(ends, sill * 0.24) * PanelRunoff(below, 1.25);
+        // LoggiaCell records its broad opening up to the soffit of the slab above.
+        if (opening.z - opening.x > size.x * 0.83)
+            windowRunoff = max(windowRunoff, 0.52 * ends * PanelRunoff(opening.w - p.y, 0.82));
     }
 
-    // (b) streaks down from the two lower window corners and the drip sill.
-    if (hasWin)
-    {
-        float colN = VNoise(float2(uv.x * 7.0, sd));                      // per-column length/time
-        float fineN = VNoise(float2(uv.x * 36.0, uv.y * 1.1 + sd));        // vertically stretched
-        float fine2 = VNoise(float2(uv.x * 90.0, uv.y * 0.6 - sd));
-        float len = lerp(0.45, 2.4, colN);
-        float hd = min(abs(p.x - w.x), abs(p.x - w.z));
-        float sill = smoothstep(w.x - 0.03, w.x + 0.06, p.x) * (1.0 - smoothstep(w.z - 0.06, w.z + 0.03, p.x));
-        float st = 0.0, rusty = 0.0;
-        // own window: only below its sill
-        float dy = w.y - p.y;
-        if (dy > 0.0)
-        {
-            float cw = 0.035 + 0.05 * dy;
-            float corner = exp(-hd * hd / (cw * cw)) * (0.6 + 0.4 * fineN);
-            float sillRun = sill * smoothstep(0.45, 0.8, fineN) * 0.6;
-            float fade = exp(-dy / len);
-            st = max(corner, sillRun) * fade;
-            rusty = corner * fade;
-        }
-        // continuation from the window of the panel above (same column, same opening assumed)
-        float dyA = (S.y - p.y) + w.y;
-        {
-            float cw = 0.035 + 0.05 * dyA;
-            float corner = exp(-hd * hd / (cw * cw)) * (0.5 + 0.5 * fineN);
-            float sillRun = sill * smoothstep(0.5, 0.85, fineN) * 0.45;
-            float fade = exp(-dyA / len) * 0.8;
-            st = max(st, max(corner, sillRun) * fade);
-            rusty = max(rusty, corner * fade * 0.6);
-        }
-        st *= 0.7 + 0.3 * fine2;
-        float thr = 0.22 + 0.45 * (1.0 - colN);
-        st *= Reveal(thr, 0.25);
-        rusty *= Reveal(thr + 0.15, 0.25);
-        float3 dirtMul = float3(0.60, 0.58, 0.55);
-        float3 rustMul = float3(0.66, 0.50, 0.38);
-        float3 m = lerp(dirtMul, rustMul, saturate(rusty * 1.5));
-        albedo *= lerp(float3(1, 1, 1), m, saturate(st * STREAK_STRENGTH / 0.55));
-        rough = lerp(rough, min(rough, 0.85), st);
-    }
+    float roofY = pin.wpos.z > FAR_BLOCK_SPLIT_Z ? ROOF_Y_FAR : ROOF_Y_MAIN;
+    float parapet = PanelRunoff(roofY - pin.wpos.y, 1.8);
+    float tide = lerp(0.18, 0.64, saturate(old * 0.75 + wet * 0.25));
+    float rising = 1.0 - smoothstep(tide - 0.09, tide + 0.10, pin.extra.x);
+    float salt = smoothstep(tide - 0.03, tide + 0.01, pin.extra.x) *
+                 (1.0 - smoothstep(tide + 0.02, tide + 0.11, pin.extra.x));
 
-    // (c) grime runoff from the roof parapet down the top floors.
-    {
-        float roofY = pin.wpos.z > FAR_BLOCK_SPLIT_Z ? ROOF_Y_FAR : ROOF_Y_MAIN;
-        float dTop = roofY - pin.wpos.y;
-        if (dTop > -1.0 && dTop < RUNOFF_REACH)
-        {
-            float colN = VNoise(float2(uv.x * 2.3, 7.7));
-            float sn = VNoise(float2(uv.x * 11.0, uv.y * 0.22 + 3.0));
-            float sn2 = VNoise(float2(uv.x * 43.0, uv.y * 0.4));
-            float L = lerp(1.0, 5.5, colN * sn);
-            float runoff = exp(-max(dTop, 0.0) / L) * smoothstep(0.25, 0.75, sn) * (0.7 + 0.3 * sn2);
-            runoff = max(runoff, 0.55 * exp(-max(dTop, 0.0) / 0.6)); // a dark band right under the coping
-            runoff *= Reveal(0.15 + 0.4 * (1.0 - colN), 0.3);
-            albedo *= lerp(float3(1, 1, 1), float3(0.55, 0.54, 0.53), runoff * RUNOFF_STRENGTH / 0.4 * 0.9);
-        }
-    }
-
-    // (d) rising damp and splash-back near the ground.
-    {
-        float hgt = pin.extra.x;
-        if (hgt < 1.6)
-        {
-            float tide = (0.2 + 0.75 * Fbm(float2(uv.x * 0.6, sd * 0.1), 3)) * saturate(g.age * 1.25);
-            float dampM = 1.0 - smoothstep(tide - 0.12, tide + 0.04, hgt);
-            float salt = exp(-Sq((hgt - tide - 0.03) / 0.035)) * Reveal(0.45, 0.3) * 0.5;
-            float splash = (1.0 - smoothstep(0.0, 0.45, hgt)) * smoothstep(0.55, 0.85, VNoise(uv * 23.0)) * Reveal(0.2, 0.3);
-            albedo *= lerp(float3(1, 1, 1), float3(0.62, 0.64, 0.62), saturate(dampM * RISING_DAMP_DARKEN / 0.38));
-            albedo *= lerp(1.0, 1.08, salt);
-            albedo *= lerp(float3(1, 1, 1), float3(0.55, 0.52, 0.48), splash * 0.6);
-            rough *= lerp(1.0, 0.8, dampM);
-        }
-    }
-
-    // (e) spalled patches near panel edges: darker exposed aggregate, roughened normal.
-    float edgeZone = 1.0 - smoothstep(0.03, 0.24, edgeMin);
-    if (edgeZone > 0.0)
-    {
-        float2 q = uv * 5.5 + sd;
-        float sp = Fbm(q, 3) * (0.45 + 0.55 * edgeZone);
-        float thr = 1.0 - 0.52 * g.age;
-        float spall = smoothstep(thr, thr + 0.025, sp);
-        if (spall > 0.0)
-        {
-            float pebble = VNoise(uv * 55.0) * 0.6 + VNoise(uv * 130.0) * 0.4;
-            float deep = smoothstep(thr + 0.03, thr + 0.12, sp);
-            albedo *= lerp(float3(1, 1, 1), float3(0.55, 0.53, 0.50) * lerp(0.75, 1.25, pebble), spall * SPALL_DARKEN / 0.45);
-            albedo *= lerp(float3(1, 1, 1), float3(0.95, 0.80, 0.66), deep * 0.35); // faint rebar rust
-            rough = lerp(rough, 1.0, spall);
-            // height: recessed patch + pebbles; finite differences in metres
-            const float e = 0.01;
-            float sx = Fbm(q + float2(e * 5.5, 0), 3) * (0.45 + 0.55 * edgeZone);
-            float sy = Fbm(q + float2(0, e * 5.5), 3) * (0.45 + 0.55 * edgeZone);
-            float hx = smoothstep(thr, thr + 0.025, sx);
-            float hy = smoothstep(thr, thr + 0.025, sy);
-            float2 grad = float2(hx - spall, hy - spall) / e * -0.004;       // rim of the patch
-            float px = VNoise((uv + float2(e, 0)) * 55.0), py = VNoise((uv + float2(0, e)) * 55.0);
-            float p0 = VNoise(uv * 55.0);
-            grad += float2(px - p0, py - p0) / e * 0.003 * spall;          // aggregate
-            N = BumpNormal(N, pin.T, pin.B, grad, 1.0);
-        }
-    }
-
-    // (f) loggias: sheltered, dirtier and darker.
-    if ((pin.flags & VF_LOGGIA) != 0u)
-    {
-        float grime = Fbm(uv * 1.7 + sd, 3);
-        albedo *= LOGGIA_DARKEN * lerp(0.82, 1.0, grime);
-        rough = min(1.0, rough * 1.05);
-    }
+    float dirtMask = saturate(max(max(seam * 0.66, windowRunoff), max(parapet * 0.60, rising * 0.74)) *
+                              (old * 0.78 + wet * 0.22));
+    // Set 7 is a restrained secondary height only at a clearly active close deposit.
+    // Outside that region the primary grain is enough to place dirt in the pores.
+    float3 eye = pin.wpos - g.cameraPos;
+    float nearDeposit = 1.0 - smoothstep(16.0, 49.0, dot(eye, eye));
+    float detail = nearDeposit * smoothstep(0.27, 0.52, dirtMask);
+    float2 depositUv = ScanApply(ScanUvFrame(pin.seed + 0.39, SCAN_UPRIGHT), float2(pin.uv.x, -pin.uv.y) / 1.6);
+    float2 dx = ddx(depositUv), dy = ddy(depositUv);
+    float depositHeight = 0.5;
+    [branch] if (detail > 0.0)
+        depositHeight = lerp(0.5, TexSetHeightMap(TEXSET_CONCRETE_PANELS).SampleGrad(sWrap, depositUv, dx, dy), detail * 0.15);
+#ifdef STALWART_PANEL_SCAN_HOOK
+    float baseHeight = pin.panelHeight;
+#else
+    // The shading change can land before the separate scene hook.
+    float baseHeight = 0.5;
+#endif
+    float deposit = HeightBlend(baseHeight, depositHeight, dirtMask, 0.66);
+    albedo *= lerp(1.0, float3(0.71, 0.73, 0.70), deposit);
+    albedo *= lerp(1.0, 1.055, salt * old * (1.0 - wet));
+    rough = lerp(rough, lerp(0.91, 0.66, wet), deposit * 0.42);
 }
 
 // Milder generic grime for cast concrete and non-facade panel surfaces.
@@ -428,4 +416,5 @@ float PprWaterWeight(Surface s, float3 V, float3 Ngeo, float fogTrans)
     return c.E.x * c.k * fogTrans;
 }
 
+#endif // HLSL
 #endif

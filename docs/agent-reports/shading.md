@@ -361,3 +361,88 @@ Fog in "Techniques" is cited in `fog.md` (Pegoraro and Parker, Kulla and Fajardo
 - **Inconsistency in this report:** the text mentions a 1.59 m precast scan, but `[material.panel]` uses texture set 1 (`concrete_wall_008`, tile 2.71 m). Set 0 (`precast_concrete_wall`) is not used by any material.
 - **Status after the albedo pass (2026-12-17, shading track):** panel, concrete, paving, asphalt, roof, dirt and bark are fixed and covered by `albedotest` (see "## Albedo pass"); street snow banks have a recommendation for the street track; statue, rust and sealant are unchanged.
 - **Not verified:** rust (`rusty_metal_02` × tint, about (0.21, 0.14, 0.06)) and sealant (0.05). I found no measured source for weathered rust or bitumen mastic albedo.
+
+## 2. Milestone 2 precast panel walls (Codex)
+
+Base `82f843e` (#55). The panel test and material are in the shading change. The separate coordinator hook wires
+`ShadePanelScan` into the `VF_FACADE + MAT_PANEL` texture path before the existing normal and specular AA work.
+
+### References and decisions
+
+- The Russian reconstruction recommendations describe 1-464 transverse walls on 2.6 m and 3.2 m centres. That brackets Stalwart's 3.0 m bay. The storey height remains 2.8 m, as authored. [Reconstruction recommendations, 1-464](https://files.stroyinf.ru/Data2/1/4294845/4294845934.pdf#page=9)
+- Plessein and Rozanov list ceramic tiles, crushed stone and coloured textured layers as factory finishes. The NBS delegation also saw small ceramic tiles and washed aggregate, with rough butt joints on some aggregate examples. Plain cast faces are one finish choice for this block. Tiled P-44 facades are a later visual comparator. [Plessein and Rozanov](https://www.irbnet.de/daten/iconda/CIB15565.pdf#page=1) · [NBS delegation report](https://nvlpubs.nist.gov/nistpubs/Legacy/RPT/nbsreport10184.pdf#page=169)
+- The 1-464 joint section describes resilient packing and bituminous mastic, with cement-lime mortar used inside the assembly. Stalwart keeps its authored 25 mm joint and recessed geometry. The shader gives the exposed mastic a matte dark tone. The source does not establish a universal 25 mm width or measured colour. [1-464 joint construction](https://inf-remont.ru/design_buildings/dbui27)
+- Dorsey, Pedersen and Hanrahan describe sills steering rain to lower window corners and coping shedding runoff. The approach in this change uses the real opening rectangle and configured roof heights to bound flow below those sources. Lower joints dampen first. A loggia's broad opening records its upper soffit, which supplies a short runoff path at the sides. [Flow and Changes in Appearance](https://graphics.stanford.edu/papers/flow) · [National Precast joint guidance](https://nationalprecast.com.au/wp-content/uploads/2015/10/Joints-in-precast.pdf#page=2)
+- The precast conservation guide identifies corroding anchors and reinforcement as sources of rust and cracking, and water carrying dissolved salts as the source of efflorescence. The rising-damp guide places salt at the evaporation front. Existing scan chips carry recess detail. The wall mask supplies a modest pale tide band. Explicit rust runs and repairs need locations for the actual steel and repairs from geometry. [Precast conservation guide](https://www.ura.gov.sg/-/media/Corporate/Guidelines/Conservation/Best-Practices/Volume-3-Facades.pdf#page=89) · [Salt attack and rising damp guide](https://www.environment.nsw.gov.au/sites/default/files/salt-attack-and-rising-damp-guide.pdf)
+
+### Implementation and CPU checks
+
+- The panel seed selects 9 (cast concrete with pores and pits) or 8 (older cracked finish) and supplies the upright crop. Regular 3 × 2.8 m bay neighbours alternate mirror parity by position, so adjacent bays cannot use both the same set and mirror. Special-sized panels use the seeded upright frame. Their arbitrary touching edges are outside the nominal grid proof.
+- Both sets use colour, normal, ARM and height at the original 2.71 m tile, about 1.32 mm per source texel. Scan means are centred on the original tint calibration. A restrained source contrast keeps the cracked set from reading like a different painted material. Set 7 contains ribbed cladding and false joints for this model, so only a low-amplitude height sample enters the existing joint and runoff masks. Sets 0 and 7 as full face scans would introduce a second joint grid.
+- The facade no longer uses Fbm blotches or noise-generated rust and spalls. `HeightBlend` puts driven deposits into the scan's low spots. The existing age and wetness drive accumulation, dampening and the salt band. Geometry provides actual openings and panel seams, and the existing two-building roof heights supply the parapet anchor. General cast concrete away from facade-tagged surfaces still uses its existing path.
+- The asset-backed `albedotest --asset-root` pass measured 0.3907 linear luminance for both sets 8 and 9 after calibration. The shared CPU/HLSL functions check 1,393 generated window and loggia neighbour pairs and reject runoff at or above the source and beyond reach.
+
+### Reference slots and look observations
+
+The contact sheet under `review/shading/sidebyside/panel-walls/` reserves photo slots for the coordinator. Reference photo pages for those slots are below.
+
+| Reference photo | Closest available comparison |
+| --- | --- |
+| [Ramenskoye, Mikhalevich 27, 1-464 derivative](https://commons.wikimedia.org/wiki/File:Ramenskoye_Mikhalevich_street_27_2024-12_1735656817.JPG) | Facade at 2 m and 10 m. The 2 m crop is the surface diagnostic. The 10 m oblique frame is closer to a building photo. |
+| [Moscow, II-18 on Krasnokholmskaya Embankment](https://commons.wikimedia.org/wiki/File:Moscow_-_2026_-_Krasnokolmskaya_Embankment.jpg) | `entrance_approach`, for an approach view with a deep reveal. |
+| [Moscow, P-44 on Kantemitovskaya Street](https://commons.wikimedia.org/wiki/File:Moscow_Kantemitovskaya_street_2021-09.jpg) | `street_overview` and `qa_gothic_facade_halo`, for larger facade rhythm. |
+
+The sheet is `review/shading/sidebyside/panel-walls/index.html`. It uses the final round-3 render, matched main
+render and an empty reference slot for each view. The builder's assessment is **no** for all six full frames.
+The coordinator still needs to add the references and judge them independently.
+
+| View | Nearest remaining giveaway |
+| --- | --- |
+| Facade at 2 m | Deep, ruler-straight joint and angular sill and bracket silhouettes. The milder normals read as cast grain, but large scan marks still look embossed in places. |
+| `qa_gothic_canopy_top` | Squared snow patches, sharp canopy edges and the old scan on the stair-tower face. |
+| Facade at 10 m | The panel marks and tint stay coherent across bays, but the regular dark cut-outs, straight joint lines and the separate flatter plinth strip still give the wall away. |
+| `entrance_approach` | Repeated blank windows and an unusually concentrated orange pool over the entrance. |
+| `qa_gothic_facade_halo` | Synthetic window rhythm and fog lighting. The wall reads as a single material without an extra photographed joint grid. |
+| `street_overview` | Sparse horizon and repetitive site dressing. The fine aggregate is too small to judge from this angle. |
+
+Three rounds. Round 1 showed too much apparent relief around the open loggia and sill at 2 m. Round 2 reduces
+the contrast of both scans and lowers their tangent normal amplitudes. Round 3 fades the primary height toward
+mid-height between 12 m and 20 m and samples the secondary height only at close deposits. Compared with round 2,
+this changes at most one 8-bit channel code at 2 m and five anywhere in the six views. The remaining joint, sill and bracket
+giveaways depend on shape and fixture data. The dedicated plinth strip is an untagged `MAT_CONCRETE` mesh and
+still takes its existing low-height damp. The new tide band runs on facade-tagged surfaces that reach the
+ground, including the entrance tower. Any future replacement of the dedicated plinth, or localized rust,
+needs a plinth or steel-anchor signal from geometry.
+
+### Verification
+
+The C++20 and DXC build completed without warnings. `run_tests: 21/21 passed`. The separate asset-backed
+`albedotest` run read all seven configured materials as well as both wall scan candidates and found 0 failures.
+
+The final shader and staged render binaries are byte-identical. The shading-only scene shader also compiles with
+its mid-height fallback before the separate coordinator hook. `check_pr: OK` for the shading files.
+`check_pr_test: pass (0 failing checks)`.
+
+Three interleaved main/walls pairs per camera at 1600×900 on the RTX 5070, 120 warm-up frames and scene time 10.5 s.
+The table compares the medians of GPU pass totals in milliseconds. All views meet the +0.300 ms budget.
+
+| View | Main GPU | Walls GPU | Delta |
+| --- | ---: | ---: | ---: |
+| `wall_2m` | 1.490 | 1.443 | -0.047 |
+| `wall_10m` | 1.720 | 1.654 | -0.066 |
+| `street_overview` | 2.447 | 2.548 | +0.101 |
+| `entrance_approach` | 1.755 | 1.707 | -0.048 |
+| `qa_gothic_facade_halo` | 1.955 | 1.924 | -0.031 |
+| `qa_gothic_canopy_top` | 1.654 | 1.729 | +0.075 |
+
+Largest increase +0.101 ms. Raw samples are in `review/shading/sidebyside/panel-walls/timing-round-3-1600x900.json`.
+
+Task log for the coordinator
+
+- 2026-12-19 4:21 AM CT · codex · shading · precast panel scans and source-driven weathering, 21/21 tests and six GPU review views in budget · `docs/agent-reports/shading.md` §2
+
+### Ingenuity
+
+- **Reuse.** `ScanUvFrame` and `ScanNormal` use the facade's existing per-panel seed and tangent frame. `albedotest` compiles the shader's selector and causal falloff as C++.
+- **Shortcut.** Adding rotated cladding scans across a continuous wall would photograph a second set of joints or turn existing streaks sideways. The two face scans keep their gravity axis, while the ribbed scan only affects deposit height.
+- **How did they.** The panel selection varies colour and surface detail at the asphalt's texel scale while both measured scan means stay at about 0.391. The test exercises the same mirror parity and zero-above-source rule as the shader.
