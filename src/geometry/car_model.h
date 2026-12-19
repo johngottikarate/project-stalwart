@@ -15,7 +15,9 @@
 //   windowRect.rgb/.a  paint albedo / roughness (VF_ALBEDO_OVERRIDE)
 //   panelPos.x         rust exposure 0..1 from the geometry: sills, arch lips, door bottoms, lower valances, seams
 //   panelPos.y         age 0..1 of this car's paint
-//   panelSize.x        panel id (CarPanel), so a replaced door can differ in shade and physics can detach it
+//   panelSize.x        panel id (CarPanel; -1 wheels and plates) + 0.9 x road spray 0..1: id = floor(x), spray =
+//                      frac(x) / 0.9. The id lets a replaced door differ in shade (and physics detach it); the spray
+//                      is the slush thrown by the tyres (car_model.cpp RoadSpray), dried into the grit crust
 //   panelSize.y        1 = car body paint (the shader's switch away from the generic painted-metal look)
 #pragma once
 #include "geometry/mesh_builder.h"

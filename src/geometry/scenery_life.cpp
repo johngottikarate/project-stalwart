@@ -608,8 +608,10 @@ private:
             p.paint = CarPaint(crng, p.model);
             p.seed = (static_cast<float>(n) + 0.25f + 0.5f * crng.Uniform()) / static_cast<float>(std::max<size_t>(order.size(), 1));
             p.age = p.state == CarState::Wreck ? 1.0f : crng.Range(0.25f, 0.75f);
-            p.paintRough = LerpF(0.22f, 0.5f, p.age);
-            p.snowDepth = p.state == CarState::SnowedIn ? 0.13f : (crng.Chance(0.25f) ? 0.0f : crng.Range(0.015f, 0.045f));
+            // Single-stage melamine-alkyd enamel (C10): glossy when sound, chalking duller as it oxidises.
+            p.paintRough = LerpF(0.10f, 0.34f, p.age);
+            // A few nights' fall on a car left standing (3-9 cm); one in five was swept or driven today.
+            p.snowDepth = p.state == CarState::SnowedIn ? 0.17f : (crng.Chance(0.2f) ? 0.0f : crng.Range(0.03f, 0.09f));
             p.flatWheel = static_cast<int>(crng.NextU64() % 4u);
             p.replacedPanel = crng.Chance(0.35f) ? static_cast<int>(1 + crng.NextU64() % 6u) : -1;
             p.clearGlass = cfg_.Int("street", "car_clear_glass", 0) != 0;

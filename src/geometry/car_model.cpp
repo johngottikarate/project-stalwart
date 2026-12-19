@@ -723,11 +723,37 @@ int PanelAt(const Shape& s, V3 p, V3 n)
     return PANEL_BODY;
 }
 
+// Road spray (0..1) on the body: where slush thrown by the car's own tyres and by passing traffic dries into the
+// grey salt-and-sand crust of a Soviet winter (sand-salt mix on city streets). A tyre rolling forward sheds slush off
+// the top-rear of its tread, so the plume starts inside the wheelhouse and runs back along the lower body behind each
+// wheel, thinning with height and distance; the sills carry a band along the whole length; the low-pressure wake
+// behind the car dusts the rear valance. The shader (street_mat.hlsli ShadeCarPaint) turns it into the crust.
+float RoadSpray(const Shape& s, V3 p, V3 n)
+{
+    const float side = std::fabs(p.z) / (0.5f * s.W);
+    const float outer = std::max(Sat((side - 0.62f) / 0.3f), Sat(-n.y * 2.0f - 0.4f));   // sides and undersides
+    float e = 0.0f;
+    for (float xa : {0.5f * s.WB, -0.5f * s.WB})
+    {
+        const float behind = xa - p.x;                     // > 0: behind the wheel centre
+        const float along = behind > -0.6f * ArchR(s) ? std::exp(-std::max(behind - ArchR(s), 0.0f) / 0.85f) : 0.0f;
+        const float lift = 1.0f - Smooth(0.18f, 0.66f, p.y);
+        e = std::max(e, along * lift * outer);
+        // inside the wheelhouse: everything the tread can see
+        const float dx = p.x - xa, dy = p.y - ArchCY(s);
+        if (std::sqrt(dx * dx + dy * dy) < ArchR(s) + 0.02f && side > 0.55f && std::fabs(n.z) < 0.6f) e = std::max(e, 0.9f);
+    }
+    e = std::max(e, 0.65f * (1.0f - Smooth(0.10f, 0.42f, p.y)) * outer);           // sill band
+    if (n.x < -0.4f) e = std::max(e, 0.75f * (1.0f - Smooth(0.22f, 0.80f, p.y))); // rear valance and lamps (wake)
+    if (n.x > 0.4f) e = std::max(e, 0.40f * (1.0f - Smooth(0.15f, 0.45f, p.y)));  // front apron
+    return Sat(e);
+}
+
 // ------------------------------------------------------------------ materials of the car
 enum CarMat : int
 {
     CM_PAINT = 0, CM_TRIM, CM_SEAT, CM_DARK, CM_RUBBER, CM_CHROME, CM_GLASS, CM_LENS_RED, CM_LENS_AMBER, CM_LENS_WHITE,
-    CM_REFLECTOR, CM_RIM, CM_RUST, CM_PLATE, CM_PLATE_RIM, CM_HEADLINER, CM_SNOW, CM_CLOTH, CM_COUNT
+    CM_REFLECTOR, CM_RIM, CM_RUST, CM_PLATE, CM_PLATE_RIM, CM_HEADLINER, CM_SNOW, CM_CLOTH, CM_TYRE, CM_COUNT
 };
 uint32_t MatId(int cm)
 {
@@ -738,6 +764,7 @@ uint32_t MatId(int cm)
     case CM_GLASS: return MAT_GLASS;
     case CM_RUST: return MAT_RUST_METAL;
     case CM_SNOW: return MAT_SNOW;
+    case CM_TYRE: return MAT_PLASTIC;
     case CM_CLOTH: return MAT_CLOTH;
     default: return MAT_PLASTIC;
     }
@@ -753,6 +780,7 @@ struct Ctx
     CarBuild& out;
     std::vector<std::array<float, 4>> colours;   // per CarMat: rgb, roughness
     float seedPlastic = 0.03f;                   // pattern slot 0 of the interior materials, distinct per car
+    float spray = 1.0f;                          // how much this car has been driven through slush lately (0..1)
     int curCm = 0;
     uint32_t vPartStart = 0, iPartStart = 0;
     std::string partName;
@@ -782,6 +810,8 @@ struct Ctx
 // Sets per-vertex data for the vertices [v0, v1) by their CarMat (stored temporarily in vertex.flags' high bits).
 constexpr uint32_t kCmShift = 24u;
 constexpr uint32_t kPending = 0x80000000u;   // vertex still needs FinishVertices
+// panelSize.x = panel id + kSprayScale * road spray: the shader decodes id = floor(x), spray = frac(x) / kSprayScale.
+constexpr float kSprayScale = 0.9f;
 void FinishVertices(Ctx& c, uint32_t v0, uint32_t v1)
 {
     auto& V = c.b.mesh().vertices;
@@ -834,14 +864,25 @@ void FinishVertices(Ctx& c, uint32_t v0, uint32_t v1)
                 v.windowRect.w = std::max(0.12f, v.windowRect.w - 0.12f);
             }
             v.panelPos = {RustExposure(c.s, lp, ln), c.prm.age};
-            v.panelSize = {static_cast<float>(panel), 1.0f};
+            v.panelSize = {static_cast<float>(panel) + kSprayScale * c.spray * RoadSpray(c.s, lp, ln), 1.0f};
+            break;
+        }
+        case CM_TYRE: {
+            // Rubber under a film of dried slush: the tread carries most (it rolls through it), the sidewalls less,
+            // the lowest band the most (slush and snow at the contact). Colour of the dried sand-salt crust.
+            v.flags |= VF_ALBEDO_OVERRIDE;
+            v.seed = c.seedPlastic;
+            const float tread = 1.0f - std::fabs(ln.z);
+            const float dirt = Sat(c.spray * (0.18f + 0.45f * tread + 0.35f * (1.0f - Smooth(0.0f, 0.12f, lp.y))));
+            const float3 slush{0.20f, 0.19f, 0.17f};
+            v.windowRect = {LerpF(col[0], slush.x, dirt), LerpF(col[1], slush.y, dirt), LerpF(col[2], slush.z, dirt), LerpF(col[3], 0.92f, dirt)};
             break;
         }
         case CM_RIM: case CM_PLATE: case CM_PLATE_RIM:
             v.flags |= VF_ALBEDO_OVERRIDE;
             v.seed = c.prm.seed;
             v.panelPos = {cm == CM_RIM ? 0.25f : 0.0f, c.prm.age};
-            v.panelSize = {-1.0f, 1.0f};
+            v.panelSize = {-1.0f + (cm == CM_RIM ? kSprayScale * c.spray * 0.8f : 0.0f), 1.0f};
             break;
         default:
             v.flags |= VF_ALBEDO_OVERRIDE;
@@ -1498,10 +1539,14 @@ void FrontAndRear(Ctx& c)
         for (float sd : {1.0f, -1.0f})
             for (float off : {0.14f, 0.31f}) RoundLamp(c, {xf + 0.02f, s.lampY, sd * (faceF - off)}, 0.072f, outF);
     else
-        for (float sd : {1.0f, -1.0f}) RectLamp(c, {xf + 0.02f, s.lampY, sd * (faceF - 0.16f)}, 0.10f, 0.065f, outF, CM_GLASS);
+        for (float sd : {1.0f, -1.0f}) RectLamp(c, {xf + 0.045f, s.lampY, sd * (faceF - 0.16f)}, 0.10f, 0.065f, outF, CM_GLASS);
     // Grille between the lamps: dark backing, chrome frame and bars.
-    const float gz = s.headlamps == 2 ? faceF - 0.40f : faceF - 0.27f;
-    const float gy0 = s.lampY - 0.075f, gy1 = s.lampY + 0.075f;
+    // VAZ-2101 and Moskvich-412: the grille fills the whole front panel, the headlamps sit at its ends inside the frame
+    // (reference photos vaz2101.jpg, moskvich412.jpg); GAZ-24: a grille between the twin lamps.
+    const bool fullGrille = s.grille != 2;
+    const float gz = s.grille == 2 ? faceF - 0.40f : (s.grille == 1 ? faceF - 0.05f : faceF - 0.25f);
+    const float gBars = s.grille == 1 ? faceF - 0.27f : gz;   // bars stop at the Moskvich's lamps
+    const float gy0 = s.lampY - (fullGrille ? 0.095f : 0.075f), gy1 = s.lampY + (fullGrille ? 0.095f : 0.075f);
     {
         CmScope sb(c, CM_DARK);
         sb.e.Fan({{xf, gy1, gz}, {xf, gy1, -gz}, {xf, gy0, -gz}, {xf, gy0, gz}}, outF, MAT_PLASTIC);
@@ -1514,25 +1559,28 @@ void FrontAndRear(Ctx& c)
         sc.e.Rod({xb, gy0, -gz}, {xb, gy1, -gz}, 0.008f, MAT_METAL, 4);
         sc.e.Rod({xb, gy0, gz}, {xb, gy1, gz}, 0.008f, MAT_METAL, 4);
         if (s.grille == 0)
-        {   // VAZ-2101: 9 vertical bars and two horizontal ones (C1)
+        {   // VAZ-2101: a field of thin horizontal chrome slats over 9 recessed vertical bars (C1, vaz2101.jpg)
             for (int k = 0; k < 9; ++k)
             {
                 const float z = -gz + 2.0f * gz * (static_cast<float>(k) + 0.5f) / 9.0f;
-                sc.e.Box({xb, 0.5f * (gy0 + gy1), z}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0.006f, 0.5f * (gy1 - gy0) - 0.004f, 0.004f}, MAT_METAL);
+                sc.e.Box({xb - 0.006f, 0.5f * (gy0 + gy1), z}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0.004f, 0.5f * (gy1 - gy0) - 0.004f, 0.003f}, MAT_METAL);
             }
-            for (float y : {gy0 + 0.05f, gy1 - 0.05f})
-                sc.e.Box({xb + 0.003f, y, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0.004f, 0.005f, gz - 0.004f}, MAT_METAL);
+            for (int k = 1; k < 14; ++k)
+            {
+                const float y = gy0 + (gy1 - gy0) * static_cast<float>(k) / 14.0f;
+                sc.e.Box({xb, y, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0.004f, 0.0025f, gz - 0.004f}, MAT_METAL);
+            }
         }
         else if (s.grille == 1)
         {   // Moskvich-412: egg-crate with wide low cells (C2)
             for (int k = 1; k < 4; ++k)
             {
                 const float y = gy0 + (gy1 - gy0) * static_cast<float>(k) / 4.0f;
-                sc.e.Box({xb, y, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0.008f, 0.004f, gz - 0.004f}, MAT_METAL);
+                sc.e.Box({xb, y, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0.008f, 0.004f, gBars - 0.004f}, MAT_METAL);
             }
             for (int k = 1; k < 8; ++k)
             {
-                const float z = -gz + 2.0f * gz * static_cast<float>(k) / 8.0f;
+                const float z = -gBars + 2.0f * gBars * static_cast<float>(k) / 8.0f;
                 sc.e.Box({xb, 0.5f * (gy0 + gy1), z}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0.008f, 0.5f * (gy1 - gy0) - 0.004f, 0.004f}, MAT_METAL);
             }
         }
@@ -1679,7 +1727,7 @@ void Wheel(Ctx& c, const CarWheel& w, V3 fwdW, V3 upW, int idx, bool tyre, float
         const V3 down = -up;
         std::snprintf(nm, sizeof(nm), "tyre_%d", idx);
         c.BeginPart(nm);
-        CmScope sc(c, CM_RUBBER);
+        CmScope sc(c, CM_TYRE);
         sc.e.Revolve(cen, axle, up, prof, 32, {static_cast<int>(MAT_PLASTIC)}, creases, true, [&](V3 q, float, int j) {
             const V3 d = q - cen;
             const float wv = Dot(d, axle);
@@ -1865,12 +1913,12 @@ void SnowFromField(Ctx& c, const CarBuild& hf, float depth, bool heavy, const ch
                 if (j + sg >= 0 && j + sg < nz) d = std::min(d, dist[Id(i, j + sg)] + cell);
                 if (i + sg >= 0 && i + sg < nx && j + sg >= 0 && j + sg < nz) d = std::min(d, dist[Id(i + sg, j + sg)] + 1.414f * cell);
             }
-    const float edgeW = std::max(0.035f, 1.2f * depth);
+    const float edgeW = std::max(0.04f, 0.9f * depth);
     for (int i = 1; i < nx - 1; ++i)
         for (int j = 1; j < nz - 1; ++j)
         {
             const float h = H(i, j);
-            if (h < minTop || dist[Id(i, j)] <= 0) continue;
+            if (h < minTop) continue;
             const float hx0 = H(i - 1, j), hx1 = H(i + 1, j), hz0 = H(i, j - 1), hz1 = H(i, j + 1);
             if (hx0 < minTop || hx1 < minTop || hz0 < minTop || hz1 < minTop) continue;
             const float sx = (hx1 - hx0) / (2 * cell), sz = (hz1 - hz0) / (2 * cell);
@@ -1878,7 +1926,8 @@ void SnowFromField(Ctx& c, const CarBuild& hf, float depth, bool heavy, const ch
             const float slopeK = heavy ? 1.0f - Smooth(0.75f, 1.6f, slope) : 1.0f - Smooth(0.30f, 1.05f, slope);
             const float lap = (hx0 + hx1 + hz0 + hz1 - 4 * h) / (cell * cell);
             const float drift = Sat(lap * 0.05f) * 1.2f;
-            const float edge = Smooth(0.0f, edgeW, dist[Id(i, j)]);
+            // Cohesive snow keeps its depth almost to the edge and rounds over it: a quarter-round profile, not a ramp.
+            const float edge = std::sqrt(Smooth(0.0f, edgeW, dist[Id(i, j)]));
             t[Id(i, j)] = depth * (slopeK + drift) * edge;
         }
     // smooth a little (drifted snow has no grid)
@@ -1901,13 +1950,18 @@ void SnowFromField(Ctx& c, const CarBuild& hf, float depth, bool heavy, const ch
             }
         t.swap(t2);
     }
+    std::vector<float> top(t.size(), -1.0f);       // snow surface height; -1: no snow
+    for (int i = 0; i < nx; ++i)
+        for (int j = 0; j < nz; ++j)
+            if (t[Id(i, j)] > 0.002f && H(i, j) >= minTop) top[Id(i, j)] = H(i, j) + t[Id(i, j)] + 0.0015f;
     Grid g;
     g.Init(nx, nz, false, false);
     for (int i = 0; i < nx; ++i)
         for (int j = 0; j < nz; ++j)
         {
             const float h = H(i, j);
-            g.At(i, j) = {hf.hfX0 + cell * static_cast<float>(i), std::max(h, 0.0f) + t[Id(i, j)] + 0.0015f, hf.hfZ0 + cell * static_cast<float>(j)};
+            const float y = top[Id(i, j)] >= 0.0f ? top[Id(i, j)] : std::max(h, 0.0f) + 0.0015f;
+            g.At(i, j) = {hf.hfX0 + cell * static_cast<float>(i), y, hf.hfZ0 + cell * static_cast<float>(j)};
         }
     int cells = 0;
     for (int i = 0; i < nx - 1; ++i)
@@ -2112,8 +2166,10 @@ void ColoursFor(Ctx& c, const CarParams& p, Rng& rng)
     c.colours[CM_HEADLINER] = {0.42f, 0.40f, 0.36f, 0.8f};
     c.colours[CM_DARK] = {0.025f, 0.024f, 0.023f, 0.7f};
     c.colours[CM_RUBBER] = {0.022f, 0.022f, 0.022f, 0.82f};
+    c.colours[CM_TYRE] = c.colours[CM_RUBBER];
     c.colours[CM_CHROME] = {0.62f, 0.62f, 0.63f, 0.10f + 0.25f * p.age};
-    c.colours[CM_REFLECTOR] = {0.80f, 0.80f, 0.80f, 0.05f};
+    // Seen through the fluted lens the mirror's image is spread by the prisms: a satin, not a mirror, reflector.
+    c.colours[CM_REFLECTOR] = {0.80f, 0.80f, 0.80f, 0.30f};
     c.colours[CM_GLASS] = {0, 0, 1, 1};
     c.colours[CM_LENS_RED] = {0.30f, 0.012f, 0.01f, 0.12f};
     c.colours[CM_LENS_AMBER] = {0.55f, 0.20f, 0.02f, 0.12f};
@@ -2151,6 +2207,8 @@ CarBuild BuildCar(MeshBuilder& b, const CarParams& p, V3 pos, float yawDeg, cons
     Rng rng(static_cast<uint64_t>(p.seed * 16777216.0f) + 77u);
     ColoursFor(c, p, rng);
     c.seedPlastic = (0.1f + 0.8f * p.seed) / 16.0f;   // interior-material pattern slot 0, distinct per car
+    // Recent driving through slush: a wreck carries only old dust, a snowed-in car last week's crust.
+    c.spray = p.state == CarState::Wreck ? 0.45f : (p.state == CarState::SnowedIn ? 0.6f : rng.Range(0.55f, 1.0f));
 
     const uint32_t v0 = static_cast<uint32_t>(b.mesh().vertices.size());
     const uint32_t i0 = static_cast<uint32_t>(b.mesh().indices.size());

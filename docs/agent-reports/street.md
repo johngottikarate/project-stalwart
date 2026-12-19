@@ -358,7 +358,7 @@ streettest 99/99 (meshed shore within 2 mm of the contour), scenerytest 0 T-junc
 The owner judged the parked cars "very subpar": lofted boxes, flat paint, procedural rust and snow blotches. Phase A
 replaces their geometry. Phase B (scanned paint) waits on the texture contract (`coordinator/texsets`).
 
-### 11.1 Sources (C1-C9)
+### 11.1 Sources (C1-C10)
 
 | # | Source | Used for |
 |---|---|---|
@@ -371,6 +371,7 @@ replaces their geometry. Phase B (scanned paint) waits on the texture contract (
 | C7 | kolesa.ru, VAZ factory wheels: https://www.kolesa.ru/article/koljosa-strany-sovetov-chast-pervaja-zavodskie-diski-avtomobilej-vaz_-2015-09-23 | 4.5J13, eight oval vents, chrome hubcap, silver or grey-white paint. |
 | C8 | techinsider.ru, Soviet car colours: https://www.techinsider.ru/vehicles/1660957-v-kakie-cveta-krasili-avtomobili-v-sssr-ili-chto-skryvayut-cherno-belye-foto/ | Paint palettes. White was unpopular because rust shows on it. Volgas came in black, beige, grey, light blue or green. |
 | C9 | kolesa.ru, Soviet number plates: https://www.kolesa.ru/article/chyornye-belye-vyezdnye-i-dazhe-s-latinitsej-sovetskie-avtonomera-ot-50-h-do-80-h | 1959 standard: black plates, single-line front, two-line rear (white plates only from 1980). Plates are blank, with no characters, logos or badges. |
+| C10 | Za Rulem, "Legenda o metallike": https://www.zr.ru/content/articles/5084-legenda_o_metallike/ ; GOST 23640-79 (enamel ML-197): https://dnaop.com/html/74966/doc-%D0%93%D0%9E%D0%A1%D0%A2_23640-79 ; GOST 20481-80 (ML-1110): https://dnaop.com/html/73383/doc-%D0%93%D0%9E%D0%A1%D0%A2_20481-80 | Soviet factories painted cars for about forty years mainly with ML (melamine-alkyd) enamels: one hard, glossy pigmented layer, no clear coat. So the paint is one sharp lobe, chalking duller with age, and no coat lobe is needed (§11.7). |
 
 Not found as figures, so estimated from photos (Wikimedia Commons category pages): the split of the overhangs (VAZ
 front 0.80 m), the heights of the belt, shoulder and bonnet, and the glasshouse plan. The scene has no truck model, so no
@@ -508,6 +509,8 @@ Rounds: 2 (r1 rear and low, r2 fronts). Both were captures of the same build; no
 
 ### 11.6 Gaps and Phase B needs
 
+(Written for 00788e1. §11.7 has since done the paint, rust, spray, glass and lamps. No coat lobe is needed, because the cars wore single-stage enamel, C10.)
+
 - **Phase B (scanned paint):** the car's uv is metres of arc length along each loft (u along the car, v around the
   ring), continuous across a panel. With `ScanUv` from the per-car vertex seed, a clear-coat paint set can tile without
   seams across a panel and change from car to car. The car branch then needs:
@@ -524,18 +527,104 @@ Rounds: 2 (r1 rear and low, r2 fronts). Both were captures of the same build; no
   re-implements it. A shared header (qa) would let both use one copy.
 - Chrome is `MAT_METAL` with an albedo override. Lamp lenses are flat, with no fluting. Interior trim is plain plastic.
 
+### 11.7 Paint, glass, spray and lamps with the scans (2026-12-19, second commit on `street/car-models`)
+
+After the coordinator's review of 00788e1 ("shape and surface together", look-gate rule 3). The reference photos are in
+`review/street/refphotos/` (with CREDITS.txt), and the sheets are `review/street/sidebyside/cars2_*_ref.png`.
+
+- **Paint** (`street_mat.hlsli` `ShadeCarPaint`): single-stage melamine-alkyd enamel (C10) is one glossy lobe. Its
+  roughness goes from 0.10 (sound) to 0.34 (chalked) with age (`scenery_life.cpp`); main used 0.22-0.50, which read
+  as clay. **No coat lobe:** `ShadeStreetMaterial` only sets albedo, roughness, metal and normal, and the coat lives in
+  `MaterialSpecular` (`weathering.hlsli`, shading-owned). These cars had no clear coat, so none is needed. A polished
+  or wet car already gets its film from `ApplyWetness`. No contract change was requested.
+- **Rust from the scan:** `rusty_painted_metal` (set 10, 2 m tile) is projected along the car and up the side, with an
+  upright per-car variation (`ScanUvFrame(seed, SCAN_UPRIGHT)`), so its streaks run down. Its dark texels (linear
+  luminance below about 0.11; the scan's paint sits near 0.13) are the rust. `HeightBlend` reveals them where
+  exposure × age asks for it: sills, arch lips, door bottoms, valances. The patch shapes are photographed, and the
+  procedural rust, blisters, runs and orange peel are gone. The orange-peel ripple at roughness 0.1 made the paint
+  sparkle, and rule 4 forbids it anyway.
+- **Road spray:** a spray model shaped by the wheels (`RoadSpray` in `car_model.cpp`). A tyre rolling forward sheds
+  slush off the top-rear of its tread. So the plume starts in the wheelhouse and runs back along the lower body behind
+  each wheel, thinning with height (0.18-0.66 m) and distance (e-fold 0.85 m). There is a sill band, and the wake
+  dusts the rear valance. Each car gets its own amount (wreck 0.45, snowed-in 0.6, others 0.55-1.0). It is encoded in
+  `panelSize.x` = panel id + 0.9 × spray (header contract, checked by cartest's new `spray` check). The shader lays it
+  as the `asphalt_snow` scan's salt and grit (set 6, 0.8 m tile), filling the scan's hollows first: pale where dry,
+  dark wet slush in the lowest 4-25 cm. Tyres carry the same crust in their vertex colour, heaviest on the tread and at
+  the contact.
+- **Glass:** built and rendered with `car_clear_glass = 1` (variant `review/perf/variants/cars2g`). The cabin, seats
+  and steering wheel show through, as in the photos. The default stays 0 until the vehicle-glass flag lands.
+- **Lamps:** the headlamp lens is clear glass over the reflector bowl (with clear glass on). The reflector is satin
+  (roughness 0.30), because the fluted lens spreads its image. The VAZ-2101 and Moskvich-412 grilles now fill the
+  whole front panel, with the headlamps at the ends inside the frame, as in `vaz2101.jpg` and `moskvich412.jpg`. Main
+  had a small box between separate lamps. The VAZ grille is a field of thin horizontal chrome slats over the 9
+  vertical bars (C1).
+- **Snow shape hook:** depth per car is 3-9 cm, 17 cm when snowed in, none on one car in five. The edge has a
+  quarter-round profile: full depth almost to the edge, then rounded over it, where main had a long ramp to zero. **An
+  overhang was tried and did not work.** One ring of lip nodes past the edge on the 6 cm height-field grid made jagged,
+  torn-paper flaps (round r3), so it was reverted (r4). An overhang needs a snow mesh that follows the body's edge
+  contour, offset outward and closed underneath, not the top height field. That is for the snow track's rework, or a
+  next street step.
+
+Checks:
+- `cartest`: PASS, 12 checks including the new `spray` check.
+- Triangles: max 28,746 a car with glass off and 29,902 with clear glass and interior (GAZ-24). 173,572 for all seven
+  cars with glass off, 180,508 with it on.
+- `run_tests build-cars`: 22/22.
+- `check_pr`: OK.
+- BuildScene and GPU timing are below.
+
+GPU, 4K, `perfab.py` medians of 5 interleaved runs, "passes total" in ms (`review/perf/ab/cars2_4k.json`):
+
+| view | main | cars2 (glass dark) | cars2g (clear glass) |
+|---|---|---|---|
+| street_overview | 7.193 | 7.551 (+0.36) | 7.479 (+0.29) |
+| entrance_approach | 6.312 | 6.345 (+0.03) | 6.628 (+0.32) |
+
+The two texture samples per paint pixel (rust and grit) and the paint branch cost up to about 0.35 ms at 4K. Clear
+glass adds 0.01-0.014 ms to the transparent pass. The runs shared the GPU with a Codex render batch, and spreads
+reached 3 ms on some variants, so take ±0.3 ms. Every variant stays far below the 4 ms gate at 1600×900 (2.4 ms on
+the first commit).
+
+BuildScene (geomtest, 3 runs while Codex was using the CPU): 6.37 / 7.74 / 8.48 s. The median 7.74 s matches the
+first commit's 7.70 s, which was +0.92 s over main (budget 1 s). The car changes add no geometry: total car triangles
+fell to 173.6k with the flat snow lip gone.
+
+**Look gate, round 2** (sheets `cars2_{gaz_rear,gaz_front,vaz_front,mos_front}_ref.png`: photo, this branch with
+clear glass, main). Would it pass for a photo? **No.** The shapes, gloss, glass and grilles now match the photos
+closely enough that a viewer reads each model at once.
+
+What gives it away, nearest first:
+1. **Snow on the cars:** thin, even, smooth pads that stop at the edges. The GAZ photo has 10-15 cm of soft snow,
+   rounded over the edges with an overhang, and snow banked against the wheels. The surface is the kind 4 hook's
+   smooth white (snow track), and there is no overhang (above).
+2. **Paint reflections:** the gloss mirrors the sky and the street lamps but not nearby cars or facades. The engine
+   has no screen-space or planar reflections on opaque surfaces (only PPR on puddles), so a glossy car looks emptier
+   than a real one.
+3. **Headlamps:** dark rings with a black centre. There is no prismatic flute pattern in the lens and no lit filament
+   housing, and at night the satin reflector sees little light.
+4. **Uniform colour:** each car is one colour except at rust and spray. The photos show dust, water spots and a
+   duller, lighter top where the sun bleaches it.
+5. **Spray crust:** hard to see in the night shadow under the cars. The photos are summer (VAZ) and fresh snow (GAZ).
+6. **The ground around the cars:** no snow banked at the wheels and no tyre tracks (street snow banks, a separate
+   track).
+
+Rounds: 5 in all (r1, r2 shape-only; r3 scans, spray, glass and lip; r4 lip reverted, orange peel removed, spray
+fixed; r5 grilles). The overhang did not converge in its two rounds and was stopped, not iterated.
+
 ## Ingenuity
 
-- **Reuse:** the parked cars (§11) build one height field of each car's top surfaces (`CarBuild::hfTop`, in `car_model.cpp`). That one field drives the settled snow (slope, rounded edges, a windscreen-base drift from its Laplacian), the draped tarpaulin, and the car's snow-catching footprint for a later snow system. The same `CarBuild` record carries wheel contacts, panel gaps and measured dimensions to `cartest`, and is ready for physics. The route is data, not just meshes. `StreetPlan` (`street_plan.cpp`) answers the ground height at any point analytically, and the plan emits `layoutPaths` for the car, the refuse truck and the walk to `entrance_2`, with steps and slopes, plus `layoutBoxes` for the bays, bin pad, turning area and 30 `snow_store` piles. `layoutcheck` already reads them. The same paths are ready-made routes for courtyard-life cars (scenery track), a snowplough or traffic system, and the `snow_store` boxes say where a snow-accumulation system should pile cleared snow (physics/weather, HANDOFF "Snow that actually builds up"). The ground skirts (`Ground::Skirts` in `scenery.cpp`) are built from the grid's own vertex cache, so the list of class-border edges with their two heights is a ready map of every ground ledge: physics can use it as collision ledges, layoutcheck as trip edges, and a snow or water system as the line where drift and run-off stop. The `PuddlePlane` records (§9) are the street's water discs: the same record drives the water mesh, the PPR mirror plane and its finite-disc test. Later it can also give tyre-splash and ripple spots, the boundary where snow melts into the water, and a footstep "wet" query, without searching the mesh. The puddle bowls (§10) are one analytic function (`StreetPlan::DriveY`) that sets the water level (spill height), the hidden water rim, the fine ground mesh and the streettest shoreline check, and the kind 2 shader reuses the road's own asphalt scan and wet model, so one change fixed the geometry, the PPR bound and the look together.
-- **Shortcut:** for the cars (§11), the rim's vents are real holes, but its spokes are one dished disc. The glass ships dark (`car_clear_glass = 0`) until the vehicle-glass contract lands. Where it breaks: up close the windows show no cabin, and lamp lenses are flat. Also avoided using the body or lane width as the vehicle path. The bands include off-tracking at the actual turn radius: 1.611 m + 0.63 m + 2 × 0.2 m = 2.7 m for the VAZ-2101 and 3.8 m for the GAZ-53 truck, which is what QA's failure exposed. Taken on purpose: the GAZ-53A and VAZ-2101 turning radii are derived, not sourced (S6, S7). The truck path breaks if the real outer radius is above about 8 m, because the band would then clip the north fillet. The 1.5 % drive cross-fall is below the norm, deliberately, as on real old courtyard drives. Avoided for the verge edge: hiding the 7 cm step only with curb stones, which failed wherever a stone tipped or cracked; the skirt closes it in the ground itself. Where it breaks: the skirt is one material per edge (soil, S15), so a concrete-haunched kerb (S16) would need a material swap, and it is flat, with no crumbled soil lip. Puddle planes (§9): the hero disc is picked as "the listed puddle nearest the door". Where it breaks: if a config puts another puddle nearer the door, that one takes the `entrance_2_approach` id and the hero moves with it. `streettest` only checks that the id stays on the nearest disc. Each plane is also one flat disc at a single level; a real puddle's outline follows the settled asphalt, so the mirror reaches exactly to the drawn circle and not to a ragged shoreline. Puddle bowls (§10): the bowl's floor is levelled toward the centre's design height, a modelling choice, not measured settlement. Where it breaks: a puddle on a steep slope (fall x radius above the bowl depth) gets a small, spill-limited level, and the fine 5 cm ground costs 85.6k triangles for five puddles; ten times more puddles would want a graded mesh. Under the water the asphalt is the road's scan at x0.35: up close it reads as dark wet asphalt, and real puddles with silt or leaves on the bottom would look different.
-- **How did they:** for the cars (§11), `cartest` measures the built mesh against the cited figures. Every body dimension is within 0.00 %. All 10 joints per car are 4.0 mm grooves at least 12 mm deep, found by rays. Every tyre sits within 1.3 mm of the ground, at least 35 mm from the body, at up to 29,902 triangles a car. The drainage is real geometry. The gutter sags 6 cm between inlets about 26 m apart (about 5 ‰), and the 19 storm inlets sit exactly at the profile's low points, which `streettest` checks (95/95 since the puddle checks in §9). The accessible crossing measures 3.7 % along and 2.3 % across on the built mesh, not on paper. The ground has no hole anywhere along 278 m of height steps: `scenerytest` samples them every 2 mm and finds 0 of 139,115 samples open (12 exposed runs with the stones alone), for 622 triangles. The puddle records are checked against the built mesh, not against the plan: exact float level, rim within 0.1 mm, centroid within 1 mm, and a mutation of either field fails the test. The puddle shorelines (§10) are checked on the built mesh along 720 rays: within 2 mm of the bowl's contour (the 1 m grid was 0.3 m off), with 0 T-junctions in the ground.
+- **Reuse:** the parked cars (§11) build one height field of each car's top surfaces (`CarBuild::hfTop`, in `car_model.cpp`). That one field drives the settled snow (slope, rounded edges, a windscreen-base drift from its Laplacian), the draped tarpaulin, and the car's snow-catching footprint for a later snow system. The same `CarBuild` record carries wheel contacts, panel gaps and measured dimensions to `cartest`, and is ready for physics. The road spray is one function of wheel position (`RoadSpray` in `car_model.cpp`). It drives the scanned crust on the body and the slush colour of the tyres, and the same field could tell a snow or melt system where the car sheds slush when it drives off. The `asphalt_snow` scan serves the road's packed snow and the cars' grit film alike. The route is data, not just meshes. `StreetPlan` (`street_plan.cpp`) answers the ground height at any point analytically, and the plan emits `layoutPaths` for the car, the refuse truck and the walk to `entrance_2`, with steps and slopes, plus `layoutBoxes` for the bays, bin pad, turning area and 30 `snow_store` piles. `layoutcheck` already reads them. The same paths are ready-made routes for courtyard-life cars (scenery track), a snowplough or traffic system, and the `snow_store` boxes say where a snow-accumulation system should pile cleared snow (physics/weather, HANDOFF "Snow that actually builds up"). The ground skirts (`Ground::Skirts` in `scenery.cpp`) are built from the grid's own vertex cache, so the list of class-border edges with their two heights is a ready map of every ground ledge: physics can use it as collision ledges, layoutcheck as trip edges, and a snow or water system as the line where drift and run-off stop. The `PuddlePlane` records (§9) are the street's water discs: the same record drives the water mesh, the PPR mirror plane and its finite-disc test. Later it can also give tyre-splash and ripple spots, the boundary where snow melts into the water, and a footstep "wet" query, without searching the mesh. The puddle bowls (§10) are one analytic function (`StreetPlan::DriveY`) that sets the water level (spill height), the hidden water rim, the fine ground mesh and the streettest shoreline check, and the kind 2 shader reuses the road's own asphalt scan and wet model, so one change fixed the geometry, the PPR bound and the look together.
+- **Shortcut:** for the cars (§11), the rim's vents are real holes, but its spokes are one dished disc. The glass ships dark (`car_clear_glass = 0`) until the vehicle-glass contract lands. Where it breaks: up close the windows show no cabin, and lamp lenses are flat. Since §11.7 the glass is clear behind a switch. But the snow is a height field over the car's top, so it cannot overhang an edge (the lip attempt made jagged flaps), and the headlamp lens has no flute pattern, so unlit lamps read as dark rings. Also avoided using the body or lane width as the vehicle path. The bands include off-tracking at the actual turn radius: 1.611 m + 0.63 m + 2 × 0.2 m = 2.7 m for the VAZ-2101 and 3.8 m for the GAZ-53 truck, which is what QA's failure exposed. Taken on purpose: the GAZ-53A and VAZ-2101 turning radii are derived, not sourced (S6, S7). The truck path breaks if the real outer radius is above about 8 m, because the band would then clip the north fillet. The 1.5 % drive cross-fall is below the norm, deliberately, as on real old courtyard drives. Avoided for the verge edge: hiding the 7 cm step only with curb stones, which failed wherever a stone tipped or cracked; the skirt closes it in the ground itself. Where it breaks: the skirt is one material per edge (soil, S15), so a concrete-haunched kerb (S16) would need a material swap, and it is flat, with no crumbled soil lip. Puddle planes (§9): the hero disc is picked as "the listed puddle nearest the door". Where it breaks: if a config puts another puddle nearer the door, that one takes the `entrance_2_approach` id and the hero moves with it. `streettest` only checks that the id stays on the nearest disc. Each plane is also one flat disc at a single level; a real puddle's outline follows the settled asphalt, so the mirror reaches exactly to the drawn circle and not to a ragged shoreline. Puddle bowls (§10): the bowl's floor is levelled toward the centre's design height, a modelling choice, not measured settlement. Where it breaks: a puddle on a steep slope (fall x radius above the bowl depth) gets a small, spill-limited level, and the fine 5 cm ground costs 85.6k triangles for five puddles; ten times more puddles would want a graded mesh. Under the water the asphalt is the road's scan at x0.35: up close it reads as dark wet asphalt, and real puddles with silt or leaves on the bottom would look different.
+- **How did they:** for the cars (§11), `cartest` measures the built mesh against the cited figures. Every body dimension is within 0.00 %. All 10 joints per car are 4.0 mm grooves at least 12 mm deep, found by rays. Every tyre sits within 1.3 mm of the ground, at least 35 mm from the body, at up to 29,902 triangles a car. The new `spray` check decodes every paint vertex and requires spray of at least 0.4 below 0.3 m and under 0.05 above 1.0 m on every driven car. The drainage is real geometry. The gutter sags 6 cm between inlets about 26 m apart (about 5 ‰), and the 19 storm inlets sit exactly at the profile's low points, which `streettest` checks (95/95 since the puddle checks in §9). The accessible crossing measures 3.7 % along and 2.3 % across on the built mesh, not on paper. The ground has no hole anywhere along 278 m of height steps: `scenerytest` samples them every 2 mm and finds 0 of 139,115 samples open (12 exposed runs with the stones alone), for 622 triangles. The puddle records are checked against the built mesh, not against the plan: exact float level, rim within 0.1 mm, centroid within 1 mm, and a mutation of either field fails the test. The puddle shorelines (§10) are checked on the built mesh along 720 rays: within 2 mm of the bowl's contour (the 1 m grid was 0.3 m off), with 0 T-junctions in the ground.
 
 ## Restart point
 
 Parked cars (§11) are committed locally on `street/car-models` (`../stalwart-cars`), not pushed. Verify with
 `cmd //c "tools\\build.cmd build-cars"`, `python -I tools/run_tests.py build-cars` and `./build-cars/cartest.exe --verbose`.
-Captures are in `review/cars/` and timing is in `review/perf/ab/cars_*.json` in the shared tree. Next: Phase B (scanned
-clear coat, §11.6), and the vehicle-glass flag, then `car_clear_glass = 1`. Older work below is done; nothing is
+Captures are in `review/cars/` (r1-r5), sheets are in `review/street/sidebyside/cars2_*_ref.png`, and timing is in
+`review/perf/ab/cars*_*.json` in the shared tree. The clear-glass variant is `review/perf/variants/cars2g`: its own
+`data/scene.cfg` with absolute asset paths. Next: set `car_clear_glass = 1` when the vehicle-glass flag lands. After
+that, a contour-following snow mesh for the overhang (§11.7) and the headlamp lens pattern. Older work below is done; nothing is
 half-edited. If more work is needed:
 - Puddles up close (§10) are committed locally on `street/puddle-closeup` (`../stalwart-puddle-closeup`), not pushed. Captures and timing are in `review/puddle-closeup/` in the shared tree. Verify with `cmd //c "tools\\build.cmd build-puddle"` and `python -I tools/run_tests.py build-puddle`.
 - Puddle planes (§9) are committed locally on `street/puddle-planes` (`../stalwart-puddle-planes`), not pushed. The coordinator still has to run the byte-identical lookdiff.

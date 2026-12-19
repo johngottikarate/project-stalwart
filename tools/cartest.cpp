@@ -14,6 +14,8 @@
 //   budget      triangles per car <= 30000; total car triangles reported
 //   seeds       every car's vertex seed is distinct from the other cars'
 //   normals     unit normals, no NaN anywhere in the car ranges
+//   spray       paint vertices decode to a valid panel id and road spray 0..1; on every driven car the lowest band
+//               (below 0.3 m) carries spray (>= 0.4 somewhere) and nothing above 1.0 m does (< 0.05)
 // Exit code = number of failed checks.
 #include "config.h"
 #include "geometry/block_gen.h"
@@ -251,8 +253,8 @@ int main(int argc, char** argv)
     static const char* kStates[] = {"parked", "wreck", "covered", "snowed-in", "flat tyre"};
     int windFails = 0, unusedFails = 0;
     std::string windD, unusedD;
-    int dimFails = 0, contactFails = 0, clearFails = 0, gapFails = 0, closedFails = 0, bayFails = 0, budgetFails = 0, nanFails = 0;
-    std::string dimD, contactD, clearD, gapD, closedD, bayD, budgetD, nanD;
+    int dimFails = 0, contactFails = 0, clearFails = 0, gapFails = 0, closedFails = 0, bayFails = 0, budgetFails = 0, nanFails = 0, sprayFails = 0;
+    std::string dimD, contactD, clearD, gapD, closedD, bayD, budgetD, nanD, sprayD;
     size_t totalTris = 0;
     std::map<int, std::pair<double, int>> trisByModel;
     std::vector<std::set<float>> seeds(cars.size());
@@ -274,10 +276,22 @@ int main(int argc, char** argv)
             ++budgetFails;
             budgetD += " car" + std::to_string(ci);
         }
-        // ---- normals, NaN, seeds
+        // ---- normals, NaN, seeds; road spray encoding (panelSize.x = panel id + 0.9 spray)
+        float sprayLow = 0.0f, sprayHigh = 0.0f;
         for (uint32_t i = cb.firstVertex; i < cb.firstVertex + cb.vertexCount; ++i)
         {
             const Vertex& v = V[i];
+            if (v.material == MAT_PAINTED_METAL && v.panelSize.y > 0.5f)
+            {
+                const float id = std::floor(v.panelSize.x + 1e-4f), spray = (v.panelSize.x - id) / 0.9f;
+                if (id < -1.0f || id > 7.0f || spray < -1e-3f || spray > 1.001f)
+                {
+                    if (sprayFails < 3) sprayD += " car" + std::to_string(ci) + " decodes to id " + std::to_string(id);
+                    ++sprayFails;
+                }
+                if (id >= 0.0f && v.extra.x < 0.3f) sprayLow = std::max(sprayLow, spray);
+                if (id >= 0.0f && v.extra.x > 1.0f) sprayHigh = std::max(sprayHigh, spray);
+            }
             const float nl = std::sqrt(v.normal.x * v.normal.x + v.normal.y * v.normal.y + v.normal.z * v.normal.z);
             if (!std::isfinite(v.pos.x + v.pos.y + v.pos.z) || std::fabs(nl - 1.0f) > 0.01f)
             {
@@ -286,6 +300,13 @@ int main(int argc, char** argv)
                 break;
             }
             seeds[ci].insert(v.seed);
+        }
+        if (cb.hasWheels && cb.state != geo::CarState::Covered && (sprayLow < 0.4f || sprayHigh >= 0.05f))
+        {
+            char sb[96];
+            std::snprintf(sb, sizeof(sb), " car%zu low %.2f high %.2f", ci, sprayLow, sprayHigh);
+            sprayD += sb;
+            ++sprayFails;
         }
         // ---- dimensions (the covered car and the wreck keep the body measurements taken before the cover / blocks)
         auto Pct = [](float m, float r) { return 100.0f * std::fabs(m - r) / r; };
@@ -572,6 +593,7 @@ int main(int argc, char** argv)
     Report("budget", budgetFails, budgetD);
     Report("seeds", seedFails, "");
     Report("normals", nanFails, nanD);
+    Report("spray", sprayFails, sprayD);
     std::printf("\n");
     int failed = 0;
     for (const Result& r : g_results)
