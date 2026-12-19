@@ -12,6 +12,8 @@
 // The failure message prints the tint that would restore the target. --suggest prints it for every material.
 // Without the asset cache (CI runners) check 2 is skipped for textured materials and said so.
 #include "config.h"
+#include "../shaders/weathering.hlsli"
+#include "geometry/block_gen.h"
 #include "geometry/light_bake.h"   // MeanMaterialAlbedo: the same value the light bake bounces
 
 #include <windows.h>
@@ -94,16 +96,124 @@ bool LinearMean(const fs::path& png, float3& mean)
     return true;
 }
 
+void TestPanelWalls(const Config& cfg, const fs::path& assetRoot, bool requireAssets)
+{
+    for (const uint set : {TEXSET_PRECONCRETE, TEXSET_CONCRETE_PANELS})
+    {
+        const std::string prefix = cfg.Str("textures", "set" + std::to_string(set));
+        const fs::path image = assetRoot / (prefix + "_diff_2k.png");
+        float3 measured{};
+        if (prefix.empty() || !LinearMean(image, measured))
+        {
+            if (requireAssets) Fail("cannot read panel set " + std::to_string(set));
+            else std::printf("  panel set%u: asset unavailable, scan mean skipped\n", set);
+            continue;
+        }
+        const float3 mean = PanelScanMean(set);
+        const float contrast = PanelScanContrast(set);
+        // Check that each source mean normalizes to unit grain in ShadePanelScan.
+        const float grain = 0.218f * std::lerp(mean.x, measured.x, contrast) / mean.x
+                          + 0.714f * std::lerp(mean.y, measured.y, contrast) / mean.y
+                          + 0.068f * std::lerp(mean.z, measured.z, contrast) / mean.z;
+        std::printf("  panel set%u normalized grain %.4f\n", set, grain);
+        if (std::fabs(grain - 1.0f) > 0.015f) Fail("panel scan calibration drifted");
+    }
+
+    int links = 0;
+    for (const auto& section : cfg.SectionsWithPrefix("block."))
+    {
+        SceneGeometry scene;
+        geo::MeshBuilder builder(scene.mesh);
+        const auto block = geo::BuildBlock(cfg, section, section == "block.main", builder, scene);
+        std::map<std::array<int, 3>, const geo::FacadeSlot*> panels;
+        for (const auto& slot : block.slots)
+            if (slot.kind != geo::FacadeSlot::kStair)
+                panels[{slot.wall, slot.column, slot.floor}] = &slot;
+        auto orientation = [](const geo::FacadeSlot& slot) {
+            // Same seed on both sides is the worst case for scan reuse.
+            return PanelScanFrame(0.25f, geo::Dot(slot.panelOrigin, slot.right), slot.panelOrigin.y,
+                                  slot.panelW, slot.panelH).orientation;
+        };
+        for (const auto& [index, slot] : panels)
+            for (const auto& offset : {std::array{1, 0}, std::array{0, 1}})
+            {
+                const auto other = panels.find({index[0], index[1] + offset[0], index[2] + offset[1]});
+                if (other == panels.end()) continue;
+                ++links;
+                if (orientation(*slot) == orientation(*other->second))
+                    Fail(section + " neighbours share a mirror and can reuse the same scan");
+            }
+    }
+    if (links == 0) Fail("no generated window or loggia neighbour pairs");
+    for (int i = 0; i < 256; ++i)
+    {
+        const float seed = static_cast<float>(i) / 256.0f;
+        if (PanelTone(seed) < 0.92f || PanelTone(seed) > 1.08f)
+            Fail("panel tone exceeded the 8 percent range");
+    }
+    for (float reach : {0.53f, 0.62f, 1.28f, 1.45f, 1.49f})
+    {
+        const float nearLip = PanelRunoff(0.005f, reach);
+        const float midway = PanelRunoff(reach * 0.5f, reach);
+        if (PanelRunoff(-0.01f, reach) != 0.0f || PanelRunoff(0.0f, reach) != 0.0f ||
+            PanelRunoff(reach, reach) != 0.0f || nearLip < 0.95f || midway <= 0.0f || midway >= nearLip)
+            Fail("runoff must start at the lip, peak immediately, and fade inside its interval");
+    }
+    std::printf("  panel walls: %d generated window/loggia neighbour pairs, downward-only runoff support\n", links);
+}
+
+void TestBuildingMetal(const Config& cfg)
+{
+    const SceneGeometry scene = BuildScene(cfg);
+    std::array<size_t, 4> count{};
+    size_t pipes = 0;
+    for (const Vertex& v : scene.mesh.vertices)
+    {
+        const FacadeMetalPoint q{v.pos, {v.windowRect.x, v.windowRect.y, v.windowRect.z}, v.normal.y,
+                                 v.panelSize.x, v.panelPos.x, v.windowRect.z, v.extra.y, v.seed,
+                                 v.material, v.flags};
+        const uint set = FacadeMetalSet(q);
+        if (set == TEXSET_MAX) continue;
+        if (set < TEXSET_RUSTY_PAINT || set > TEXSET_CORRUGATED)
+        {
+            Fail("building metal routed outside scan sets 10 through 13");
+            break;
+        }
+        ++count[set - TEXSET_RUSTY_PAINT];
+        if ((v.flags & VF_LOGGIA) != 0u && set == TEXSET_RUSTY_PAINT) ++pipes;
+    }
+    if (std::find(count.begin(), count.end(), 0) != count.end() || pipes == 0)
+        Fail("a building metal scan or loggia pipe has no matching scene vertices");
+    std::printf("  building metal vertices: set10 %zu, set11 %zu, set12 %zu, set13 %zu (%zu pipe)\n",
+                count[0], count[1], count[2], count[3], pipes);
+
+    const FacadeMetalPoint door{{7.5f, 1.5f, 0.1f}, {}, 0, 3, 1.5f, 2.8f, 0.1f, 0, MAT_RUST_METAL, 0};
+    const FacadeMetalPoint roof{{7.5f, 27.3f, -0.03f}, {}, 0, 0, 0, 0, 0, 0, MAT_RUST_METAL, 0};
+    const FacadeMetalPoint frame{{7.5f, 2.6f, 0.05f}, {}, 0, 3, 2.7f, 2.8f, 0.05f, 0, MAT_RUST_METAL, VF_LOGGIA};
+    if (FacadeMetalSet(door) != TEXSET_MAX || FacadeMetalSet(roof) != TEXSET_MAX || FacadeMetalSet(frame) != TEXSET_MAX)
+        Fail("building scans must leave the door, roof and loggia frame outside the scan route");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
-    const bool suggest = argc > 1 && std::string(argv[1]) == "--suggest";
+    bool suggest = false;
+    fs::path assetRoot;
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string arg = argv[i];
+        if (arg == "--suggest") suggest = true;
+        else if (arg == "--asset-root" && i + 1 < argc) assetRoot = argv[++i];
+        else { std::puts("albedotest [--suggest] [--asset-root project-root]"); return 1; }
+    }
     const fs::path root = FindRoot();
     if (root.empty()) { std::printf("albedotest: data/scene.cfg not found above %s\n", fs::current_path().string().c_str()); return 1; }
     Config cfg;
     std::string error;
     if (!cfg.Load((root / "data" / "scene.cfg").string(), &error)) { std::printf("albedotest: %s\n", error.c_str()); return 1; }
+    const bool requirePanelAssets = !assetRoot.empty();
+    if (assetRoot.empty()) assetRoot = root;
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
     std::map<int, float3> means;
@@ -139,7 +249,7 @@ int main(int argc, char** argv)
             if (!readable.count(tex))
             {
                 const std::string prefix = cfg.Str("textures", "set" + std::to_string(tex));
-                const fs::path png = root / (prefix + "_diff_2k.png");
+                const fs::path png = assetRoot / (prefix + "_diff_2k.png");
                 readable[tex] = !prefix.empty() && fs::exists(png) && LinearMean(png, means[tex]);
                 if (readable[tex])
                     std::printf("  texture set%d %s: linear mean (%.4f, %.4f, %.4f), luminance %.4f\n", tex,
@@ -166,6 +276,8 @@ int main(int argc, char** argv)
             std::printf("    derived: tint = %.3f, %.3f, %.3f\n", want.x, want.y, want.z);
         }
     }
+    TestPanelWalls(cfg, assetRoot, requirePanelAssets);
+    TestBuildingMetal(cfg);
     if (declared == 0) Fail("no [material.*] declares albedo");
     std::printf("albedotest: %d materials declare a measured albedo, %d checked against their texture, %d texture checks skipped "
                 "(asset cache missing), %d failures\n", declared, measured, skipped, failures);
