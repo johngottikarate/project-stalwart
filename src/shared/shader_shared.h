@@ -112,6 +112,9 @@ using uint4 = DirectX::XMUINT4;
 #define VF_REAL_INTERIOR 256u // window pane in front of modelled 3D rooms: drawn transparent (reflection only)
 #define VF_ALBEDO_OVERRIDE 512u // windowRect.rgb = linear albedo replacing the material tint; windowRect.a = roughness (0 = material's)
 #define VF_INDOOR       1024u // surface inside a modelled interior: no sky ambient, no sun, no snow or wetness
+#define VF_VEHICLE      2048u // part of a vehicle (car glass, lamp lenses): MAT_GLASS with this flag is not a building
+                              // window, so window rules (pane +Y bitangent, window-to-bay distances, hero, lit, curtain)
+                              // skip it. Never combined with window flags (geomtest "vehicle_glass").
 
 // PointLight.routing packs independent switch and flicker selectors (see light_desc.h).
 // Circuits 4..7 index FrameConstants.lightSwitch.xyzw. The bake groups lights by circuit and flicker.

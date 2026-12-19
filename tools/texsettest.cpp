@@ -217,7 +217,7 @@ void TestConfig(const fs::path& assetRoot)
     if (!cfg.Load((root / "data" / "scene.cfg").string())) { Check(false, "load data/scene.cfg"); return; }
     uint32_t sets = 0;
     while (sets < TEXSET_MAX && cfg.Has("textures", "set" + std::to_string(sets))) ++sets;
-    Check(sets >= TEXSET_COUNT, "[textures] has set0..set3");
+    Check(sets >= TEXSET_COUNT, "[textures] has every required set (TEXSET_COUNT)", std::to_string(sets) + " sets");
     Check(sets == TEXSET_CORRUGATED + 1, "[textures] lists every TEXSET_* id", std::to_string(sets) + " sets");
     const char* expect[] = {"precast_concrete_wall", "concrete_wall_008", "rusty_metal_02", "asphalt_02", "snow_02", "snow_03",
                             "asphalt_snow", "concrete_panels", "preconcrete_wall_001", "concrete_wall_006",
