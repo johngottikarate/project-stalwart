@@ -309,7 +309,10 @@ def deliver_inbox(hook, account):
             out = inbox.deliver_for_hook(hook, account) if hook.get("hook_event_name") == "Stop" else ""
         else:
             agent = inbox.resolve_agent(account)
-            out = inbox.take(inbox.shared_root(), agent) if agent else ""
+            if account and not agent:
+                out = inbox.unknown_agent(account) + " Messages for you are not shown until --account names your inbox."
+            else:
+                out = inbox.take(inbox.shared_root(), agent) if agent else ""
         if out:
             inbox.utf8_stdout()
             print(out, flush=True)

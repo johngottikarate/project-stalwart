@@ -74,8 +74,18 @@ def box(root, agent):
     return pathlib.Path(root) / "handoff" / "live" / "inbox" / agent
 
 
-def resolve_agent(explicit=""):
-    """The account this process speaks for: explicit, then STALWART_ACCOUNT, then the Claude account folder."""
+def unknown_agent(name):
+    """The error for a name that is not an inbox. Codex once read the "engine" inbox (its track) and saw nothing, while
+    a message sat unread in "codex" (2026-12-19): an unknown name must fail loudly, never look like an empty inbox."""
+    return (f"inbox: {name!r} is not an inbox. Inboxes are named by account, not track: {', '.join(AGENTS)}. "
+            f"Codex reads 'codex'; a Claude session reads its claude-<n>.")
+
+
+def resolve_agent(explicit="", strict=False):
+    """The account this process speaks for: explicit, then STALWART_ACCOUNT, then the Claude account folder.
+    strict: an explicit name that is not an inbox raises SystemExit instead of falling through."""
+    if strict and explicit and explicit.strip().lower() not in AGENTS:
+        raise SystemExit(unknown_agent(explicit))
     for v in (explicit, os.environ.get("STALWART_ACCOUNT", "")):
         v = (v or "").strip().lower()
         if v in AGENTS:
@@ -223,6 +233,11 @@ def selftest():
         else:
             os.environ["CLAUDE_CONFIG_DIR"] = saved
         check("explicit account wins", resolve_agent("codex") == "codex")
+        try:
+            resolve_agent("engine", strict=True)
+            check("a track name is refused loudly", False)
+        except SystemExit as e:
+            check("a track name is refused loudly", "named by account" in str(e))
         # wait: times out empty, returns at once when a message is there, and wakes on one that arrives later
         t0 = time.monotonic()
         check("wait times out empty", wait(root, "claude-1", timeout_min=0.3 / 60, poll_s=0.05) == "" and time.monotonic() - t0 >= 0.25)
@@ -280,17 +295,20 @@ def main():
         return selftest()
     root = pathlib.Path(a.root) if a.root else shared_root()
     if a.cmd == "send":
-        sender = a.sender or resolve_agent() or "coordinator"
+        # No silent default: Codex's first report arrived "from coordinator" because it had no --from (2026-12-19).
+        sender = a.sender or resolve_agent()
+        if not sender:
+            raise SystemExit("inbox: say who is sending (--from codex, --from claude-3, ...): this session's account is unknown")
         text = " ".join(a.text) if a.text else sys.stdin.read()
         path = send(root, a.to.lower(), sender.lower(), text)
         print(f"inbox: sent to {a.to} ({path.relative_to(root).as_posix()})")
     elif a.cmd == "read":
-        agent = resolve_agent(a.agent)
+        agent = resolve_agent(a.agent, strict=True)
         if not agent:
             raise SystemExit("inbox: say which agent (--agent claude-3) or set STALWART_ACCOUNT")
         print(take(root, agent, a.peek) or f"inbox: nothing new for {agent}")
     elif a.cmd == "wait":
-        agent = resolve_agent(a.agent)
+        agent = resolve_agent(a.agent, strict=True)
         if not agent:
             raise SystemExit("inbox: say which agent (--agent claude-3) or set STALWART_ACCOUNT")
         print(f"inbox: waiting for a message to {agent} (up to {a.timeout:g} min) since {now_ct()}", flush=True)
