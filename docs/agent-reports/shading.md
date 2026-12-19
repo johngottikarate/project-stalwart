@@ -443,6 +443,73 @@ Task log for the coordinator
 
 ### Ingenuity
 
-- **Reuse.** `ScanUvFrame` and `ScanNormal` use the facade's existing per-panel seed and tangent frame. `albedotest` compiles the shader's selector and causal falloff as C++.
-- **Shortcut.** Adding rotated cladding scans across a continuous wall would photograph a second set of joints or turn existing streaks sideways. The two face scans keep their gravity axis, while the ribbed scan only affects deposit height.
-- **How did they.** The panel selection varies colour and surface detail at the asphalt's texel scale while both measured scan means stay at about 0.391. The test exercises the same mirror parity and zero-above-source rule as the shader.
+- **Reuse.** `ScanUvFrame` and `ScanNormal` use the existing panel seed and tangent frame for the face scans and mastic. `albedotest` compiles the selector, panel tone and runoff support from the same file as the shader.
+- **Shortcut.** Rotated concrete scans would turn their existing streaks sideways, while a single broad noise mask would repeat the clean bands across window bays. Vertical drains keep their geometric sources, and the mastic fissures use scan height.
+- **How did they.** The fixed-time 10 m and 30 m captures show where the sill tracks begin. `albedotest` checks 1,393 neighbouring bays, the scan means, the exposed-panel tier and the runoff bounds.
+
+
+## Coordinator review follow-up — walls and joints
+
+Round 4 put visible dark lanes below window corners, along the sill, beneath the upper loggia slab and below the parapet. The strongest lanes use a 0.55 albedo loss before age and coverage. Parapet runoff uses 0.40. The lanes widen and fade downward from their source. The existing panel geometry bounds their reach. `HeightBlend` lets a deposit fill scan pores at close range and converge to the same overall mask at street distance. The broad Fbm bands remain gone from the facade path.
+
+Round 5 reserves set 8 for the highest-exposure 14% of the seeded panel distribution and uses set 9 elsewhere. The seed is a proxy for each panel's exposure and repair history. The scene age increases the spread around the measured mean without switching scans during a shot. Scan RGB supplies luminance variation and the calibrated panel tint supplies the measured grey. Lower normal amplitude keeps the aggregate from dominating the close-up. Exterior facade joints use low-albedo mastic with scan-driven fissures and roughness and intermittent repair compound. The mastic hook uses the existing material ID, vertical face, elevation and indoor flag. The explicit joint flag requested below would replace the elevation test.
+
+### Photo slots and visual review
+
+The `review/shading/sidebyside/panel-walls/round-5/` sheets put the available Ramenskoye photo beside the update and main (`82f843e`). The 2 m and 10 m slots use crops. `sheet_mastic_2m.png` enlarges the joint. The photo is a daylight winter reference, so use it for surface, joint and runoff structure. The companion winter views below replace the earlier II-18 and P-44 choices for this review. The coordinator can fetch them. The camera-to-wall distances of the companion views are unverified. They are candidates for framing or crops and should be checked against the requested 2–15 m range. All are by Artyom Svetlov.
+
+- Mikhalevich 27, 1979 1-464. Existing runoff reference, CC BY 4.0. [Winter facade](https://commons.wikimedia.org/wiki/File:Ramenskoye_Mikhalevich_street_27_2024-12_1735656817.JPG)
+- Same building, neighbouring December 2024 angles. Candidates for the window corner, sill and joint crops. [Angle 1](https://commons.wikimedia.org/wiki/File:Ramenskoye_Mikhalevich_street_27_2024-12_1735656825.JPG) and [angle 2](https://commons.wikimedia.org/wiki/File:Ramenskoye_Mikhalevich_street_27_2024-12_1735656832.JPG)
+- Gurieva 26, a nine-storey 1977 1-464. Use for wider panel-to-panel tone and stacked slab comparisons. [Winter view](https://commons.wikimedia.org/wiki/File:Ramenskoye_Gurieva_street_26_2024-12_1735656853.JPG) and [building record](https://commons.wikimedia.org/wiki/Category:Gurieva_street_26,_Ramenskoye)
+
+### Remaining scope and contract requests
+
+- Mark the plinth strip, parapet, external sills, balcony/loggia slab edges and soffits, the entrance canopy and the stair-tower shell as distinct exterior cast-concrete parts. Sills already inherit a facade context, but the shape-specific material pass still needs a part role, especially where generic concrete also denotes curbs, indoor surfaces and roof structures. Supply the local lower edge and drainage lip when they differ from the receiving panel's sill, window corners or roof elevation. Provide exact joint and per-block parapet anchors to replace the shader's result inferred from elevation and orientation.
+- Expose metal part roles for drainpipes, balcony rails and fronts, with local down-axis and distances to lower edges, joints and fixings. `GlazedLoggia` uses `MAT_RUST_METAL` and `VF_LOGGIA` on enclosure frames, while roofs, doors and street props also share metal IDs. The requested scan sets 10–13 and rust at bottoms, joints and fixings still need the building-metal pass and its own look and timing gate. Keep the frames, sashes, doors, glass and roof with the QA inventory.
+
+### Round 5 giveaways, nearest first
+
+| View | What still gives the render away |
+| --- | --- |
+| `wall_2m` | The cast face is grey and the joint is dark, but the joint silhouette remains a straight machined slot. Fine scan grain around its edges is less irregular than the real patchwork, and the projecting box is still shiny. |
+| `qa_gothic_canopy_top` | The canopy top and edge still read as a uniform cast slab, with a sharper transition than the photo's worn projecting slab faces. |
+| `wall_10m` | Downward sill lanes are easy to locate, but the paired corner tracks repeat from window to window. The wet faces of projecting slabs and joints in the reference have more irregular repairs and longer continuous trails. |
+| `entrance_approach` | The lit plinth and canopy remain visually distinct from the improved panel work. The plinth is still too even and the rust-coloured fronts have more regular patterning than the reference. |
+| `wall_30m` | The sill lanes and varied panel greys remain discernible in the native capture. Gap widths and the recurring near-vertical tracks are more regular than stains over several courses of real panels. |
+| `qa_gothic_facade_halo` | The lamp-lit section exposes the repeated geometry and hard seam lines. The photo is daylight, so it provides no check of the halo itself. |
+| `street_overview` | Panel tone reads at this scale, especially on the exposed gable. The large uniform block shape and repeated bands of enclosure materials remain visible. |
+
+The comparison shows the wall regression has improved. The remaining tells above still distinguish these renders from a photo. The coordinator owns the look-gate decision.
+
+### Follow-up verification
+
+- Rebased onto `origin/main` at `82f843e`. The existing two commits were already based there.
+- `tools\build.cmd build-walls` compiled the shader and C++ test without warnings. The built scene pixel shader matches the byte hash of the staged round 5 shader.
+- `python -I tools/run_tests.py build-walls` ended with `run_tests: 21/21 passed`.
+- The separate asset-backed `albedotest.exe --asset-root ../../stalwart` run checked all seven material means and finished with zero failures. Both calibrated panel scan means were 0.3907. It checked 1,393 generated window/loggia neighbour pairs and the new selection, tone and runoff cases.
+- `python -I tools/ci/check_pr_test.py` ended with `check_pr_test: pass (0 failing checks)`.
+- `check_pr: OK` against `origin/main` with both coordinator hooks omitted in an alternate-index snapshot. The new hook alone has no ownership failure. The coordinator check asks for a `HANDOFF.md` update, which the coordinator owns.
+
+Round 5 paired GPU timing on the RTX 5070 at 1600×900. Medians from two pairs per view,
+after 120 warm-up frames at fixed scene time 10.5 s. Values are GPU pass totals in milliseconds.
+
+| View | Main | Walls and joints | Delta |
+| --- | ---: | ---: | ---: |
+| `wall_2m` | 1.434 | 1.438 | +0.004 |
+| `wall_10m` | 1.710 | 1.676 | -0.034 |
+| `wall_30m` | 2.175 | 2.112 | -0.063 |
+| `entrance_approach` | 1.715 | 1.756 | +0.041 |
+| `qa_gothic_canopy_top` | 1.755 | 1.702 | -0.053 |
+| `qa_gothic_facade_halo` | 1.935 | 1.853 | -0.083 |
+| `street_overview` | 2.481 | 2.493 | +0.012 |
+
+Largest median increase +0.041 ms against the +0.300 ms budget. Raw data is in
+`review/shading/sidebyside/panel-walls/timing-round-5-1600x900.json`.
+
+Restart from `shading/panel-walls` after the two local follow-up commits. The coordinator can
+review the round 5 sheets and supply the geometry tags listed above before the remaining
+concrete and metal can be checked against their own references.
+
+Task log for the coordinator
+
+- 2026-12-19 4:43 AM CT · codex · shading · round 5 panel runoff, greys and joint mastic, 21/21 tests and +0.041 ms max median GPU delta · `docs/agent-reports/shading.md` coordinator review follow-up

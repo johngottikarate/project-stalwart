@@ -113,12 +113,11 @@ void TestPanelWalls(const Config& cfg, const fs::path& assetRoot, bool requireAs
         }
         const float3 mean = PanelScanMean(set);
         const float contrast = PanelScanContrast(set);
-        auto adjusted = [contrast](float sample, float calibrated, float base, float tintChannel) {
-            return std::lerp(calibrated, sample, contrast) * base * tintChannel / calibrated;
-        };
-        const float lum = Lum({adjusted(measured.x, mean.x, reference.x, tint.x),
-                               adjusted(measured.y, mean.y, reference.y, tint.y),
-                               adjusted(measured.z, mean.z, reference.z, tint.z)});
+        // Match ShadePanelScan: derive scalar grain before applying the calibrated tint.
+        const float grain = 0.218f * std::lerp(mean.x, measured.x, contrast) / mean.x
+                          + 0.714f * std::lerp(mean.y, measured.y, contrast) / mean.y
+                          + 0.068f * std::lerp(mean.z, measured.z, contrast) / mean.z;
+        const float lum = grain * Lum({reference.x * tint.x, reference.y * tint.y, reference.z * tint.z});
         std::printf("  panel set%u adjusted mean luminance %.4f\n", set, lum);
         if (lum < 0.35f || lum > 0.55f) Fail("adjusted panel scan mean outside 0.35..0.55");
     }
@@ -149,7 +148,17 @@ void TestPanelWalls(const Config& cfg, const fs::path& assetRoot, bool requireAs
             }
     }
     if (links == 0) Fail("no generated window or loggia neighbour pairs");
-    for (float reach : {1.25f, 1.8f})
+    if (PanelScanSet(0.0f) != TEXSET_CONCRETE_006 || PanelScanSet(0.85f) != TEXSET_CONCRETE_006 ||
+        PanelScanSet(1.0f) != TEXSET_PRECONCRETE)
+        Fail("the eroded scan must remain confined to the most exposed panels");
+    for (float age : {0.0f, 0.58f, 1.0f})
+    {
+        const float light = PanelTone(1.0f, age);
+        const float dark = PanelTone(0.0f, age);
+        if (dark >= 1.0f || light <= 1.0f || std::fabs(0.5f * (dark + light) - 1.0f) > 0.001f)
+            Fail("panel tone must vary with exposure around the measured mean");
+    }
+    for (float reach : {1.22f, 2.20f, 2.50f, 3.80f})
         if (PanelRunoff(-0.01f, reach) != 0.0f || PanelRunoff(0.0f, reach) != 0.0f ||
             PanelRunoff(0.10f, reach) <= 0.0f || PanelRunoff(reach, reach) != 0.0f)
             Fail("window or parapet runoff lies outside the downward source interval");
