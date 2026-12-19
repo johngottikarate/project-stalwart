@@ -234,11 +234,79 @@ links were removed for safety. To render with one again, recreate the link first
 and remove the link afterwards with `cmd /c rmdir` (never `rm -rf`, which follows a junction into the real assets).
 Open items are contract requests 4-8 and the snow-bank recommendation for the street track.
 
+## Snow redo (2026-12-19, claude-3, branch `shading/snow` on `street/snow-mound`)
+
+The owner rejected phase A (e1d77b6: icosahedron clods, rectangular chips, drawn grit lines). This redo builds shape and
+surface together. Only the Mound heightfield and its plough section are kept (`street/snow-mound`, street report §11).
+
+**References (what each changed):**
+- S-W1 to S-W8 as cited in the street report §11. In this pass: S-W1 and S-W3 for the section and the road-side greyness,
+  S-W4 for the spray that falls off with distance from the road, and S-W6 for dirt that concentrates where snow ablates.
+  From S-W6, grit now settles in the scan's own hollows instead of drawn lines.
+- Wikipedia, "Albedo" (https://en.wikipedia.org/wiki/Albedo): snow is "as high as 0.9 for freshly fallen snow, to about
+  0.4 for melting snow, and as low as 0.2 for dirty snow"; its table gives fresh snow 0.80 (Markvart; Perovich). This set
+  the targets in `snow.hlsli`: ledge 0.72 (newer and cleaner), bank top 0.58 with a soot film of 5-25 % (mean about 0.5,
+  two to three weeks old), worked road side 0.46, grit and slush 0.22. NSIDC's pages give no numbers. ScienceDirect
+  answered 403.
+- Poly Haven scans via api.polyhaven.com: snow_02 is fresh powder with sparse specks (texset 4, the undisturbed back);
+  snow_03 is trampled and clumped with mud showing (texset 5, the worked face and the slush, at half contrast);
+  asphalt_snow is a patchy dusting (texset 6). All three are 2 m tiles. The measured linear means are 0.3796, 0.3575 and
+  0.2042, checked by `snowtest` against the files.
+- Gustavson, "Simplex noise demystified" (2005): the coverage noise is 2D simplex on rotated lattices, so no edge
+  direction is preferred (the blocky canopy patches came from axis-aligned value noise).
+
+**What changed:**
+- `shaders/snow.hlsli` (new) holds all snow shading; `weathering.hlsli` includes it, and `street_mat.hlsli`'s kind 0 body
+  is gone.
+  - **Banks:** snow_02 against snow_03 by HeightBlend, driven by the cut face, the road spray (`panelPos.x`) and noise.
+    Grit is taken from the blended scan's low points, by spray and at the foot. A soot film by metre-scale noise,
+    stronger on the top. Smooth shading everywhere except the lip, which lies on a grid line.
+  - **Ground skirt:** `extra.y` carries a linear distance ramp from scenery. Slush (snow_03) is placed by HeightBlend
+    against the ground's own height map (ARM.r on asphalt_02, which has no displacement map). A darker wet band
+    (x0.62, rough 0.38) lies past it, with crumbs at snow_02's highest points.
+  - **Ledges, canopy, ground cover:** simplex coverage plus AO, HeightBlend against the surface's height map, and thin
+    cover turned into grey wet slush.
+  - **Glints:** one facet per 2.5 mm cell from `TexHash`, at two pixel-footprint levels, in the coat layer. They are a
+    pure function of world position, so a still camera gives the same frame every time and they twinkle only with
+    view changes (two frames byte-identical, see Checked).
+- `SnowWrap` (energy-conserving wrap, `max(0, NoL + w) / (1 + w)^2`) exists and is tested, but **it is not wired** (see
+  contract request below).
+- `tools/snowtest.cpp` (registered, CI) checks:
+  - an edge-direction histogram of the coverage noise (largest 5-degree bin 1.07x, axis bins 0.98x). The axis
+    value-noise mutation fails it;
+  - skirt limits and monotonicity;
+  - wrap energy (0.0000 % over);
+  - glint area per footprint level (worst 0.46 %), determinism, sparsity;
+  - the three scan means.
+
+**Contract request (coordinator, `lighting.hlsli`/`scene.hlsl`):** a `Surface.wrap` term. LightBRDF's diffuse becomes
+`SnowWrap(NoL, s.wrap)`, and the sun gate (`dot(Ngeo, sunDir) > 0`) relaxes by `wrap`. Snow sets `wrap = 0.25`, tinted
+`(0.9, 0.95, 1.05)` on the shadow side. Without it the shadow side of a bank is as dark as concrete.
+
+**Checked:**
+- run_tests 22/22, streettest 107/107, layoutcheck pass.
+- BuildScene +0.36 s vs main (median of 8 interleaved runs, 7.19 vs 6.83 s; budget +0.5).
+- GPU: see `review/snow2/perfab.json` (budget +0.3 ms).
+- Five render rounds (`review/snow2/*_r1..r5.png`). The sheet is `review/snow/sidebyside/index.html`.
+
+**Giveaways that remain (nearest first):**
+1. The cut face is a uniform dark blue-grey with blurred blotches, with no blade striations and no lighter packed snow.
+2. The shadow side has no blue subsurface lift (wrap not wired).
+3. snow_02's twig scribbles repeat as dark curls on the bank tops.
+4. Grit is soft smudges, not distinct lumps, and there is no clod apron at the foot.
+5. Ground and canopy cover breaks into large blotches with crisp outlines.
+6. The bank back is still whiter and more even than weeks-old courtyard snow.
+7. The gutter beside the bank has no slush in it.
+
+**Task log:** 2026-12-19 claude-3 (shading): snow redo on `street/snow-mound` + `shading/snow`. Scans through
+TexSetAlbedo/NormalMap/Arm/Height, `snow.hlsli`, `snowtest`, slush skirt, glints. 5 look rounds; giveaways listed above;
+wrap needs the contract.
+
 ## Ingenuity
 
-- **Reuse:** the `albedo` / `albedo_range` keys in `data/scene.cfg` are a measured, cited base colour per material that any system can read instead of a scan-relative tint: the light bake (`light_bake.cpp` reads `tint` as bounce albedo today, contract request 5), the coming physics sandbox (dust, debris colour), and `tools/albedotest` already reads them. One value, `g.age`, still drives all six weathering effects in `weathering.hlsli` through reveal thresholds, and the closed-form fog integral in `sky_fog.hlsli` serves both the scene and sky passes.
-- **Shortcut:** avoided hand-tuning tints by eye per view, which breaks the moment a scan is swapped: the tint is now derived from the scan's measured linear mean and `albedotest` fails on any drift. Taken on purpose: one bark material for birch and linden alike (the shader cannot tell the species apart yet, contract request 6), a 60 degree field-of-view estimate for the bark's pixel footprint, and interior-mapped windows instead of geometry, which break at grazing angles up close.
-- **How did they:** the procedural birch bark keeps the configured albedo exactly at every distance, because each pattern layer has a known mean (lenticels 0.9595 in closed form, scars 0.9683 by a 600k-sample Monte Carlo of the shader's formula) and fades to it below a pixel; `albedotest` proves the data side (7 materials within 2 % of target, a planted texture swap fails at 18.2 %), and the bark costs +0.05 ms of scene pass in Director shot 0 (1.94 to 1.99 ms, two interleaved 5-run A/Bs of the same exe, 1600 x 900, RTX 5070) and nothing measurable elsewhere.
+- **Reuse:** the `albedo` / `albedo_range` keys in `data/scene.cfg` are a measured, cited base colour per material that any system can read instead of a scan-relative tint: the light bake (`light_bake.cpp` reads `tint` as bounce albedo today, contract request 5), the coming physics sandbox (dust, debris colour), and `tools/albedotest` already reads them. One value, `g.age`, still drives all six weathering effects in `weathering.hlsli` through reveal thresholds, and the closed-form fog integral in `sky_fog.hlsli` serves both the scene and sky passes. Snow (2026-12-19): the slush ring is one value, a linear distance ramp in the ground's `extra.y`. The shader shapes it per pixel, and the same HeightBlend against each surface's own height map serves banks, skirts, ledges and the canopy.
+- **Shortcut:** avoided hand-tuning tints by eye per view, which breaks the moment a scan is swapped: the tint is now derived from the scan's measured linear mean and `albedotest` fails on any drift. Taken on purpose: one bark material for birch and linden alike (the shader cannot tell the species apart yet, contract request 6), a 60 degree field-of-view estimate for the bark's pixel footprint, and interior-mapped windows instead of geometry, which break at grazing angles up close. Snow glints are a hashed facet per 2.5 mm cell, not a microfacet glint model. Where it breaks: under grazing light the sparkles are uniform in size, and the scan's own sparkle is not used. The wrap term is not wired, so a bank's shadow side is as dark as concrete.
+- **How did they:** the procedural birch bark keeps the configured albedo exactly at every distance, because each pattern layer has a known mean (lenticels 0.9595 in closed form, scars 0.9683 by a 600k-sample Monte Carlo of the shader's formula) and fades to it below a pixel; `albedotest` proves the data side (7 materials within 2 % of target, a planted texture swap fails at 18.2 %), and the bark costs +0.05 ms of scene pass in Director shot 0 (1.94 to 1.99 ms, two interleaved 5-run A/Bs of the same exe, 1600 x 900, RTX 5070) and nothing measurable elsewhere. The snow ramp is linear beside a straight bank, so a 6 m ground triangle carries it exactly and only cells that need it are refined. This removed 70k ground triangles from the first version, and streettest §12 checks that no ramp lies past the reach.
 
 ## References
 

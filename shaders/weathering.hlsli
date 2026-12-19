@@ -18,7 +18,6 @@ static const float LOGGIA_DARKEN      = 0.80;
 static const float ROOF_Y_MAIN        = 26.4;  // [block.main]: plinth 1.2 + 9 x 2.8 (see contract request)
 static const float ROOF_Y_FAR         = 34.8;  // [block.far]:  plinth 1.2 + 12 x 2.8
 static const float FAR_BLOCK_SPLIT_Z  = 47.5;  // z between the two blocks
-static const float SNOW_DIRT          = 0.45;  // how grey-brown the old snow is
 static const float PUDDLE_COVER       = 0.42;  // fraction of the threshold range opened by wetness
 
 struct PixelIn
@@ -276,45 +275,8 @@ void ShadeBark(PixelIn pin, inout float3 albedo, inout float rough, float3 V)
     rough = lerp(rough, 1.0, saturate(len + scar));
 }
 
-// ---- snow ------------------------------------------------------------------------------
-float SnowMaterialBias(uint mat)
-{
-    if (mat == MAT_ASPHALT) return -0.32;  // cleared, piled at edges
-    if (mat == MAT_ROOF)    return  0.22;
-    if (mat == MAT_DIRT)    return  0.14;
-    if (mat == MAT_BARK)    return -0.15;
-    return 0.0;
-}
-
-// Returns snow coverage 0..1 and modifies the surface where it lies.
-float ApplySnow(PixelIn pin, inout Surface s)
-{
-    if ((pin.flags & VF_NO_SNOW) != 0u || g.snowAmount <= 0.0) return 0.0;
-    float slope = smoothstep(0.55, 0.92, pin.Ng.y);
-    if (slope <= 0.0) return 0.0;
-    float2 xz = pin.wpos.xz;
-    float cover = Fbm(xz * 0.8 + 11.0, 3) * 0.6 + VNoise(xz * 5.5) * 0.22 + (1.0 - pin.ao) * 0.55
-                + SnowMaterialBias(pin.material);
-    float thr = 1.05 - g.snowAmount * 1.1;
-    float snow = slope * smoothstep(thr - 0.05, thr + 0.07, cover);
-    if (snow <= 0.0) return 0.0;
-    float dn = Fbm(xz * 2.1 + 5.0, 3);
-    float3 clean = float3(0.62, 0.63, 0.65);
-    float3 dirty = float3(0.33, 0.30, 0.27);
-    float3 snowCol = lerp(clean, dirty, saturate(SNOW_DIRT + 0.6 * (dn - 0.5)));
-    // thin edge where the old snow is melting into slush
-    float slush = 1.0 - smoothstep(0.0, 0.35, snow);
-    snowCol = lerp(snowCol, snowCol * 0.6, slush * 0.6);
-    s.albedo = lerp(s.albedo, snowCol, snow);
-    s.rough = lerp(s.rough, lerp(0.88, 0.5, slush * g.wetness), snow);
-    s.metal = lerp(s.metal, 0.0, snow);
-    // smooth the underlying bumps, keep a soft lumpy bump of its own
-    float lx = VNoise((xz + float2(0.05, 0)) * 3.0), lz = VNoise((xz + float2(0, 0.05)) * 3.0), l0 = VNoise(xz * 3.0);
-    float3 nSnow = normalize(pin.Ng - float3(lx - l0, 0, lz - l0) * 1.2);
-    s.N = normalize(lerp(s.N, nSnow, snow));
-    s.occl = lerp(s.occl, saturate(s.occl * 1.15), snow);
-    return snow;
-}
+// ---- snow: shaders/snow.hlsli (ApplySnow) ------------------------------------------------
+#include "snow.hlsli"
 
 // ---- wetness ---------------------------------------------------------------------------
 float Porosity(uint mat)

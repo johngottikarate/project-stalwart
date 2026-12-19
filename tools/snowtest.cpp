@@ -1,0 +1,248 @@
+// snowtest.cpp - the snow material (shaders/snow.hlsli), on the CPU: part 1 of the shader is compiled here as C++, so
+// these checks run the very functions the GPU runs.
+//
+//   1. coverage noise has no grid: the directions of its level-set crossings (where the snow edge lies) spread evenly;
+//      no 5-degree bin holds more than 1.2x its share and the axis bins (0 and 90 degrees) not over 1.12x. The old
+//      value noise (VNoise on an axis-aligned lattice, rebuilt here as the mutation) fails it;
+//   2. the slush skirt is exactly 0 at mask 0 and exactly 1 at mask 1 for any noise and heights, and never falls as the
+//      mask rises;
+//   3. the wrapped diffuse term integrates to pi over the sphere for w in 0..1 (energy as Lambert's), within 0.5 %;
+//   4. glints: the expected mirror area per square metre is SNOW_GLINT_P0 at every level (within 3 % over 400k
+//      cells), the same cell gives the same facet every call (a still camera sees still glints), and neighbouring cells
+//      are unrelated (no two adjacent cells share a facet more often than chance);
+//   5. where the asset cache exists: the scans' linear luminance means match SNOW_MEAN_* within 2 %.
+#include "shared/texset_shared.h"
+namespace sw {
+#include "../shaders/snow.hlsli"
+}
+
+#include <windows.h>
+#include <wincodec.h>
+
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "ole32.lib")
+
+namespace {
+namespace fs = std::filesystem;
+using namespace sw;
+
+int failures = 0, checks = 0;
+void Check(bool ok, const char* what, const std::string& detail)
+{
+    ++checks;
+    if (!ok) ++failures;
+    std::printf("  %s %s: %s\n", ok ? "ok  " : "FAIL", what, detail.c_str());
+}
+std::string Fmt(const char* f, double a = 0, double b = 0, double c = 0)
+{
+    char buf[256];
+    std::snprintf(buf, sizeof buf, f, a, b, c);
+    return buf;
+}
+
+// The mutation for check 1: value noise on an axis-aligned lattice, as weathering.hlsli's VNoise was.
+float AxisValueNoise(float x, float y)
+{
+    const float fx = std::floor(x), fy = std::floor(y);
+    auto h = [](float i, float j) { return float(TexHash(uint(int(i)) * 0x9E3779B1u ^ TexHash(uint(int(j)))) >> 8) / 16777216.0f; };
+    float ux = x - fx, uy = y - fy;
+    ux = ux * ux * (3 - 2 * ux);
+    uy = uy * uy * (3 - 2 * uy);
+    const float a = h(fx, fy) + (h(fx + 1, fy) - h(fx, fy)) * ux;
+    const float b = h(fx, fy + 1) + (h(fx + 1, fy + 1) - h(fx, fy + 1)) * ux;
+    return a + (b - a) * uy;
+}
+
+// Histogram (36 bins over 180 degrees) of the gradient direction where the field crosses its median, sampled on a
+// fine grid; returns the largest bin over the mean and the axis bins' share over the mean.
+template <class F>
+void EdgeDirections(F f, float& peak, float& axis)
+{
+    const int n = 900;
+    const float step = 0.013f, e = 0.002f;
+    std::array<double, 36> bins{};
+    double total = 0;
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i)
+        {
+            const float x = i * step + 0.123f, y = j * step + 0.457f;
+            const float v = f(x, y);
+            if (std::fabs(v - 0.5f) > 0.03f) continue;   // near the edge
+            const float gx = (f(x + e, y) - f(x - e, y)), gy = (f(x, y + e) - f(x, y - e));
+            const float gl = std::hypot(gx, gy);
+            if (gl < 1e-7f) continue;
+            float ang = std::atan2(gy, gx) * 180.0f / 3.14159265f;
+            if (ang < 0) ang += 180.0f;
+            bins[std::min(35, int(ang / 5.0f))] += 1;
+            total += 1;
+        }
+    const double mean = total / 36.0;
+    double mx = 0;
+    for (double b : bins) mx = std::max(mx, b);
+    peak = float(mx / std::max(mean, 1.0));
+    axis = float((bins[0] + bins[35] + bins[17] + bins[18]) / 4.0 / std::max(mean, 1.0));
+}
+
+fs::path FindRoot()
+{
+    for (fs::path p = fs::current_path(); !p.empty(); p = p.parent_path())
+    {
+        if (fs::exists(p / "data" / "scene.cfg")) return p;
+        if (p == p.root_path()) break;
+    }
+    return {};
+}
+
+// Linear-light luminance mean of an sRGB PNG (IEC 61966-2-1), every pixel; false if it cannot be read.
+bool LinearLum(const fs::path& png, double& lum)
+{
+    IWICImagingFactory* factory = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) return false;
+    IWICBitmapDecoder* decoder = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICFormatConverter* conv = nullptr;
+    bool ok = SUCCEEDED(factory->CreateDecoderFromFilename(png.wstring().c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) &&
+              SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(factory->CreateFormatConverter(&conv)) &&
+              SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom));
+    UINT w = 0, h = 0;
+    std::vector<BYTE> px;
+    if (ok && SUCCEEDED(conv->GetSize(&w, &h)) && w && h)
+    {
+        px.resize(size_t(w) * h * 4);
+        ok = SUCCEEDED(conv->CopyPixels(nullptr, w * 4, static_cast<UINT>(px.size()), px.data()));
+    }
+    else ok = false;
+    if (conv) conv->Release();
+    if (frame) frame->Release();
+    if (decoder) decoder->Release();
+    factory->Release();
+    if (!ok) return false;
+    std::array<double, 256> lut{};
+    for (int i = 0; i < 256; ++i)
+    {
+        const double v = i / 255.0;
+        lut[i] = v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+    }
+    double s = 0;
+    for (size_t i = 0; i < px.size(); i += 4) s += 0.2126 * lut[px[i]] + 0.7152 * lut[px[i + 1]] + 0.0722 * lut[px[i + 2]];
+    lum = s / (double(w) * h);
+    return true;
+}
+} // namespace
+
+int main()
+{
+    std::printf("snowtest: shaders/snow.hlsli part 1 on the CPU\n");
+
+    // 1. no grid in the coverage noise
+    {
+        float peak, axis, mPeak, mAxis;
+        EdgeDirections([](float x, float y) { return SnowNoise(x, y, 0x13u); }, peak, axis);
+        EdgeDirections([](float x, float y) { return 0.6f * AxisValueNoise(x, y) + 0.4f * AxisValueNoise(x * 2.03f, y * 2.03f); }, mPeak, mAxis);
+        Check(peak < 1.2f && axis < 1.12f, "snow edges have no preferred direction",
+              Fmt("largest 5-degree bin %.2fx its share, axis bins %.2fx", peak, axis));
+        Check(mPeak >= 1.2f || mAxis >= 1.12f, "the check catches an axis-aligned lattice (mutation)", Fmt("value noise: largest bin %.2fx, axis bins %.2fx", mPeak, mAxis));
+    }
+
+    // 2. skirt limits and monotonicity
+    {
+        int bad0 = 0, bad1 = 0, badMono = 0;
+        for (int a = 0; a <= 20; ++a)
+            for (int b = 0; b <= 20; ++b)
+                for (int c = 0; c <= 10; ++c)
+                {
+                    const float n = c / 10.0f, hG = a / 20.0f, hS = b / 20.0f;
+                    bad0 += SnowSkirt(0.0f, n, hG, hS) != 0.0f;
+                    bad1 += SnowSkirt(1.0f, n, hG, hS) != 1.0f;
+                    float prev = -1;
+                    for (int k = 0; k <= 200; ++k)
+                    {
+                        const float w = SnowSkirt(k / 200.0f, n, hG, hS);
+                        badMono += w < prev - 1e-6f;
+                        prev = w;
+                    }
+                }
+        Check(bad0 == 0 && bad1 == 0, "slush is exactly 0 at the reach and 1 under the store", Fmt("%.0f / %.0f cases off", bad0, bad1));
+        Check(badMono == 0, "slush never falls as the mask rises", Fmt("%.0f decreasing steps", badMono));
+    }
+
+    // 3. wrapped diffuse conserves energy: integral over the sphere of SnowWrap(cos) = pi (2 pi integral over cos)
+    {
+        float worst = 0;
+        for (int k = 0; k <= 10; ++k)
+        {
+            const float w = k / 10.0f;
+            double sum = 0;
+            const int n = 200000;
+            for (int i = 0; i < n; ++i)
+            {
+                const float c = -1.0f + 2.0f * (i + 0.5f) / n;
+                sum += SnowWrap(c, w) * (2.0 / n);
+            }
+            worst = std::max(worst, float(std::fabs(2.0 * 3.14159265358979 * sum / 3.14159265358979 - 1.0)));
+        }
+        Check(worst < 0.005f, "wrapped diffuse integrates to pi (Lambert's energy) for w 0..1", Fmt("worst %.4f %%", worst * 100.0));
+    }
+
+    // 4. glints
+    {
+        float worst = 0;
+        for (int level = 0; level <= 6; ++level)
+        {
+            double area = 0;
+            const int n = 400000;
+            for (int i = 0; i < n; ++i)
+            {
+                float tx, ty;
+                area += SnowGlint(SnowCellHash(float(i % 997), float(i / 997), 7.0f, float(level)), float(level), tx, ty);
+            }
+            worst = std::max(worst, float(std::fabs(area / n / SNOW_GLINT_P0 - 1.0)));
+        }
+        Check(worst < 0.03f, "mirror area per cell is the same at every distance (level 0..6)", Fmt("worst %.2f %%", worst * 100.0));
+        int same = 0, diff = 0, present = 0;
+        for (int i = 0; i < 20000; ++i)
+        {
+            float ax, ay, bx, by, cx, cy;
+            const float ca = SnowGlint(SnowCellHash(float(i), 3.0f, -2.0f, 0.0f), 0.0f, ax, ay);
+            const float cb = SnowGlint(SnowCellHash(float(i), 3.0f, -2.0f, 0.0f), 0.0f, bx, by);
+            const float cc = SnowGlint(SnowCellHash(float(i + 1), 3.0f, -2.0f, 0.0f), 0.0f, cx, cy);
+            diff += (ca != cb || ax != bx || ay != by);
+            if (ca > 0 && cc > 0) same += std::fabs(ax - cx) < 0.02f && std::fabs(ay - cy) < 0.02f;
+            present += ca > 0;
+        }
+        Check(diff == 0, "a cell gives the same facet every call (still camera, still glints)", Fmt("%.0f differ", diff));
+        Check(present > 20000 * SNOW_GLINT_P0 * 0.8 && present < 20000 * SNOW_GLINT_P0 * 1.2 && same < 5,
+              "facets are sparse and neighbours unrelated", Fmt("%.0f of 20000 cells, %.0f neighbour pairs alike", present, same));
+    }
+
+    // 5. scan means
+    {
+        const fs::path root = FindRoot();
+        const fs::path dir = root / "assets" / "third_party" / "polyhaven";
+        struct Scan { const char* name; float declared; };
+        const Scan scans[] = {{"snow_02", SNOW_MEAN_02}, {"snow_03", SNOW_MEAN_03}, {"asphalt_snow", SNOW_MEAN_AS}};
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        for (const Scan& s : scans)
+        {
+            const fs::path png = dir / s.name / (std::string(s.name) + "_diff_2k.png");
+            double lum = 0;
+            if (root.empty() || !fs::exists(png) || !LinearLum(png, lum))
+            {
+                std::printf("  skip %s: no asset cache here\n", s.name);
+                continue;
+            }
+            Check(std::fabs(lum / s.declared - 1.0) < 0.02, (std::string("SNOW_MEAN of ") + s.name).c_str(),
+                  Fmt("measured %.4f, declared %.4f", lum, s.declared));
+        }
+    }
+
+    std::printf("snowtest: %d checks, %d failed\n", checks, failures);
+    return failures == 0 ? 0 : 1;
+}
