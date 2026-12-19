@@ -379,6 +379,7 @@ private:
             b_.material = cls == G_ASPHALT ? MAT_ASPHALT : MAT_DIRT;
             b_.seed = Hash01(seed_, static_cast<uint64_t>(std::floor(x / 6.0f) + 1000), static_cast<uint64_t>(std::floor(z / 6.0f) + 1000));
             uint32_t id = b_.EmitUV(p, n, T, B, x, z);
+            b_.mesh().vertices[id].extra.y = st_ ? st_->SnowSkirt(x, z) : 0.0f;   // slush around a snow store
             cache.emplace(key, id);
             return id;
         };
@@ -389,7 +390,9 @@ private:
         };
         const V3 up{0, 1, 0};
         std::vector<int8_t> cellCls((nx - 1) * (nz - 1), -1);   // -1: no ground (inside a footprint)
-        std::vector<uint8_t> refined((nx - 1) * (nz - 1), 0);   // asphalt cells over a water bowl (FineBowls)
+        // FineBowls: 1 = an asphalt cell over a water bowl (kPuddleFineCell), 2 = a cell the slush around a snow store
+        // reaches (split to kSnowFineCell, so the skirt's ramp in extra.y is never spread over a 6 m cell).
+        std::vector<uint8_t> refined((nx - 1) * (nz - 1), 0);
         for (size_t j = 0; j + 1 < nz; ++j)
             for (size_t i = 0; i + 1 < nx; ++i)
             {
@@ -397,8 +400,22 @@ private:
                 if (inFoot(x0, z0) && inFoot(x1, z0) && inFoot(x0, z1) && inFoot(x1, z1)) continue;
                 const int cls = Classify(0.5f * (x0 + x1), 0.5f * (z0 + z1));
                 cellCls[j * (nx - 1) + i] = static_cast<int8_t>(cls);
-                refined[j * (nx - 1) + i] = cls == G_ASPHALT && st_ && st_->NeedsFineGround({x0, z0, x1, z1});
+                if (st_ && cls == G_ASPHALT && st_->NeedsFineGround({x0, z0, x1, z1})) refined[j * (nx - 1) + i] = 1;
+                else if (st_ && (x1 - x0 > 1.05f * kSnowFineCell || z1 - z0 > 1.05f * kSnowFineCell) &&
+                         st_->NeedsSnowGround({x0, z0, x1, z1}))
+                    refined[j * (nx - 1) + i] = 2;   // a coarse cell the slush reaches; fine cells interpolate the ramp as is
             }
+        {
+            // A slush cell in a column or row a water bowl refines would take the bowl's 5 cm split: leave it coarse
+            // (the ramp is linear, so the coarse cell still carries it, only less exactly at a bank's end).
+            std::vector<uint8_t> bowlCol(nx - 1, 0), bowlRow(nz - 1, 0);
+            for (size_t j = 0; j + 1 < nz; ++j)
+                for (size_t i = 0; i + 1 < nx; ++i)
+                    if (refined[j * (nx - 1) + i] == 1) bowlCol[i] = bowlRow[j] = 1;
+            for (size_t j = 0; j + 1 < nz; ++j)
+                for (size_t i = 0; i + 1 < nx; ++i)
+                    if (refined[j * (nx - 1) + i] == 2 && (bowlCol[i] || bowlRow[j])) refined[j * (nx - 1) + i] = 0;
+        }
         FineBowls fine(*this, lx, lz, cellCls, refined, vert);
         for (size_t j = 0; j + 1 < nz; ++j)
             for (size_t i = 0; i + 1 < nx; ++i)
@@ -407,7 +424,7 @@ private:
                 if (cls < 0) continue;
                 if (fine.Refined(i, j))
                 {
-                    fine.Cell(i, j);
+                    fine.Cell(i, j, cls);
                     continue;
                 }
                 if (fine.Borders(i, j))
@@ -461,18 +478,24 @@ private:
                   const std::vector<uint8_t>& ref, std::function<uint32_t(size_t, size_t, int)> gv)
             : s(sc), lx(x), lz(z), cellCls(cls), refined(ref), gridVert(std::move(gv))
         {
-            auto split = [](const std::vector<float>& l, std::vector<int>& k, std::vector<int>& o) {
+            // The fine cell of a column (row): the finest any refined cell in it asks for (a bowl's or the slush's).
+            const size_t cols = lx.size() - 1, rows = lz.size() - 1;
+            std::vector<float> cx(cols, kSnowFineCell), cz(rows, kSnowFineCell);
+            for (size_t j = 0; j < rows; ++j)
+                for (size_t i = 0; i < cols; ++i)
+                    if (refined[j * cols + i] == 1) cx[i] = cz[j] = kPuddleFineCell;
+            auto split = [](const std::vector<float>& l, const std::vector<float>& cell, std::vector<int>& k, std::vector<int>& o) {
                 k.resize(l.size() - 1);
                 o.resize(l.size());
                 o[0] = 0;
                 for (size_t i = 0; i + 1 < l.size(); ++i)
                 {
-                    k[i] = std::max(1, static_cast<int>(std::ceil((l[i + 1] - l[i]) / kPuddleFineCell - 1e-3f)));
+                    k[i] = std::max(1, static_cast<int>(std::ceil((l[i + 1] - l[i]) / cell[i] - 1e-3f)));
                     o[i + 1] = o[i] + k[i];
                 }
             };
-            split(lx, kx, ox);
-            split(lz, kz, oz);
+            split(lx, cx, kx, ox);
+            split(lz, cz, kz, oz);
         }
         size_t Cols() const { return lx.size() - 1; }
         size_t Rows() const { return lz.size() - 1; }
@@ -504,8 +527,9 @@ private:
             // diagonal c-e
             return u + v <= 1.0f ? ha + (hc - ha) * u + (he - ha) * v : hd + (he - hd) * (1.0f - u) + (hc - hd) * (1.0f - v);
         }
-        float Fine(size_t i, size_t j, float x, float z) const
+        float Fine(size_t i, size_t j, int cls, float x, float z) const
         {
+            if (cls != G_ASPHALT || refined[j * Cols() + i] != 1) return Coarse(i, j, cls, x, z);   // slush cells keep the surface
             const float b = s.st_->FineGroundBlend(x, z);
             const float coarse = Coarse(i, j, G_ASPHALT, x, z);
             if (b >= 1.0f) return coarse;
@@ -518,7 +542,7 @@ private:
             // Grid corners keep Grid()'s own vertex where the surface is the coarse one (shared with coarse cells).
             const bool fine = Refined(i, j);
             const bool corner = std::binary_search(ox.begin(), ox.end(), gx) && std::binary_search(oz.begin(), oz.end(), gz);
-            if (corner && (!fine || s.st_->FineGroundBlend(x, z) >= 1.0f))
+            if (corner && (!fine || refined[j * Cols() + i] != 1 || s.st_->FineGroundBlend(x, z) >= 1.0f))
             {
                 const size_t ci = static_cast<size_t>(std::lower_bound(ox.begin(), ox.end(), gx) - ox.begin());
                 const size_t cj = static_cast<size_t>(std::lower_bound(oz.begin(), oz.end(), gz) - oz.begin());
@@ -528,7 +552,7 @@ private:
             auto it = cache.find(key);
             if (it != cache.end()) return it->second;
             auto h = [&](float px, float pz) {
-                return fine ? Fine(i, j, px, pz) : Coarse(i, j, cls, px, pz);
+                return fine ? Fine(i, j, cls, px, pz) : Coarse(i, j, cls, px, pz);
             };
             const float e = 0.25f * kPuddleFineCell;
             const V3 p{x, h(x, z), z};
@@ -550,6 +574,7 @@ private:
             s.b_.material = cls == G_ASPHALT ? MAT_ASPHALT : MAT_DIRT;
             s.b_.seed = Hash01(s.seed_, static_cast<uint64_t>(std::floor(x / 6.0f) + 1000), static_cast<uint64_t>(std::floor(z / 6.0f) + 1000));
             const uint32_t id = s.b_.EmitUV(p, n, T, B, x, z);
+            s.b_.mesh().vertices[id].extra.y = s.st_->SnowSkirt(x, z);
             cache.emplace(key, id);
             return id;
         }
@@ -562,14 +587,14 @@ private:
             const float3& q = s.b_.mesh().vertices[id].pos;
             return V3{q.x, q.y, q.z};
         }
-        void Cell(size_t i, size_t j)
+        void Cell(size_t i, size_t j, int cls)
         {
             const V3 up{0, 1, 0};
             for (int b = 0; b < kz[j]; ++b)
                 for (int a = 0; a < kx[i]; ++a)
                 {
-                    const uint32_t v00 = Sub(i, j, G_ASPHALT, a, b), v10 = Sub(i, j, G_ASPHALT, a + 1, b);
-                    const uint32_t v11 = Sub(i, j, G_ASPHALT, a + 1, b + 1), v01 = Sub(i, j, G_ASPHALT, a, b + 1);
+                    const uint32_t v00 = Sub(i, j, cls, a, b), v10 = Sub(i, j, cls, a + 1, b);
+                    const uint32_t v11 = Sub(i, j, cls, a + 1, b + 1), v01 = Sub(i, j, cls, a, b + 1);
                     if (((a + b) & 1) == 0)
                     {
                         s.b_.Tri(v00, v10, v11, Pos(v00), Pos(v10), Pos(v11), up);

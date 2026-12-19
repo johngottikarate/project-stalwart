@@ -347,6 +347,55 @@ float StreetPlan::FineGroundBlend(float x, float z) const
     return b;
 }
 
+// Distance outside a snow store's footprint (negative inside): a bank is its a-b segment widened by half its width
+// (rounded ends, as the mound's tapered ends are), a corner pile a disc of half its width around a.
+static float SnowStoreDist(const StreetPlan::Pile& p, float x, float z)
+{
+    const float R = 0.5f * p.width;
+    if (p.corner) return std::hypot(x - p.a.x, z - p.a.z) - R;
+    const V3 ab = p.b - p.a;
+    const float l2 = std::max(Dot(ab, ab), 1e-8f);
+    const float t = Clamp(((x - p.a.x) * ab.x + (z - p.a.z) * ab.z) / l2, 0.0f, 1.0f);
+    return std::hypot(x - (p.a.x + ab.x * t), z - (p.a.z + ab.z * t)) - R;
+}
+
+float StreetPlan::SnowSkirt(float x, float z) const
+{
+    float d = 1e9f;
+    for (const Pile& p : snow) d = std::min(d, SnowStoreDist(p, x, z));
+    // A linear ramp (1 at the footprint, 0 at the reach, past 1 under the store): beside a straight bank the distance
+    // is linear in x and z, so a coarse ground triangle interpolates it exactly and the shader shapes it per pixel.
+    return Clamp(1.0f - d / kSnowSkirtReach, 0.0f, 3.0f);
+}
+
+bool StreetPlan::NeedsSnowGround(const Area& cell) const
+{
+    // The cell's nearest point to each store's centre line; a margin of one fine cell keeps the mask's support inside.
+    for (const Pile& p : snow)
+    {
+        const V3 a = p.a, b = p.corner ? p.a : p.b;
+        const float reach = 0.5f * p.width + kSnowSkirtReach + kSnowFineCell;
+        // A cell well under the store (every corner 0.3 m inside its footprint) has mask 1 throughout and is hidden:
+        // it stays coarse.
+        if (SnowStoreDist(p, cell.x0, cell.z0) < -0.3f && SnowStoreDist(p, cell.x1, cell.z0) < -0.3f &&
+            SnowStoreDist(p, cell.x0, cell.z1) < -0.3f && SnowStoreDist(p, cell.x1, cell.z1) < -0.3f)
+            return false;
+        if (cell.x1 < std::min(a.x, b.x) - reach || cell.x0 > std::max(a.x, b.x) + reach ||
+            cell.z1 < std::min(a.z, b.z) - reach || cell.z0 > std::max(a.z, b.z) + reach)
+            continue;
+        // Segment-rectangle distance by sampling the segment (stores are short; 5 cm steps).
+        const float len = Length(b - a);
+        const int n = std::max(1, static_cast<int>(len / 0.05f));
+        for (int k = 0; k <= n; ++k)
+        {
+            const V3 q = a + (b - a) * (static_cast<float>(k) / static_cast<float>(n));
+            const float nx = Clamp(q.x, cell.x0, cell.x1), nz = Clamp(q.z, cell.z0, cell.z1);
+            if (std::hypot(nx - q.x, nz - q.z) < reach) return true;
+        }
+    }
+    return false;
+}
+
 float StreetPlan::Drop(float x, float z) const
 {
     float d = 0;
@@ -842,12 +891,15 @@ void FinishStreetPlan(const Config& cfg, const std::vector<BlockInfo>& blocks, c
         int piece = 0;
         auto emit = [&](float u0, float u1) {
             if (u1 - u0 < 2.5f) return;
+            const bool cut0 = u0 > 0.01f, cut1 = u1 < len - 0.01f;   // ends at a gap were dug through
             StreetPlan::Pile p;
             p.name = name + "_" + std::to_string(piece++);
             p.a = a + dir * u0;
             p.b = a + dir * u1;
             p.width = width;
             p.height = rng.Range(hMin, hMax);
+            p.shovel0 = cut0;
+            p.shovel1 = cut1;
             P.snow.push_back(p);
         };
         for (const Gap& g : gaps)

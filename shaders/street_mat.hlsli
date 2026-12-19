@@ -5,9 +5,10 @@
 //   from the generator (VF_ALBEDO_OVERRIDE: windowRect.rgb albedo, windowRect.a roughness). Paint chips off to rust
 //   in patches, rust streaks run down from them, and road grime splashes up the lowest 0.6 m (extra.x = height above
 //   the ground).
-// MAT_SNOW (all VF_NO_SNOW, so ApplySnow leaves them alone); extra.y selects the kind (street_build.cpp):
-//   0 ploughed bank or pile: late-winter snow grey with grit and soot, dirtiest at the bottom (thrown up by wheels
-//     and the plough), with faint melt-and-refreeze layers and a lumpy crust;
+// MAT_SNOW; extra.y selects the kind (street_build.cpp):
+//   0 ploughed bank or pile: shaded by ApplySnow in shaders/snow.hlsli from the snow scans (not VF_NO_SNOW; the
+//     shape's attributes: panelPos = (road spray, height above the ground), uv in metres, seed per store);
+//   kinds 1-3 are VF_NO_SNOW, so ApplySnow leaves them alone:
 //   1 trodden path: compacted, brownish, polished where feet land;
 //   2 standing water in a settled dip: a 2 % water coat (MaterialSpecular) over the dip's own wet asphalt, ripple;
 //   3 icicles: clear ice, bluish where thick;
@@ -22,7 +23,6 @@
 
 static const float3 STREET_SNOW_CLEAN = float3(0.60, 0.62, 0.65);
 static const float3 STREET_SNOW_GRIT  = float3(0.26, 0.24, 0.21);
-static const float3 STREET_SOOT       = float3(0.07, 0.065, 0.06);
 static const float3 STREET_RUST       = float3(0.19, 0.085, 0.04);
 static const float3 STREET_GRIME      = float3(0.07, 0.062, 0.055);
 
@@ -183,23 +183,7 @@ void ShadeSnowKind(PixelIn pin, inout float3 albedo, inout float rough, inout fl
         N = BumpNormal(N, pin.T, pin.B, d / e, 0.01);
         return;
     }
-    // Ploughed bank / pile.
-    float3 p = pin.wpos;
-    float lump = Fbm(p.xz * 1.7 + p.y * 2.3 + pin.seed * 17.0, 4);
-    float grit = saturate(0.42 + 0.55 * (Fbm(xz * 0.9 + 3.0, 3) - 0.5) + 0.45 * (1.0 - smoothstep(0.0, 0.35, h)));
-    float3 col = lerp(STREET_SNOW_CLEAN, STREET_SNOW_GRIT, grit);
-    // Melt-and-refreeze layers: darker bands of road grit through the bank.
-    float band = smoothstep(0.75, 0.95, sin(h * 38.0 + 6.0 * VNoise(xz * 1.3)) * 0.5 + 0.5);
-    col = lerp(col, STREET_SNOW_GRIT * 0.8, band * 0.35);
-    // Soot crust on top, broken by fresh lumps.
-    float soot = smoothstep(0.55, 0.8, Fbm(xz * 4.0 + 21.0, 3)) * 0.45;
-    col = lerp(col, STREET_SOOT, soot * smoothstep(0.4, 0.9, pin.Ng.y));
-    albedo = col * lerp(0.9, 1.08, lump);
-    rough = lerp(0.92, 0.6, smoothstep(0.6, 0.9, lump) * g.wetness);   // wet, glazed crust where it melts
-    float e = 0.03;
-    float2 d = float2(Fbm((p.xz + float2(e, 0)) * 1.7 + p.y * 2.3 + pin.seed * 17.0, 4),
-                      Fbm((p.xz + float2(0, e)) * 1.7 + p.y * 2.3 + pin.seed * 17.0, 4)) - lump;
-    N = BumpNormal(N, pin.T, pin.B, d / e, 0.06);
+    // Ploughed bank / pile (kind 0): shaders/snow.hlsli (ApplySnow) shades it from the snow scans; nothing here.
 }
 
 void ShadeStreetMaterial(PixelIn pin, inout float3 albedo, inout float rough, inout float metal, inout float3 N)

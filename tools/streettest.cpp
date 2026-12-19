@@ -23,7 +23,10 @@
 //      level, radius = the outline's farthest vertex, so it bounds every water vertex), one per water dip, ids unique,
 //      readable, identical across the two builds of 10, and entrance_2_approach is the water nearest the hero door.
 //      The water: every rim vertex lies on the dip's rim curve with chords within 0.5 mm of it, the rim is under the
-//      meshed ground (no floating edge, no drain), and the meshed shoreline follows the bowl's contour within 2 mm.
+//      meshed ground (no floating edge, no drain), and the meshed shoreline follows the bowl's contour within 2 mm;
+//  12. snow stores: bank vertices on their store's footprint, a steep plough-cut face (5-50 % of the area), a crest that
+//      varies along every bank over 3 m, and the slush ramp on the ground only within kSnowSkirtReach (mutations for
+//      the footprint and crest checks).
 // References for the limits: docs/agent-reports/street.md.
 #include "geometry/block_gen.h"
 #include "shared/light_desc.h"
@@ -1017,6 +1020,131 @@ int main(int, char** argv)
         Check(pc.valid && heroCount == 1, "entrance_2_approach present exactly once", Fmt("%zu", heroCount));
         Check(hero == nearest, "entrance_2_approach is not the water disc nearest the entrance_2 door");
         if (hero < pl.size()) std::printf("    entrance_2_approach %.2f m from the door\n", best);
+    }
+
+    // ---- 12. snow banks and piles (street_build.cpp SnowMound) and the slush ring around them (scenery.cpp)
+    std::printf("[12] snow stores\n");
+    {
+        auto storeDist = [](const geo::StreetPlan::Pile& s, float x, float z) {   // street_plan.cpp SnowStoreDist
+            const float R = 0.5f * s.width;
+            if (s.corner) return std::hypot(x - s.a.x, z - s.a.z) - R;
+            const float abx = s.b.x - s.a.x, abz = s.b.z - s.a.z, l2 = std::max(abx * abx + abz * abz, 1e-8f);
+            const float u = std::clamp(((x - s.a.x) * abx + (z - s.a.z) * abz) / l2, 0.0f, 1.0f);
+            return std::hypot(x - (s.a.x + abx * u), z - (s.a.z + abz * u)) - R;
+        };
+        auto nearest = [&](float x, float z, float* d) {
+            size_t best = 0;
+            *d = 1e30f;
+            for (size_t k = 0; k < plan.snow.size(); ++k)
+            {
+                const float e = storeDist(plan.snow[k], x, z);
+                if (e < *d) *d = e, best = k;
+            }
+            return best;
+        };
+        // (a) every bank vertex above the ground stands on its store's footprint (the layout box the routes keep clear of)
+        auto outside = [&](const V3& p) { float d; nearest(p.x, p.z, &d); return d > 0.03f; };
+        const auto& V = full.mesh.vertices;
+        size_t bank = 0, out = 0;
+        float worstOut = 0;
+        std::string eOut;
+        std::vector<std::vector<std::pair<float, float>>> crest(plan.snow.size());   // (along, height) per store
+        for (const Vertex& v : V)
+        {
+            if (v.material != MAT_SNOW || v.extra.y != 0.0f) continue;
+            ++bank;
+            const V3 p = P(v.pos);
+            float d;
+            const size_t k = nearest(p.x, p.z, &d);
+            if (v.panelPos.y < 0.04f) continue;   // under the ground (street_build.cpp sinks the mound 4 cm)
+            if (d > worstOut) worstOut = d, eOut = Fmt("(%.2f, %.2f, %.2f) %s", p.x, p.y, p.z, plan.snow[k].name.c_str());
+            out += outside(p);
+            const auto& s = plan.snow[k];
+            if (!s.corner)
+            {
+                const float abx = s.b.x - s.a.x, abz = s.b.z - s.a.z, len = std::hypot(abx, abz);
+                crest[k].push_back({((p.x - s.a.x) * abx + (p.z - s.a.z) * abz) / std::max(len, 1e-6f), v.panelPos.y});
+            }
+        }
+        Check(bank > 1000, "snow bank vertices exist", Fmt("%zu", bank));
+        Check(out == 0, "visible snow bank vertices inside their store's footprint (+3 cm)", Fmt("%zu outside, worst %.3f m at %s", out, worstOut, eOut.c_str()));
+        if (!plan.snow.empty())
+        {
+            const auto& s = plan.snow.front();
+            V3 probe{s.a.x + 0.5f * s.width + 0.3f, 0.0f, s.a.z};   // 30 cm outside a corner pile
+            if (!s.corner)
+            {   // 30 cm past the side of the bank's middle
+                const float abx = s.b.x - s.a.x, abz = s.b.z - s.a.z, len = std::hypot(abx, abz);
+                const float nx = -abz / len, nz = abx / len, R = 0.5f * s.width + 0.3f;
+                probe = {s.a.x + 0.5f * abx + nx * R, 0.0f, s.a.z + 0.5f * abz + nz * R};
+            }
+            Check(outside(probe), "the footprint check catches a vertex 30 cm outside (mutation)");
+        }
+        // (b) the plough cut: banks have a steep face, but are not walls
+        double steep = 0, area = 0;
+        const auto& I = full.mesh.indices;
+        for (size_t i = 0; i + 2 < I.size(); i += 3)
+        {
+            const Vertex& a = V[I[i]];
+            if (a.material != MAT_SNOW || a.extra.y != 0.0f) continue;
+            const V3 pa = P(a.pos), pb = P(V[I[i + 1]].pos), pc = P(V[I[i + 2]].pos);
+            const V3 n = Cross(pb - pa, pc - pa);
+            const float A = 0.5f * Length(n);
+            if (!(A > 0)) continue;
+            area += A;
+            if (std::fabs(n.y) / (2.0f * A) < 0.5f) steep += A;
+        }
+        const double share = area > 0 ? steep / area : 0;
+        std::printf("    %zu bank vertices, %.1f m^2 of snow, %.0f %% steeper than 60 degrees\n", bank, area, 100.0 * share);
+        Check(share > 0.05 && share < 0.5, "a steep plough-cut face on the banks, but no walls", Fmt("%.0f %%", 100.0 * share));
+        // (c) the crest varies along every bank (loads, slumps): the highest point per 0.5 m, its spread over the
+        // bank's middle (tails excluded). A uniform extrusion (the mutation: every bin equal) has none.
+        auto spread = [](const std::vector<float>& top) {
+            double m = 0, q = 0;
+            for (float h : top) m += h;
+            m /= std::max<size_t>(top.size(), 1);
+            for (float h : top) q += (h - m) * (h - m);
+            return m > 0 ? std::sqrt(q / std::max<size_t>(top.size(), 1)) / m : 0.0;
+        };
+        size_t banks = 0, flat = 0;
+        double worst = 1e9;
+        std::string eFlat;
+        for (size_t k = 0; k < plan.snow.size(); ++k)
+        {
+            const auto& s = plan.snow[k];
+            const float len = std::hypot(s.b.x - s.a.x, s.b.z - s.a.z);
+            if (s.corner || len < 3.0f) continue;
+            const int nb = static_cast<int>((len - 1.4f) / 0.5f);
+            if (nb < 3) continue;
+            std::vector<float> top(static_cast<size_t>(nb), 0.0f);
+            for (const auto& [u, h] : crest[k])
+            {
+                const int bin = static_cast<int>((u - 0.7f) / 0.5f);
+                if (bin >= 0 && bin < nb) top[static_cast<size_t>(bin)] = std::max(top[static_cast<size_t>(bin)], h);
+            }
+            const double cv = spread(top);
+            ++banks;
+            worst = std::min(worst, cv);
+            if (cv < 0.03 && !flat++) eFlat = Fmt("%s: %.1f %%", s.name.c_str(), 100.0 * cv);
+        }
+        std::printf("    %zu banks over 3 m, least crest variation %.1f %%\n", banks, 100.0 * worst);
+        Check(banks > 0 && flat == 0, "every bank's crest varies along it (>= 3 % of its height)", eFlat);
+        Check(spread(std::vector<float>(20, 0.6f)) < 0.03, "the crest check catches a uniform extrusion (mutation)");
+        // (d) the slush ring: ground vertices carry the ramp (extra.y > 0) only within reach of a store
+        size_t ring = 0, far = 0;
+        std::string eFar;
+        for (const Vertex& v : V)
+        {
+            if ((v.material != MAT_ASPHALT && v.material != MAT_DIRT) || !(v.extra.y > 0.0f)) continue;
+            ++ring;
+            const V3 p = P(v.pos);
+            float d;
+            nearest(p.x, p.z, &d);
+            if (d > geo::kSnowSkirtReach + 1e-3f && !far++) eFar = Fmt("(%.2f, %.2f) %.2f m out", p.x, p.z, d);
+        }
+        std::printf("    %zu ground vertices in the slush ramp\n", ring);
+        Check(ring > 100, "the ground around the stores carries the slush ramp", Fmt("%zu", ring));
+        Check(far == 0, "no slush ramp past kSnowSkirtReach", Fmt("%zu, e.g. %s", far, eFar.c_str()));
     }
 
     std::printf("\n%d checks, %d failed\n", g_checks, g_fail);
