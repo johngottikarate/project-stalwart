@@ -136,6 +136,29 @@ origin/main (variant `main-tex`, 4 sets) against this branch (variant `texsets`,
 **max channel difference 0 on all 20 views, 0 pixels changed** (`review/perf/look_texsets/look.json`,
 2026-12-18 7:40 to 7:46 PM CT). The new sets are loaded and bound, but no material samples them yet.
 
+## The building-part sets, 14-20 (2026-12-19, claude-2)
+
+The scans `review/qa/building_inventory.md` asked for, downloaded with the owner's yes, are now sets 14-20 and required at
+load like the others: `wood_peeling_paint_weathered` (14, painted joinery), `weathered_pvc_tank` (15), `plywood` (16),
+`tarred_gravel` (17, ruberoid roofs), `concrete_floor_worn_001` (18, treads and landings), `dirt` (19), `cotton_jersey` (20).
+All seven ship a height map. `tools/texsettest.cpp` now names every set and `static_assert`s that its list is as long as
+`TEXSET_COUNT`, so the next set cannot be added without the test.
+
+The 4k `preconcrete_wall_001` maps stay on disk unused: the panel walls moved off set 8 (it is painted concrete; its paint
+flakes were the "polka dots", claude-3, 2026-12-19).
+
+Measured (RTX 5070, 1600x900 `street_overview`, warm cache, 3 paired launches, `review/perf/ab/t2load/`; main's C++ with
+14 sets against the same with 21, both before #66's BC5/BC4):
+
+| | images ready | textures uploaded | after BuildScene | texture VRAM |
+|---|---|---|---|---|
+| 14 sets | 70-83 ms | 202-234 ms (1024.6 MB) | 315-434 ms | 1026.2 MB |
+| 21 sets | 99-108 ms | 290-328 ms (1547.7 MB) | 319-366 ms | 1555.2 MB |
+
+The extra texture work is hidden behind `BuildScene` (8-12 s on a loaded PC), so startup does not change. Picture:
+`review/perf/tools/lookdiff.py` on the 20 review views, max channel difference 0 and 0 pixels changed on every view
+(`review/perf/look_texsets2/`): no material samples the new sets yet.
+
 ## Limits and next steps
 
 - 1 GB of uncompressed RGBA8 is the price of byte-identity with today's four sets. Block compression (BC7 albedo and

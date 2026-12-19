@@ -48,7 +48,15 @@
 #define TEXSET_SHUTTER     11  // painted_metal_shutter: ribbed painted steel (garages, kiosks)
 #define TEXSET_METAL_PLATE 12  // metal_plate: worn steel plate (manholes, steps, bumpers)
 #define TEXSET_CORRUGATED  13  // rusty_corrugated_iron: rusted corrugated sheet (sheds, fences)
-#define TEXSET_COUNT       14  // the sets every build ships with: [textures] set0..set13 are all required at load
+// Building-part sets (2026-12-19), from review/qa/building_inventory.md. Required at load like the others.
+#define TEXSET_PAINTED_WOOD 14  // wood_peeling_paint_weathered: flaking enamel over softwood (frames, sashes, doors)
+#define TEXSET_PVC         15  // weathered_pvc_tank: off-white moulded PVC (replacement windows, casings)
+#define TEXSET_PLYWOOD     16  // plywood: raw plywood (boarded panes)
+#define TEXSET_BITUMEN     17  // tarred_gravel: bitumen roofing with gravel (roofs, canopy tops)
+#define TEXSET_WORN_FLOOR  18  // concrete_floor_worn_001: walked-on concrete (treads, landings, loggias)
+#define TEXSET_DIRT        19  // dirt: loose soil (flower boxes, bare ground)
+#define TEXSET_CLOTH       20  // cotton_jersey: cotton knit (laundry, curtains)
+#define TEXSET_COUNT       21  // the sets every build ships with: [textures] set0..set20 are all required at load
 
 // ScanUvFrame flags: which variations a surface may take.
 #define SCAN_ROTATE  1u   // quarter turns. Leave off for scans with a direction (rain streaks, formwork boards).
@@ -170,6 +178,7 @@ static_assert(TexSetSlot(0, 0) == SLOT_TEXSET_BASE, "set 0 starts at the base");
 static_assert(TexSetSlot(TEXSET_MAX - 1, TEXSET_MAPS - 1) + 1 == SLOT_TEXSET_END, "the last map ends the range");
 static_assert(SLOT_TEXSET_BASE >= SLOT_TEXSET_LEGACY_END, "the texture sets sit above the reserved legacy slots");
 static_assert(TEXSET_ASPHALT < TEXSET_COUNT && TEXSET_CORRUGATED < TEXSET_MAX, "set ids inside the table");
+static_assert(TEXSET_CLOTH + 1 == TEXSET_COUNT && TEXSET_COUNT <= TEXSET_MAX, "the building-part sets end the required list");
 } // namespace sw
 #endif
 
