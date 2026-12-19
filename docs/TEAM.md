@@ -70,3 +70,4 @@ Newest last. One line per finished task: date (CT) · account · role or track �
 - 2026-12-19 2:38 PM CT · claude-2 · coordinator · the coordinator inbox (`tools/handoff/inbox.py`): steer claude-3 and Codex without the owner pasting prompts; delivered by checkpoint.py and the Claude Code hooks · this PR
 - 2026-12-19 3:18 PM CT · claude-2 · coordinator · `inbox.py wait`: an agent waiting for judgement wakes on the reply, and the coordinator on a round, with no one relaying "done" · this PR
 - 2026-12-19 3:23 PM CT · codex · engine · BC5 scan normals and BC4 heights, 304.0 MiB texture VRAM saved, 23/23 tests, BC7 deferred · `docs/agent-reports/engine.md`
+- 2026-12-19 3:47 PM CT · claude-2 · coordinator · texture sets 14-20 (painted wood, PVC, plywood, bitumen, worn floor, dirt, cloth) registered for the building parts; startup unchanged, 20 views byte-identical · this PR
