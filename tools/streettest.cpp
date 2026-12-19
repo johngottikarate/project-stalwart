@@ -19,9 +19,11 @@
 //      (or is a deliberate puddle);
 //   9. lights: the porch light is outdoor, steady and in front of the door; lit street lamps exist;
 //  10. determinism: two BuildScene runs hash identical;
-//  11. puddle planes: every SceneGeometry::PuddlePlane matches the water disc it was built with (centre, exact
-//      water level, radius = visible rim), one per water dip, ids unique, readable, identical across the two
-//      builds of 10, and entrance_2_approach is the water disc nearest the hero door.
+//  11. puddle planes: every SceneGeometry::PuddlePlane matches the water it was built with (centre, exact water
+//      level, radius = the outline's farthest vertex, so it bounds every water vertex), one per water dip, ids unique,
+//      readable, identical across the two builds of 10, and entrance_2_approach is the water nearest the hero door.
+//      The water: every rim vertex lies on the dip's rim curve with chords within 0.5 mm of it, the rim is under the
+//      meshed ground (no floating edge, no drain), and the meshed shoreline follows the bowl's contour within 2 mm.
 // References for the limits: docs/agent-reports/street.md.
 #include "geometry/block_gen.h"
 #include "shared/light_desc.h"
@@ -31,6 +33,7 @@
 #include "geometry/street.h"
 #include "interfaces.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -828,37 +831,163 @@ int main(int, char** argv)
         }
         Check(orphan == 0, "water vertex outside every PuddlePlane", Fmt("%zu", orphan));
         Check(shared == 0, "water vertex inside two PuddlePlanes", Fmt("%zu", shared));
-        size_t badLevel = 0, badRim = 0, badCentre = 0;
-        std::string eLevel, eRim, eCentre;
+        // Surfaces that can meet the water: everything facing up near a puddle but the water itself (the asphalt,
+        // and where a gutter puddle runs under the curb, the curb stone). ground[t] keeps whether it is asphalt.
+        std::vector<std::array<V3, 3>> ground;
+        std::vector<bool> asphalt;
+        {
+            const auto& V = full.mesh.vertices;
+            const auto& I = full.mesh.indices;
+            for (size_t t = 0; t + 2 < I.size(); t += 3)
+            {
+                const Vertex& a = V[I[t]];
+                if (a.normal.y < 0.7f || (a.material == MAT_SNOW && a.extra.y == 2.0f)) continue;
+                const std::array<V3, 3> tri{P(a.pos), P(V[I[t + 1]].pos), P(V[I[t + 2]].pos)};
+                for (const auto& q : pl)
+                    if (std::hypot(tri[0].x - q.center.x, tri[0].z - q.center.z) < q.radius + 3.0f && tri[0].y < q.center.y + 0.25f)
+                    {
+                        ground.push_back(tri);
+                        asphalt.push_back(a.material == MAT_ASPHALT);
+                        break;
+                    }
+            }
+        }
+        // 0.25 m buckets of those triangles' xz bounds, so a lookup tests a handful.
+        std::unordered_map<uint64_t, std::vector<uint32_t>> bucket;
+        auto key = [](int bx, int bz) { return (static_cast<uint64_t>(static_cast<uint32_t>(bx)) << 32) | static_cast<uint32_t>(bz); };
+        for (size_t t = 0; t < ground.size(); ++t)
+        {
+            const auto& g = ground[t];
+            const int x0 = static_cast<int>(std::floor(std::min({g[0].x, g[1].x, g[2].x}) * 4.0f));
+            const int x1 = static_cast<int>(std::floor(std::max({g[0].x, g[1].x, g[2].x}) * 4.0f));
+            const int z0 = static_cast<int>(std::floor(std::min({g[0].z, g[1].z, g[2].z}) * 4.0f));
+            const int z1 = static_cast<int>(std::floor(std::max({g[0].z, g[1].z, g[2].z}) * 4.0f));
+            for (int bz = z0; bz <= z1; ++bz)
+                for (int bx = x0; bx <= x1; ++bx) bucket[key(bx, bz)].push_back(static_cast<uint32_t>(t));
+        }
+        // Highest surface over (x, z) among those triangles (asphalt only if asked); -inf where none covers it.
+        auto groundAt = [&](float x, float z, bool asphaltOnly = false) {
+            float best = -1e30f;
+            auto it = bucket.find(key(static_cast<int>(std::floor(x * 4.0f)), static_cast<int>(std::floor(z * 4.0f))));
+            if (it == bucket.end()) return best;
+            for (uint32_t ti : it->second)
+            {
+                if (asphaltOnly && !asphalt[ti]) continue;
+                const auto& t = ground[ti];
+                const float d = (t[1].z - t[2].z) * (t[0].x - t[2].x) + (t[2].x - t[1].x) * (t[0].z - t[2].z);
+                if (std::fabs(d) < 1e-12f) continue;
+                const float l0 = ((t[1].z - t[2].z) * (x - t[2].x) + (t[2].x - t[1].x) * (z - t[2].z)) / d;
+                const float l1 = ((t[2].z - t[0].z) * (x - t[2].x) + (t[0].x - t[2].x) * (z - t[2].z)) / d;
+                const float l2 = 1.0f - l0 - l1;
+                if (l0 < -1e-5f || l1 < -1e-5f || l2 < -1e-5f) continue;
+                best = std::max(best, l0 * t[0].y + l1 * t[1].y + l2 * t[2].y);
+            }
+            return best;
+        };
+        // First rho along a ray where the meshed ground reaches y (2 mm march, then bisection); -1 if it never does.
+        auto meshShore = [&](V3 c, float a, float y, float rMax) {
+            const float ca = std::cos(a), sa = std::sin(a);
+            float lo = 0, hi = -1;
+            for (float rho = 0.002f; rho <= rMax; rho += 0.002f)
+            {
+                if (groundAt(c.x + ca * rho, c.z + sa * rho, true) >= y) { hi = rho; break; }
+                lo = rho;
+            }
+            if (hi < 0) return -1.0f;
+            for (int it = 0; it < 14; ++it)
+            {
+                const float m = 0.5f * (lo + hi);
+                (groundAt(c.x + ca * m, c.z + sa * m, true) >= y ? hi : lo) = m;
+            }
+            return hi;
+        };
+        size_t badLevel = 0, badRim = 0, badCentre = 0, badCurve = 0, badChord = 0, badHidden = 0, badShore = 0;
+        std::string eLevel, eRim, eCentre, eCurve, eChord, eHidden, eShore;
         for (size_t k = 0; k < pl.size(); ++k)
         {
             const auto& q = pl[k];
             const auto& vs = owned[k];
-            float rimMax = 0, rimMin = 1e30f;
-            V3 sum{0, 0, 0};
-            bool level = !vs.empty();
+            const geo::StreetPlan::Dip* dip = nullptr;
+            for (const auto& d : plan.dips)
+                if (d.water && d.c.x == q.center.x && d.c.z == q.center.z) dip = &d;
+            if (!dip)
+            {
+                Check(false, "PuddlePlane without its water dip", q.id);
+                continue;
+            }
+            const V3 c{q.center.x, q.center.y, q.center.z};
+            float rimMax = 0, rimMin = 1e30f, curveErr = 0;
+            bool level = !vs.empty() && q.center.y == dip->level, centre = false;
+            std::vector<std::pair<float, float>> rim;   // (angle, radius)
             for (const V3& p : vs)
             {
                 level &= p.y == q.center.y;   // exact: the record is the number the mesh was built from
-                const float r = std::hypot(p.x - q.center.x, p.z - q.center.z);
-                if (r > 1e-3f) rimMin = std::min(rimMin, r), rimMax = std::max(rimMax, r);
-                sum = sum + p;
+                const float r = std::hypot(p.x - c.x, p.z - c.z);
+                if (r < 1e-6f)
+                {
+                    centre = true;   // the fan's hub
+                    continue;
+                }
+                rimMin = std::min(rimMin, r), rimMax = std::max(rimMax, r);
+                const float a = std::atan2(p.z - c.z, p.x - c.x);
+                curveErr = std::max(curveErr, std::fabs(r - dip->RimR(a)));
+                rim.push_back({a, r});
             }
-            const float n = static_cast<float>(std::max<size_t>(vs.size(), 1));
-            // Rim vertices sit at the radius; the centroid of the fan (centre + rim, all triangles) is the centre.
-            const bool rimOk = !vs.empty() && std::fabs(rimMax - q.radius) < 1e-4f && std::fabs(rimMin - q.radius) < 1e-4f;
-            const bool centreOk = std::hypot(sum.x / n - q.center.x, sum.z / n - q.center.z) < 1e-3f;
-            if (!level && !badLevel++) eLevel = Fmt("%s y %.5f", q.id.c_str(), q.center.y);
+            std::sort(rim.begin(), rim.end());
+            rim.erase(std::unique(rim.begin(), rim.end(), [](const auto& x, const auto& y) { return y.first - x.first < 1e-6f; }), rim.end());
+            const int nRim = static_cast<int>(rim.size());
+            // The radius is the farthest rim vertex (each triangle is the convex hull of the hub and two rim vertices,
+            // so no water pixel lies farther out); the rim wanders (the bowl's lobes and the road's fall).
+            const bool rimOk = !vs.empty() && std::fabs(rimMax - q.radius) < 1e-5f && rimMin < 0.95f * q.radius;
+            const float chord = geo::PolarChordError([dip](float t) { return dip->RimR(t); }, nRim);
+            // The water's edge is hidden: the meshed ground is at least 0.5 mm above the water at every rim vertex
+            // and every chord's midpoint (no floating sheet edge, no drain).
+            float hidden = 1e30f;
+            for (int i = 0; i < nRim; ++i)
+            {
+                const auto& r0 = rim[static_cast<size_t>(i)];
+                const auto& r1 = rim[static_cast<size_t>((i + 1) % nRim)];
+                const V3 p0{c.x + std::cos(r0.first) * r0.second, 0, c.z + std::sin(r0.first) * r0.second};
+                const V3 p1{c.x + std::cos(r1.first) * r1.second, 0, c.z + std::sin(r1.first) * r1.second};
+                hidden = std::min(hidden, groundAt(p0.x, p0.z) - c.y);
+                hidden = std::min(hidden, groundAt(0.5f * (p0.x + p1.x), 0.5f * (p0.z + p1.z)) - c.y);
+            }
+            // The edge you see: where the meshed asphalt meets the water, along 720 rays, against the bowl's own
+            // contour, wherever that contour is on the carriageway (a gutter puddle meets the curb face instead).
+            // Within 2 mm means the fine grid carries the curve (the 1 m grid was off by up to 0.3 m).
+            float shoreErr = 0;
+            int shoreRays = 0;
+            for (int i = 0; i < 720; ++i)
+            {
+                const float a = 6.28318531f * static_cast<float>(i) / 720.0f;
+                const float want = plan.WaterShore(*dip, a);
+                const float beyond = want + 0.02f;   // 2 cm inside the carriageway (not on the curb line)
+                if (!plan.IsHard(c.x + std::cos(a) * beyond, c.z + std::sin(a) * beyond)) continue;
+                const float got = meshShore(c, a, c.y, dip->r * dip->shape.MaxS());
+                shoreErr = std::max(shoreErr, got < 0 ? 1e3f : std::fabs(got - want));
+                ++shoreRays;
+            }
+            if (!level && !badLevel++) eLevel = Fmt("%s y %.5f (dip level %.5f)", q.id.c_str(), q.center.y, dip->level);
             if (!rimOk && !badRim++)
                 eRim = vs.empty() ? Fmt("%s radius %.4f, no water vertex inside", q.id.c_str(), q.radius)
                                   : Fmt("%s radius %.4f, rim %.4f..%.4f", q.id.c_str(), q.radius, rimMin, rimMax);
-            if (!centreOk && !badCentre++) eCentre = Fmt("%s (%.3f, %.3f)", q.id.c_str(), q.center.x, q.center.z);
-            std::printf("    %-20s (%8.3f, %.4f, %8.3f) r %.3f, %zu water verts\n", q.id.c_str(), q.center.x, q.center.y,
-                        q.center.z, q.radius, vs.size());
+            if (!centre && !badCentre++) eCentre = Fmt("%s (%.3f, %.3f)", q.id.c_str(), c.x, c.z);
+            if (curveErr > 1e-4f && !badCurve++) eCurve = Fmt("%s off by %.5f m", q.id.c_str(), curveErr);
+            if ((nRim < 8 || chord > geo::kPuddleChordError) && !badChord++)
+                eChord = Fmt("%s %d rim vertices, %.2f mm", q.id.c_str(), nRim, chord * 1000.0f);
+            if (hidden < 0.0005f && !badHidden++) eHidden = Fmt("%s ground %+.2f mm at the rim", q.id.c_str(), hidden * 1000.0f);
+            if ((shoreErr > 0.002f || shoreRays < 360) && !badShore++) eShore = Fmt("%s %.1f mm", q.id.c_str(), shoreErr * 1000.0f);
+            std::printf("    %-20s (%8.3f, %.4f, %8.3f) r %.3f (min %.3f), %d rim verts, chord %.3f mm, rim under %+.1f mm,"
+                        " shore %.2f mm (%d rays)\n", q.id.c_str(), c.x, c.y, c.z, q.radius, rimMin, nRim, chord * 1000.0f,
+                        hidden * 1000.0f, shoreErr * 1000.0f, shoreRays);
         }
         Check(badLevel == 0, "PuddlePlane centre.y is not the water mesh level", eLevel);
-        Check(badRim == 0, "PuddlePlane radius is not the visible water rim", eRim);
-        Check(badCentre == 0, "PuddlePlane centre is not the water disc centre", eCentre);
+        Check(badRim == 0, "PuddlePlane radius is not the fan's farthest vertex (or the rim is a circle)", eRim);
+        Check(badCentre == 0, "no water fan hub at the PuddlePlane centre", eCentre);
+        Check(badCurve == 0, "water rim off the dip's rim curve", eCurve);
+        Check(badChord == 0, "water rim chord error over 0.5 mm", eChord);
+        Check(badHidden == 0, "water rim not under the ground (floating edge or the bowl drains)", eHidden);
+        Check(badShore == 0, "meshed shoreline off the bowl's contour by over 2 mm", eShore);
         // Ids: non-empty, readable ([a-z0-9_]), unique, identical (with the numbers) in the second build.
         size_t badId = 0, dup = 0;
         for (size_t k = 0; k < pl.size(); ++k)

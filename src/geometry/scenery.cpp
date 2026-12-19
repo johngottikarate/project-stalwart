@@ -23,6 +23,7 @@
 #include "geometry/scenery_parts.h"
 #include "geometry/street.h"
 #include <cstdio>
+#include <functional>
 #include <unordered_map>
 
 namespace sw::geo {
@@ -388,6 +389,7 @@ private:
         };
         const V3 up{0, 1, 0};
         std::vector<int8_t> cellCls((nx - 1) * (nz - 1), -1);   // -1: no ground (inside a footprint)
+        std::vector<uint8_t> refined((nx - 1) * (nz - 1), 0);   // asphalt cells over a water bowl (FineBowls)
         for (size_t j = 0; j + 1 < nz; ++j)
             for (size_t i = 0; i + 1 < nx; ++i)
             {
@@ -395,6 +397,24 @@ private:
                 if (inFoot(x0, z0) && inFoot(x1, z0) && inFoot(x0, z1) && inFoot(x1, z1)) continue;
                 const int cls = Classify(0.5f * (x0 + x1), 0.5f * (z0 + z1));
                 cellCls[j * (nx - 1) + i] = static_cast<int8_t>(cls);
+                refined[j * (nx - 1) + i] = cls == G_ASPHALT && st_ && st_->NeedsFineGround({x0, z0, x1, z1});
+            }
+        FineBowls fine(*this, lx, lz, cellCls, refined, vert);
+        for (size_t j = 0; j + 1 < nz; ++j)
+            for (size_t i = 0; i + 1 < nx; ++i)
+            {
+                const int cls = cellCls[j * (nx - 1) + i];
+                if (cls < 0) continue;
+                if (fine.Refined(i, j))
+                {
+                    fine.Cell(i, j);
+                    continue;
+                }
+                if (fine.Borders(i, j))
+                {
+                    fine.Fan(i, j, cls);
+                    continue;
+                }
                 uint32_t a = vert(i, j, cls), c = vert(i + 1, j, cls), d = vert(i + 1, j + 1, cls), e = vert(i, j + 1, cls);
                 auto P = [&](uint32_t id) {
                     const float3& q = b_.mesh().vertices[id].pos;
@@ -413,8 +433,212 @@ private:
                 }
                 groundTris += 2;
             }
-        Skirts(lx, lz, cellCls, vert);
+        Skirts(lx, lz, cellCls, vert, fine);
     }
+
+    // ------------------------------------------------------------------ fine ground over water bowls
+    // A water bowl (street.h) is a few centimetres deep and a metre or two across; on the 1 m grid the ground would
+    // meet its water along the cells' straight edges. Asphalt cells over a bowl are cut into kPuddleFineCell cells
+    // instead. Their height is the coarse cell's own surface (its two triangles through the four corner heights)
+    // plus the bowl's departure from it, faded by StreetPlan::FineGroundBlend: inside q < kPuddleSmoothQIn the
+    // ground is exactly StreetPlan::DriveY (the surface the water level and the water mesh were built from), so the
+    // shoreline is the bowl's own contour; from q > kPuddleSmoothQOut it is the coarse surface.
+    // The mesh stays watertight without T-junctions: a coarse cell beside a refined one is fanned from its centre
+    // through the refined side's vertices. The centre lies on the cell's diagonal, so every fan triangle lies in the
+    // plane of one of the cell's two triangles: the same surface, cut differently. Skirts split at the same points.
+    // Vertices are keyed by global fine-line index and class, so neighbours share them.
+    struct FineBowls
+    {
+        Ground& s;
+        const std::vector<float>& lx;
+        const std::vector<float>& lz;
+        const std::vector<int8_t>& cellCls;
+        const std::vector<uint8_t>& refined;
+        std::function<uint32_t(size_t, size_t, int)> gridVert;
+        std::vector<int> kx, kz, ox, oz;   // subdivisions and first fine line per coarse column / row
+        std::unordered_map<uint64_t, uint32_t> cache;
+        FineBowls(Ground& sc, const std::vector<float>& x, const std::vector<float>& z, const std::vector<int8_t>& cls,
+                  const std::vector<uint8_t>& ref, std::function<uint32_t(size_t, size_t, int)> gv)
+            : s(sc), lx(x), lz(z), cellCls(cls), refined(ref), gridVert(std::move(gv))
+        {
+            auto split = [](const std::vector<float>& l, std::vector<int>& k, std::vector<int>& o) {
+                k.resize(l.size() - 1);
+                o.resize(l.size());
+                o[0] = 0;
+                for (size_t i = 0; i + 1 < l.size(); ++i)
+                {
+                    k[i] = std::max(1, static_cast<int>(std::ceil((l[i + 1] - l[i]) / kPuddleFineCell - 1e-3f)));
+                    o[i + 1] = o[i] + k[i];
+                }
+            };
+            split(lx, kx, ox);
+            split(lz, kz, oz);
+        }
+        size_t Cols() const { return lx.size() - 1; }
+        size_t Rows() const { return lz.size() - 1; }
+        bool Refined(size_t i, size_t j) const { return i < Cols() && j < Rows() && refined[j * Cols() + i] != 0; }
+        bool Any() const
+        {
+            for (uint8_t r : refined)
+                if (r) return true;
+            return false;
+        }
+        // Whether a (not refined) cell shares an edge with a refined one.
+        bool Borders(size_t i, size_t j) const
+        {
+            return Refined(i + 1, j) || Refined(i, j + 1) || (i > 0 && Refined(i - 1, j)) || (j > 0 && Refined(i, j - 1));
+        }
+        static float At(const std::vector<float>& l, const std::vector<int>& k, size_t i, int sub)
+        {
+            return sub >= k[i] ? l[i + 1] : l[i] + (l[i + 1] - l[i]) * static_cast<float>(sub) / static_cast<float>(k[i]);
+        }
+        // The coarse cell (i, j)'s surface for class cls at (x, z): the triangle pair Grid() draws.
+        float Coarse(size_t i, size_t j, int cls, float x, float z) const
+        {
+            const float x0 = lx[i], x1 = lx[i + 1], z0 = lz[j], z1 = lz[j + 1];
+            const float ha = s.Height(x0, z0, cls), hc = s.Height(x1, z0, cls);
+            const float hd = s.Height(x1, z1, cls), he = s.Height(x0, z1, cls);
+            const float u = std::clamp((x - x0) / (x1 - x0), 0.0f, 1.0f), v = std::clamp((z - z0) / (z1 - z0), 0.0f, 1.0f);
+            if (((i + j) & 1u) == 0)   // diagonal a-d
+                return u >= v ? ha + (hc - ha) * u + (hd - hc) * v : ha + (hd - he) * u + (he - ha) * v;
+            // diagonal c-e
+            return u + v <= 1.0f ? ha + (hc - ha) * u + (he - ha) * v : hd + (he - hd) * (1.0f - u) + (hc - hd) * (1.0f - v);
+        }
+        float Fine(size_t i, size_t j, float x, float z) const
+        {
+            const float b = s.st_->FineGroundBlend(x, z);
+            const float coarse = Coarse(i, j, G_ASPHALT, x, z);
+            if (b >= 1.0f) return coarse;
+            const float exact = s.st_->DriveY(x, z);
+            return exact + (coarse - exact) * b;
+        }
+        // Vertex at fine line (gx, gz) of class cls, on cell (i, j)'s surface (fine if refined, else coarse).
+        uint32_t Vert(size_t i, size_t j, int cls, int gx, int gz, float x, float z)
+        {
+            // Grid corners keep Grid()'s own vertex where the surface is the coarse one (shared with coarse cells).
+            const bool fine = Refined(i, j);
+            const bool corner = std::binary_search(ox.begin(), ox.end(), gx) && std::binary_search(oz.begin(), oz.end(), gz);
+            if (corner && (!fine || s.st_->FineGroundBlend(x, z) >= 1.0f))
+            {
+                const size_t ci = static_cast<size_t>(std::lower_bound(ox.begin(), ox.end(), gx) - ox.begin());
+                const size_t cj = static_cast<size_t>(std::lower_bound(oz.begin(), oz.end(), gz) - oz.begin());
+                return gridVert(ci, cj, cls);
+            }
+            const uint64_t key = ((static_cast<uint64_t>(gz) << 24) | static_cast<uint64_t>(gx)) * 3u + static_cast<uint64_t>(cls);
+            auto it = cache.find(key);
+            if (it != cache.end()) return it->second;
+            auto h = [&](float px, float pz) {
+                return fine ? Fine(i, j, px, pz) : Coarse(i, j, cls, px, pz);
+            };
+            const float e = 0.25f * kPuddleFineCell;
+            const V3 p{x, h(x, z), z};
+            V3 n{0, 1, 0};
+            if (fine)
+            {
+                const float dhx = (h(x + e, z) - h(x - e, z)) / (2 * e), dhz = (h(x, z + e) - h(x, z - e)) / (2 * e);
+                n = Normalize({-dhx, 1.0f, -dhz});
+            }
+            else
+            {   // as Grid() shades its own vertices: the class's analytic surface
+                const float ee = 0.05f;
+                const float dhx = (s.Height(x + ee, z, cls) - s.Height(x - ee, z, cls)) / (2 * ee);
+                const float dhz = (s.Height(x, z + ee, cls) - s.Height(x, z - ee, cls)) / (2 * ee);
+                n = Normalize({-dhx, 1.0f, -dhz});
+            }
+            const V3 T = Normalize(V3{1, 0, 0} - n * n.x);
+            const V3 B = Cross(T, n);
+            s.b_.material = cls == G_ASPHALT ? MAT_ASPHALT : MAT_DIRT;
+            s.b_.seed = Hash01(s.seed_, static_cast<uint64_t>(std::floor(x / 6.0f) + 1000), static_cast<uint64_t>(std::floor(z / 6.0f) + 1000));
+            const uint32_t id = s.b_.EmitUV(p, n, T, B, x, z);
+            cache.emplace(key, id);
+            return id;
+        }
+        uint32_t Sub(size_t i, size_t j, int cls, int a, int b)   // cell (i, j)'s sub-vertex (a, b), 0..k
+        {
+            return Vert(i, j, cls, ox[i] + a, oz[j] + b, At(lx, kx, i, a), At(lz, kz, j, b));
+        }
+        V3 Pos(uint32_t id) const
+        {
+            const float3& q = s.b_.mesh().vertices[id].pos;
+            return V3{q.x, q.y, q.z};
+        }
+        void Cell(size_t i, size_t j)
+        {
+            const V3 up{0, 1, 0};
+            for (int b = 0; b < kz[j]; ++b)
+                for (int a = 0; a < kx[i]; ++a)
+                {
+                    const uint32_t v00 = Sub(i, j, G_ASPHALT, a, b), v10 = Sub(i, j, G_ASPHALT, a + 1, b);
+                    const uint32_t v11 = Sub(i, j, G_ASPHALT, a + 1, b + 1), v01 = Sub(i, j, G_ASPHALT, a, b + 1);
+                    if (((a + b) & 1) == 0)
+                    {
+                        s.b_.Tri(v00, v10, v11, Pos(v00), Pos(v10), Pos(v11), up);
+                        s.b_.Tri(v00, v11, v01, Pos(v00), Pos(v11), Pos(v01), up);
+                    }
+                    else
+                    {
+                        s.b_.Tri(v00, v10, v01, Pos(v00), Pos(v10), Pos(v01), up);
+                        s.b_.Tri(v10, v11, v01, Pos(v10), Pos(v11), Pos(v01), up);
+                    }
+                    s.groundTris += 2;
+                }
+        }
+        // A coarse cell beside refined ones: a fan from its centre around its boundary, which takes the fine
+        // points of every edge shared with a refined cell.
+        void Fan(size_t i, size_t j, int cls)
+        {
+            std::vector<uint32_t> ring;
+            const int nxs = kx[i], nzs = kz[j];
+            ring.push_back(Sub(i, j, cls, 0, 0));
+            if (j > 0 && Refined(i, j - 1))
+                for (int a = 1; a < nxs; ++a) ring.push_back(Sub(i, j, cls, a, 0));
+            ring.push_back(Sub(i, j, cls, nxs, 0));
+            if (Refined(i + 1, j))
+                for (int b = 1; b < nzs; ++b) ring.push_back(Sub(i, j, cls, nxs, b));
+            ring.push_back(Sub(i, j, cls, nxs, nzs));
+            if (Refined(i, j + 1))
+                for (int a = nxs - 1; a > 0; --a) ring.push_back(Sub(i, j, cls, a, nzs));
+            ring.push_back(Sub(i, j, cls, 0, nzs));
+            if (i > 0 && Refined(i - 1, j))
+                for (int b = nzs - 1; b > 0; --b) ring.push_back(Sub(i, j, cls, 0, b));
+            // The centre: on both diagonals, so on the cell's surface whichever diagonal it uses.
+            const float xc = 0.5f * (lx[i] + lx[i + 1]), zc = 0.5f * (lz[j] + lz[j + 1]);
+            const V3 pc{xc, Coarse(i, j, cls, xc, zc), zc};
+            const float ee = 0.05f;
+            const V3 n = Normalize({-(s.Height(xc + ee, zc, cls) - s.Height(xc - ee, zc, cls)) / (2 * ee), 1.0f,
+                                    -(s.Height(xc, zc + ee, cls) - s.Height(xc, zc - ee, cls)) / (2 * ee)});
+            const V3 T = Normalize(V3{1, 0, 0} - n * n.x);
+            s.b_.material = cls == G_ASPHALT ? MAT_ASPHALT : MAT_DIRT;
+            s.b_.seed = Hash01(s.seed_, static_cast<uint64_t>(std::floor(xc / 6.0f) + 1000), static_cast<uint64_t>(std::floor(zc / 6.0f) + 1000));
+            const uint32_t c = s.b_.EmitUV(pc, n, T, Cross(T, n), xc, zc);
+            const V3 up{0, 1, 0};
+            for (size_t m = 0; m < ring.size(); ++m)
+            {
+                const uint32_t p0 = ring[m], p1 = ring[(m + 1) % ring.size()];
+                s.b_.Tri(c, p0, p1, pc, Pos(p0), Pos(p1), up);
+                ++s.groundTris;
+            }
+        }
+        // The boundary points of edge (i0, j0)-(i1, j1) (one grid step) for a cell of class cls on side (ci, cj):
+        // its two ends, plus the fine points if a refined cell lies on either side.
+        void EdgePoints(size_t i0, size_t j0, size_t i1, size_t j1, size_t ci, size_t cj, int cls, bool split,
+                        std::vector<uint32_t>& out)
+        {
+            out.clear();
+            const bool alongX = j0 == j1;
+            const int k = alongX ? kx[i0] : kz[j0];
+            const int steps = split ? k : 1;
+            for (int m = 0; m <= steps; ++m)
+            {
+                const int sub = split ? m : m * k;
+                const int gx = alongX ? ox[i0] + sub : ox[i0], gz = alongX ? oz[j0] : oz[j0] + sub;
+                const float x = alongX ? At(lx, kx, i0, sub) : lx[i0], z = alongX ? lz[j0] : At(lz, kz, j0, sub);
+                out.push_back(Vert(ci, cj, cls, gx, gz, x, z));
+            }
+            (void)i1;
+            (void)j1;
+        }
+    };
 
     // ------------------------------------------------------------------ skirts
     // Vertices are shared per class, so wherever two classes meet at different heights (the 7 cm raised verge,
@@ -426,7 +650,8 @@ private:
     // edge, the asphalt course; vertical, so the shader puts no snow on it. Where the two sides swap which is
     // higher along one edge, the edge splits at the crossing into two triangles facing opposite ways.
     template <class Vert>
-    void Skirts(const std::vector<float>& lx, const std::vector<float>& lz, const std::vector<int8_t>& cellCls, Vert& vert)
+    void Skirts(const std::vector<float>& lx, const std::vector<float>& lz, const std::vector<int8_t>& cellCls, Vert& vert,
+                FineBowls& fine)
     {
         constexpr float kSkirtMin = 0.0005f;   // smaller steps are float noise, not cracks
         const size_t nx = lx.size(), nz = lz.size();
@@ -458,8 +683,10 @@ private:
         };
         // Edge from grid vertex (i0, j0) to (i1, j1), between cells of class ca (on the -dir side) and cb (+dir).
         // `dir` is the horizontal unit vector across the edge from ca's cell to cb's cell; face index 0..3.
-        auto edge = [&](size_t i0, size_t j0, size_t i1, size_t j1, int ca, int cb, V3 dir, int face) {
-            const uint32_t a0 = vert(i0, j0, ca), a1 = vert(i1, j1, ca), b0 = vert(i0, j0, cb), b1 = vert(i1, j1, cb);
+        // One piece of such an edge between vertices a0-a1 (ca's side) and b0-b1 (cb's side); its ends share skirt
+        // vertices with the neighbouring edges of a run where share0 / share1 (at grid vertices (i0, j0) / (i1, j1)).
+        auto segment = [&](uint32_t a0, uint32_t a1, uint32_t b0, uint32_t b1, size_t i0, size_t j0, size_t i1, size_t j1,
+                           bool share0Grid, bool share1Grid, int ca, int cb, V3 dir, int face) {
             const V3 pa0 = P(a0), pa1 = P(a1), pb0 = P(b0), pb1 = P(b1);
             const float d0 = pa0.y - pb0.y, d1 = pa1.y - pb1.y;   // > 0: ca's side is higher
             if (std::max(std::fabs(d0), std::fabs(d1)) < kSkirtMin) return;
@@ -484,17 +711,34 @@ private:
             if (d0 * d1 >= 0.0f || std::fabs(d0) < kSkirtMin || std::fabs(d1) < kSkirtMin)
             {
                 const bool aHigh = d0 + d1 > 0.0f;
-                quad(aHigh, aHigh ? pa0 : pb0, aHigh ? pa1 : pb1, aHigh ? pb0 : pa0, aHigh ? pb1 : pa1, i0, j0, i1, j1, true, true);
+                quad(aHigh, aHigh ? pa0 : pb0, aHigh ? pa1 : pb1, aHigh ? pb0 : pa0, aHigh ? pb1 : pa1, i0, j0, i1, j1,
+                     share0Grid, share1Grid);
             }
             else
             {
                 // The sides cross: split at the point where they meet (both triangles share it, unshared).
                 const float t = d0 / (d0 - d1);
                 const V3 x = Lerp(pa0, pa1, t) + (Lerp(pb0, pb1, t) - Lerp(pa0, pa1, t)) * 0.5f;
-                quad(d0 > 0.0f, d0 > 0.0f ? pa0 : pb0, x, d0 > 0.0f ? pb0 : pa0, x, i0, j0, i1, j1, true, false);
-                quad(d1 > 0.0f, x, d1 > 0.0f ? pa1 : pb1, x, d1 > 0.0f ? pb1 : pa1, i0, j0, i1, j1, false, true);
+                quad(d0 > 0.0f, d0 > 0.0f ? pa0 : pb0, x, d0 > 0.0f ? pb0 : pa0, x, i0, j0, i1, j1, share0Grid, false);
+                quad(d1 > 0.0f, x, d1 > 0.0f ? pa1 : pb1, x, d1 > 0.0f ? pb1 : pa1, i0, j0, i1, j1, false, share1Grid);
             }
             skirtLength += Length(pa1 - pa0);
+        };
+        // Edge from grid vertex (i0, j0) to (i1, j1) between cell (ai, aj) of class ca and cell (bi, bj) of class cb.
+        // Beside a refined cell the edge is split at its fine points, so the skirt meets every ground vertex.
+        std::vector<uint32_t> ea, eb;
+        auto edge = [&](size_t i0, size_t j0, size_t i1, size_t j1, size_t ai, size_t aj, size_t bi, size_t bj, int ca,
+                        int cb, V3 dir, int face) {
+            if (!fine.Refined(ai, aj) && !fine.Refined(bi, bj))
+            {
+                segment(vert(i0, j0, ca), vert(i1, j1, ca), vert(i0, j0, cb), vert(i1, j1, cb), i0, j0, i1, j1, true, true,
+                        ca, cb, dir, face);
+                return;
+            }
+            fine.EdgePoints(i0, j0, i1, j1, ai, aj, ca, true, ea);
+            fine.EdgePoints(i0, j0, i1, j1, bi, bj, cb, true, eb);
+            for (size_t m = 0; m + 1 < ea.size(); ++m)
+                segment(ea[m], ea[m + 1], eb[m], eb[m + 1], i0, j0, i1, j1, m == 0, m + 2 == ea.size(), ca, cb, dir, face);
         };
         auto cls = [&](size_t i, size_t j) { return static_cast<int>(cellCls[j * (nx - 1) + i]); };
         // Edges along x at z = lz[j] (cells j-1 below, j above), then along z at x = lx[i].
@@ -502,13 +746,13 @@ private:
             for (size_t i = 0; i + 1 < nx; ++i)
             {
                 const int ca = cls(i, j - 1), cb = cls(i, j);
-                if (ca >= 0 && cb >= 0 && ca != cb) edge(i, j, i + 1, j, ca, cb, {0, 0, 1}, 0);
+                if (ca >= 0 && cb >= 0 && ca != cb) edge(i, j, i + 1, j, i, j - 1, i, j, ca, cb, {0, 0, 1}, 0);
             }
         for (size_t i = 1; i + 1 < nx; ++i)
             for (size_t j = 0; j + 1 < nz; ++j)
             {
                 const int ca = cls(i - 1, j), cb = cls(i, j);
-                if (ca >= 0 && cb >= 0 && ca != cb) edge(i, j, i, j + 1, ca, cb, {1, 0, 0}, 1);
+                if (ca >= 0 && cb >= 0 && ca != cb) edge(i, j, i, j + 1, i - 1, j, i, j, ca, cb, {1, 0, 0}, 1);
             }
     }
 

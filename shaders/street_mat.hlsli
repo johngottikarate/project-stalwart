@@ -9,7 +9,7 @@
 //   0 ploughed bank or pile: late-winter snow grey with grit and soot, dirtiest at the bottom (thrown up by wheels
 //     and the plough), with faint melt-and-refreeze layers and a lumpy crust;
 //   1 trodden path: compacted, brownish, polished where feet land;
-//   2 standing water in a settled dip: dark and mirror-like with a slight ripple;
+//   2 standing water in a settled dip: a 2 % water coat (MaterialSpecular) over the dip's own wet asphalt, ripple;
 //   3 icicles: clear ice, bluish where thick.
 #ifndef STALWART_STREET_MAT_HLSLI
 #define STALWART_STREET_MAT_HLSLI
@@ -45,6 +45,24 @@ void ShadePaintedMetal(PixelIn pin, inout float3 albedo, inout float rough, inou
     N = BumpNormal(N, pin.T, pin.B, d / e * smoothstep(0.7, 0.86, chip), 0.004);
 }
 
+// Dry asphalt albedo of the carriageway at world xz, as scene.hlsl shades MAT_ASPHALT (scan x tint, macro variation),
+// times the standing-water darkening of weathering.hlsli's road puddles (0.35). The wet factor is left to ApplyWetness.
+static const float STREET_SUBMERGED = 0.35;
+float3 StreetSubmergedAsphalt(float2 xz)
+{
+    StructuredBuffer<MaterialGPU> mats = ResourceDescriptorHeap[SLOT_MATERIALS];
+    MaterialGPU m = mats[MAT_ASPHALT];
+    float3 alb = m.tint;
+    if (m.texSet >= 0)
+    {
+        Texture2D<float4> tAlb = ResourceDescriptorHeap[NonUniformResourceIndex(SLOT_TEXSET_BASE + 3u * uint(m.texSet))];
+        alb *= tAlb.Sample(sWrap, float2(xz.x, -xz.y) / max(m.tileMeters, 0.01)).rgb;
+    }
+    float mv = Fbm(xz * 0.045 + 7.0, 3);
+    alb *= lerp(0.8, 1.12, mv) * lerp(1.0, 0.85, Reveal(0.3 + 0.5 * VNoise(xz * 0.3), 0.3) * 0.6);
+    return alb * STREET_SUBMERGED;
+}
+
 void ShadeSnowKind(PixelIn pin, inout float3 albedo, inout float rough, inout float metal, inout float3 N)
 {
     float2 xz = pin.wpos.xz;
@@ -52,8 +70,12 @@ void ShadeSnowKind(PixelIn pin, inout float3 albedo, inout float rough, inout fl
     int kind = (int)round(pin.extra.y);
     metal = 0.0;
     if (kind == 2)
-    {   // standing water
-        albedo = float3(0.018, 0.019, 0.02);
+    {   // standing water: MaterialSpecular puts the water coat (f0 0.02) on top. At near-normal view ~98 % of the light
+        // goes through it, so the base layer is the dip's own asphalt, sampled from the road's scan at the same world
+        // position (the road's uv is world xz), with the road's macro variation. It is darkened as weathering.hlsli
+        // darkens the road's procedural puddles: ApplyWetness applies the wet factor (Porosity(MAT_SNOW) =
+        // Porosity(MAT_ASPHALT)), and here the standing-water x0.35. The ground runs on under the water without a seam.
+        albedo = StreetSubmergedAsphalt(xz);
         rough = 0.03;
         float rip = VNoise(xz * 7.0 + g.time * 0.25) - 0.5;
         N = normalize(pin.Ng + float3(rip, 0, -rip) * 0.02);

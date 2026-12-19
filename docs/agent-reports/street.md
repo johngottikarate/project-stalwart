@@ -264,15 +264,105 @@ Results: `streettest` 95 checks, 0 failed. `build-puddle-planes` 0 warnings. `ru
 **Task log:** 2026-12-18 12:01 CT · claude-3 · street · PuddlePlane per water disc from the mesh's own record, readable stable
 ids (`entrance_2_approach`), streettest §11 · 95/95 checks, run_tests 19/19, radius and level mutations both caught
 
+## 10. Puddles up close: settled bowls, a smooth shoreline, the road under the water (2026-12-18, claude-3, branch `street/puddle-closeup`)
+
+**Problem** (owner sign-off pack, `review/owner-signoff-2026-12-18/ppr-walk`, frames 10-23): the hero puddle's edge was a
+polygon, and from frame 17 the water was an even, textureless near-black patch. Measuring it (streettest probe, 16 rays)
+showed two causes, not one. (1) The edge you saw was partly the 20-gon water disc and partly the 1 m ground grid cutting
+the water: on the uphill side of the drive's cross-fall the meshed ground stood up to 28 mm above the water inside the
+disc, so straight 1 m triangle edges drew the shore. (2) On the downhill side the analytic dip never rose back to the
+water level (rays 248-293 deg found no shore within 2 r): physically the water would drain, and the disc's edge floated
+over lower ground. A finer disc alone would have fixed neither.
+
+**Sources** (gate: before the code):
+- FAA PAVEAIR, *Depression* (asphalt distress): https://faapaveair.faa.gov/Help/Documents/description38.htm. A
+  depression is a local area slightly lower than the pavement around it, from settlement; light ones go unnoticed until
+  rain fills them and form a "birdbath". So a water dip is a settled bowl that holds water, and the water level must
+  stay below the bowl's lowest rim (otherwise it drains). Same text on the Indiana DOT PCI pages:
+  https://www.in.gov/indot/div/aviation/pavement-inspection%5Cpci-review%5Cdistresses-ac%5Cdepression.html
+- ASBA, *Birdbaths* (rev. 2023): https://cdn.ymaws.com/sportsbuilders.org/resource/resmgr/position_papers/position_tennis/revised-2023/birdbaths%2C_rev_2023.pdf.
+  A birdbath is standing water over 2 mm deep after drainage stops: real ones are millimetres to a few centimetres
+  deep. Ours fill 55 % of a 3-4.5 cm bowl at most (8-20 mm), capped 3 mm under the spill height.
+- Fresnel at normal incidence, R = ((n - 1) / (n + 1))^2 with n = 1.33 for water: 0.020
+  (https://en.wikipedia.org/wiki/Fresnel_equations, https://en.wikipedia.org/wiki/Optical_properties_of_water_and_ice).
+  Looking down at a puddle, 2 % is reflected and ~98 % reaches the bottom, so the bottom must be drawn: the water is
+  a 2 % coat over the dip's own asphalt, not an opaque black.
+- Lekner & Dorf, *Why some things are darker when wet*, Applied Optics 27(7), 1988
+  (https://opg.optica.org/abstract.cfm?URI=ao-27-7-1278, PDF https://www.wgtn.ac.nz/scps/staff/pdf/darkerwhenwet.pdf):
+  light scattered by the bottom is partly totally internally reflected at the water-air surface and absorbed on the
+  next bounce, so a submerged rough surface keeps its texture but is darker. Their model gives about 0.4 x for an
+  albedo-0.1 surface. We use the factors the road's own procedural puddles already use (weathering.hlsli: wet x0.62,
+  standing water x0.35), so the two kinds of puddle match; that is darker than Lekner-Dorf's single-layer estimate,
+  which leaves the reflection dominant at night.
+- Night puddle photography (digital-photography-school, *Using rain puddles to create unique reflection photos*:
+  https://digital-photography-school.com/using-rain-puddles-to-create-unique-reflection-photos/; Markus Hagner,
+  *How to use rain puddle reflections*: https://markus-hagner-photography.com/how-to-use-rain-puddle-reflections-for-creative-street-photography/):
+  shallow puddles show the ground through the water (cameras even focus on it), dark asphalt makes the reflection the
+  brightest thing in the frame, and shallow flat-bottomed puddles give the cleanest reflections. That is the target:
+  the reflection reads first and the asphalt grain continues under it.
+
+**What changed:**
+- `street.h` / `street_plan.cpp`: a water dip is a settled **bowl** with a natural outline. Its radius follows
+  `PuddleShape` (harmonics k = 2..4, amplitudes 5-10 %, 3-6 %, 1.5-3.5 %, seeded by splitmix64 from the centre's
+  bits). Toward its centre the bowl also loses the road's fall (`DipDrop`: `(design - designC) (1 - q)^2`), so its
+  floor is level and it holds water on the cross-fall. `FinishStreetPlan` sets the water `level` to 55 % of the depth
+  or 3 mm below the spill height (the lowest of the highest ground along 360 rays), whichever is lower, and samples the
+  water's hidden rim (where the bowl is 1.5 mm above the water) at 2048 angles; `Dip::RimR` interpolates them.
+- `street_build.cpp` `Puddles`: the water is a fan out to that rim, with `PolarSegments(rim, 0.5 mm)` vertices
+  (120-176 per puddle, measured chord error 0.48-0.50 mm). PuddlePlane radius = the farthest stored rim vertex.
+- `scenery.cpp` `Ground::FineBowls`: asphalt cells over a bowl are cut into 5 cm cells. Inside q < 0.6 the height is
+  exactly `StreetPlan::DriveY` (the function the level and rim came from); from q > 0.95 it is the coarse cell's own
+  two triangles, blended between. Coarse cells beside them are fanned from their centre through the shared fine
+  vertices. The centre lies on the diagonal, so each fan triangle lies in the plane of one of the cell's two
+  triangles: the same surface, no T-junction. Skirts on class seams split at the same points.
+- `street_mat.hlsli` kind 2: the base layer is the road's asphalt scan sampled at the same world xz (the road's uv
+  is world xz, 3 m tile), with the road's macro variation, x0.35 for standing water. ApplyWetness then applies the wet
+  x0.62 as on the road (Porosity(MAT_SNOW) = Porosity(MAT_ASPHALT) = 1). The still-water coat, StillWater and
+  PprWaterWeight are unchanged.
+- No damp margin (optional item 4): the bowl's ground near the shore is the road's asphalt, which ApplyWetness
+  already darkens as wet.
+
+**Verification:**
+- streettest §11, new checks per puddle: every rim vertex on `RimR` (1e-4 m); chord error <= 0.5 mm; the meshed
+  ground (or a curb stone) at least 0.5 mm above the water at every rim vertex and chord midpoint (no floating edge,
+  no drain); **the meshed shoreline along 720 rays within 2 mm of the bowl's analytic contour** wherever that is on the
+  carriageway (the 1 m grid was off by up to 0.3 m); radius = farthest rim vertex. Results: hero 164 rim vertices,
+  chord 0.497 mm, rim 1.5 mm under, shore 1.24 mm; worst over the five puddles: shore 1.99 mm (street_gutter), chord
+  0.500 mm (puddle_3). 99/99 checks.
+- scenerytest: 0 T-junctions, 0 missing seams (was 712 T-junctions before the transition fans). Asphalt triangles
+  14,379 -> 99,939 (+85.6k over five bowls); seam spans 3448 -> 4320 and height steps 482 -> 610 only because the
+  split edges count as more spans; the step-cover check passes.
+- Before/after (main 8b352e4 vs this branch, `--ppr entrance_2_approach --time 10.5`, 1600 x 900): walk frames
+  10, 17, 21, 23 (`review/puddle-closeup/sheet_walk.png`), a second angle from the west and a low 0.55 m eye
+  (`sheet_angles.png`). The rim is a smooth, lobed curve at every distance; the cracks and aggregate run on under the
+  water; the reflection is unchanged where PPR has a source.
+- Timing (perfab, 3840 x 2160, 5 interleaved idle-gated runs, `--ppr entrance_2_approach`, medians of "passes
+  total"): street_overview 7.196 -> 7.179 ms, entrance_approach 6.200 -> 6.139 ms, street_parking 6.572 -> 6.318 ms.
+  All three deltas (-0.02 to -0.25 ms) are inside the run spread (0.34-0.67 ms): no measurable cost for the +85.6k
+  triangles. Raw: `review/puddle-closeup/perf_ab.json`.
+- Mutation self-check (each applied alone, rebuilt, reverted): rim rise -2 mm -> "water rim not under the ground"
+  (-2.01 mm); fan for 4 mm chords -> "chord error over 0.5 mm" (60 vertices, 3.70 mm); no fine ground -> "rim not
+  under the ground" and "meshed shoreline off ... 272.5 mm"; PuddlePlane radius x0.99 -> "water vertex outside every
+  PuddlePlane: 54" and "radius is not the fan's farthest vertex". All caught.
+- Misses: the hero puddle is smaller. The spill cap lowers its level by 5 mm (-0.0100 -> -0.0151) and the visible
+  water reaches 0.6-1.0 m from the centre (the old disc drew 1.2 m, part of it hidden by the ground). Up close, the
+  water reads as dark wet asphalt with a faint reflection where PPR falls back to the sky, not as a black hole; whether
+  the owner wants it darker is a look decision (the x0.35 factor).
+
+**Task log:** 2026-12-18 6:40 PM CT · claude-3 · street · puddles up close: settled level-floored bowls with natural
+lobed outlines, 5 cm ground over them (watertight fans), hidden chord-bounded water rim, wet asphalt under the water ·
+streettest 99/99 (meshed shore within 2 mm of the contour), scenerytest 0 T-junctions, run_tests 20/20
+
 ## Ingenuity
 
-- **Reuse:** the route is data, not just meshes. `StreetPlan` (`street_plan.cpp`) answers the ground height at any point analytically, and the plan emits `layoutPaths` for the car, the refuse truck and the walk to `entrance_2`, with steps and slopes, plus `layoutBoxes` for the bays, bin pad, turning area and 30 `snow_store` piles. `layoutcheck` already reads them. The same paths are ready-made routes for courtyard-life cars (scenery track), a snowplough or traffic system, and the `snow_store` boxes say where a snow-accumulation system should pile cleared snow (physics/weather, HANDOFF "Snow that actually builds up"). The ground skirts (`Ground::Skirts` in `scenery.cpp`) are built from the grid's own vertex cache, so the list of class-border edges with their two heights is a ready map of every ground ledge: physics can use it as collision ledges, layoutcheck as trip edges, and a snow or water system as the line where drift and run-off stop. The `PuddlePlane` records (§9) are the street's water discs: the same record drives the water mesh, the PPR mirror plane and its finite-disc test. Later it can also give tyre-splash and ripple spots, the boundary where snow melts into the water, and a footstep "wet" query, without searching the mesh.
-- **Shortcut:** avoided using the body or lane width as the vehicle path. The bands include off-tracking at the actual turn radius: 1.611 m + 0.63 m + 2 × 0.2 m = 2.7 m for the VAZ-2101 and 3.8 m for the GAZ-53 truck, which is what QA's failure exposed. Taken on purpose: the GAZ-53A and VAZ-2101 turning radii are derived, not sourced (S6, S7). The truck path breaks if the real outer radius is above about 8 m, because the band would then clip the north fillet. The 1.5 % drive cross-fall is below the norm, deliberately, as on real old courtyard drives. Avoided for the verge edge: hiding the 7 cm step only with curb stones, which failed wherever a stone tipped or cracked; the skirt closes it in the ground itself. Where it breaks: the skirt is one material per edge (soil, S15), so a concrete-haunched kerb (S16) would need a material swap, and it is flat, with no crumbled soil lip. Puddle planes (§9): the hero disc is picked as "the listed puddle nearest the door". Where it breaks: if a config puts another puddle nearer the door, that one takes the `entrance_2_approach` id and the hero moves with it. `streettest` only checks that the id stays on the nearest disc. Each plane is also one flat disc at a single level; a real puddle's outline follows the settled asphalt, so the mirror reaches exactly to the drawn circle and not to a ragged shoreline.
-- **How did they:** the drainage is real geometry. The gutter sags 6 cm between inlets about 26 m apart (about 5 ‰), and the 19 storm inlets sit exactly at the profile's low points, which `streettest` checks (95/95 since the puddle checks in §9). The accessible crossing measures 3.7 % along and 2.3 % across on the built mesh, not on paper. The ground has no hole anywhere along 278 m of height steps: `scenerytest` samples them every 2 mm and finds 0 of 139,115 samples open (12 exposed runs with the stones alone), for 622 triangles. The puddle records are checked against the built mesh, not against the plan: exact float level, rim within 0.1 mm, centroid within 1 mm, and a mutation of either field fails the test.
+- **Reuse:** the route is data, not just meshes. `StreetPlan` (`street_plan.cpp`) answers the ground height at any point analytically, and the plan emits `layoutPaths` for the car, the refuse truck and the walk to `entrance_2`, with steps and slopes, plus `layoutBoxes` for the bays, bin pad, turning area and 30 `snow_store` piles. `layoutcheck` already reads them. The same paths are ready-made routes for courtyard-life cars (scenery track), a snowplough or traffic system, and the `snow_store` boxes say where a snow-accumulation system should pile cleared snow (physics/weather, HANDOFF "Snow that actually builds up"). The ground skirts (`Ground::Skirts` in `scenery.cpp`) are built from the grid's own vertex cache, so the list of class-border edges with their two heights is a ready map of every ground ledge: physics can use it as collision ledges, layoutcheck as trip edges, and a snow or water system as the line where drift and run-off stop. The `PuddlePlane` records (§9) are the street's water discs: the same record drives the water mesh, the PPR mirror plane and its finite-disc test. Later it can also give tyre-splash and ripple spots, the boundary where snow melts into the water, and a footstep "wet" query, without searching the mesh. The puddle bowls (§10) are one analytic function (`StreetPlan::DriveY`) that sets the water level (spill height), the hidden water rim, the fine ground mesh and the streettest shoreline check, and the kind 2 shader reuses the road's own asphalt scan and wet model, so one change fixed the geometry, the PPR bound and the look together.
+- **Shortcut:** avoided using the body or lane width as the vehicle path. The bands include off-tracking at the actual turn radius: 1.611 m + 0.63 m + 2 × 0.2 m = 2.7 m for the VAZ-2101 and 3.8 m for the GAZ-53 truck, which is what QA's failure exposed. Taken on purpose: the GAZ-53A and VAZ-2101 turning radii are derived, not sourced (S6, S7). The truck path breaks if the real outer radius is above about 8 m, because the band would then clip the north fillet. The 1.5 % drive cross-fall is below the norm, deliberately, as on real old courtyard drives. Avoided for the verge edge: hiding the 7 cm step only with curb stones, which failed wherever a stone tipped or cracked; the skirt closes it in the ground itself. Where it breaks: the skirt is one material per edge (soil, S15), so a concrete-haunched kerb (S16) would need a material swap, and it is flat, with no crumbled soil lip. Puddle planes (§9): the hero disc is picked as "the listed puddle nearest the door". Where it breaks: if a config puts another puddle nearer the door, that one takes the `entrance_2_approach` id and the hero moves with it. `streettest` only checks that the id stays on the nearest disc. Each plane is also one flat disc at a single level; a real puddle's outline follows the settled asphalt, so the mirror reaches exactly to the drawn circle and not to a ragged shoreline. Puddle bowls (§10): the bowl's floor is levelled toward the centre's design height, a modelling choice, not measured settlement. Where it breaks: a puddle on a steep slope (fall x radius above the bowl depth) gets a small, spill-limited level, and the fine 5 cm ground costs 85.6k triangles for five puddles; ten times more puddles would want a graded mesh. Under the water the asphalt is the road's scan at x0.35: up close it reads as dark wet asphalt, and real puddles with silt or leaves on the bottom would look different.
+- **How did they:** the drainage is real geometry. The gutter sags 6 cm between inlets about 26 m apart (about 5 ‰), and the 19 storm inlets sit exactly at the profile's low points, which `streettest` checks (95/95 since the puddle checks in §9). The accessible crossing measures 3.7 % along and 2.3 % across on the built mesh, not on paper. The ground has no hole anywhere along 278 m of height steps: `scenerytest` samples them every 2 mm and finds 0 of 139,115 samples open (12 exposed runs with the stones alone), for 622 triangles. The puddle records are checked against the built mesh, not against the plan: exact float level, rim within 0.1 mm, centroid within 1 mm, and a mutation of either field fails the test. The puddle shorelines (§10) are checked on the built mesh along 720 rays: within 2 mm of the bowl's contour (the 1 m grid was 0.3 m off), with 0 T-junctions in the ground.
 
 ## Restart point
 
 Done. Nothing is half-edited. If more work is needed:
+- Puddles up close (§10) are committed locally on `street/puddle-closeup` (`../stalwart-puddle-closeup`), not pushed. Captures and timing are in `review/puddle-closeup/` in the shared tree. Verify with `cmd //c "tools\\build.cmd build-puddle"` and `python -I tools/run_tests.py build-puddle`.
 - Puddle planes (§9) are committed locally on `street/puddle-planes` (`../stalwart-puddle-planes`), not pushed. The coordinator still has to run the byte-identical lookdiff.
 - Verge skirts (§8.1) are committed on `street/verge-skirt` (on top of PR #27's two commits), not pushed. To verify:
   `cmd //c "tools\\build.cmd build-verge"`, then `./build-verge/scenerytest.exe --strict-seams` must show 0 exposed

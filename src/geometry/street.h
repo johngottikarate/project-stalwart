@@ -25,6 +25,31 @@
 
 namespace sw::geo {
 
+// Settled water dips ("birdbaths", street.md): the bowl's radius wanders with the angle, r(theta) = r S(theta),
+// S = 1 + sum_k a_k cos(k theta + phi_k) for k = 2..4 (lobes a third to a half of the rim), seeded from the dip's
+// position so it does not change with its id. The water's shoreline is where the bowl meets the water level, so the
+// lobes become the puddle's outline.
+struct PuddleShape
+{
+    static constexpr int kHarmonics = 3;
+    float amp[kHarmonics] = {};
+    float phase[kHarmonics] = {};
+    float S(float theta) const;
+    float MaxS() const;
+};
+PuddleShape PuddleShapeFor(V3 centre);
+
+// Polar curves r(theta) about a centre: the largest distance of the curve from the chords of an n-vertex polygon
+// on it (8 samples per chord), and the smallest n (a multiple of 4) that keeps it within maxError.
+float PolarChordError(const std::function<float(float)>& R, int n);
+int PolarSegments(const std::function<float(float)>& R, float maxError);
+constexpr float kPuddleChordError = 0.0005f;  // 0.5 mm: a pixel at 1600 x 900, 60 deg FOV is 0.5 mm at 0.39 m and
+                                              // 2.2 mm at the nearest ground a 1.7 m eye sees (1.7 m away)
+constexpr float kPuddleRimRise = 0.0015f;     // the water mesh ends where the bowl is this far above the water
+constexpr float kPuddleFineCell = 0.05f;      // ground grid cell over a water bowl (scenery.cpp)
+constexpr float kPuddleSmoothQIn = 0.6f;      // ground is the exact bowl inside q = (rho / r S)^2 < this,
+constexpr float kPuddleSmoothQOut = 0.95f;    // the coarse grid's surface beyond this (scenery.cpp)
+
 struct StreetPlan
 {
     bool enabled = false;
@@ -94,7 +119,18 @@ struct StreetPlan
     struct Pile { std::string name; V3 a, b; float width = 1.5f, height = 0.6f; bool corner = false; };
     std::vector<Pile> snow;                  // ploughed banks (a-b along the bank) and corner piles (a = centre)
     // id names a water dip for SceneGeometry::PuddlePlane: stable for the same data/scene.cfg (FinishStreetPlan).
-    struct Dip { V3 c; float r = 1.5f, depth = 0.035f; bool water = true; std::string id; };
+    // Water dips also carry their bowl shape, the design height at the centre (the bowl's floor is levelled toward
+    // it), the water level (FinishStreetPlan: below the bowl's spill height) and the hidden rim of the water mesh
+    // (where the bowl is kPuddleRimRise above the water), sampled at kRimSamples angles; RimR interpolates them.
+    struct Dip
+    {
+        V3 c; float r = 1.5f, depth = 0.035f; bool water = true; std::string id;
+        PuddleShape shape; float designC = 0, level = 0;
+        std::vector<float> rim;
+        static constexpr int kRimSamples = 2048;
+        float RimR(float theta) const;   // periodic Catmull-Rom through rim
+        float Q(float x, float z) const; // (rho / r S(theta))^2
+    };
     std::vector<Dip> dips;                   // settled asphalt (puddle where water = true)
     struct Patch { V3 c; float hx = 1, hz = 1, yawDeg = 0; };
     std::vector<Patch> patches;              // asphalt repairs (thin raised boxes)
@@ -134,7 +170,14 @@ struct StreetPlan
     float Drop(float x, float z) const;                   // dropped-curb field (m)
     float SidewalkY(float x, float z) const;              // top of a sidewalk at (x, z)
     float CurbTopY(float x, float z, int type) const;     // top of a curb stone centred at (x, z)
-    float DipDepth(float x, float z) const;
+    float DipDepth(float x, float z) const;              // depression below the design surface
+    float WaterShore(const Dip& d, float theta, float rise = 0) const;   // first rho where DriveY >= level + rise
+    // Ground grid over water bowls (scenery.cpp): whether a cell needs the fine grid, and the blend from the exact
+    // bowl (0) to the coarse grid's surface (1) at (x, z).
+    bool NeedsFineGround(const Area& cell) const;
+    float FineGroundBlend(float x, float z) const;
+private:
+    float DipDrop(float x, float z, float design) const;
 };
 
 // Lays out the street from [street] and the main block (blocks[0]); `ground` is the extent of the ground grid
