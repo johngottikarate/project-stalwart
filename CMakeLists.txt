@@ -43,6 +43,10 @@ foreach(tool ${SW_TOOLS})
   get_filename_component(tname ${tool} NAME_WE)
   add_executable(${tname} ${tool})
   target_link_libraries(${tname} PRIVATE stalwart_core)
+  if(tname STREQUAL "bctest")
+    target_sources(bctest PRIVATE src/engine/tex_cache.cpp src/engine/image_io.cpp src/engine/log.cpp)
+    target_link_libraries(bctest PRIVATE windowscodecs ole32)
+  endif()
 endforeach()
 
 # ---------------- Shaders (DXC from the Windows SDK) ----------------

@@ -16,6 +16,29 @@ struct TextureData
 
     uint32_t MipWidth(size_t level) const  { return width  >> level ? width  >> level : 1u; }
     uint32_t MipHeight(size_t level) const { return height >> level ? height >> level : 1u; }
+
+    uint32_t BlockBytes() const
+    {
+        switch (format)
+        {
+        case DXGI_FORMAT_BC4_UNORM: return 8;
+        case DXGI_FORMAT_BC5_UNORM: return 16;
+        default: return 0;
+        }
+    }
+
+    size_t MipPitch(size_t level) const
+    {
+        const uint32_t block = BlockBytes();
+        return block ? size_t((MipWidth(level) + 3) / 4) * block : size_t(MipWidth(level)) * bytesPerPixel;
+    }
+
+    uint32_t MipRows(size_t level) const
+    {
+        return BlockBytes() ? (MipHeight(level) + 3) / 4 : MipHeight(level);
+    }
+
+    size_t MipBytes(size_t level) const { return MipPitch(level) * MipRows(level); }
 };
 
 enum class TexEncoding

@@ -154,7 +154,7 @@ fs::path FindProjectRoot(const fs::path& start)
     Fail("could not find data/scene.cfg in " + Narrow(start.wstring()) + " or any parent folder");
 }
 
-// Loads every texture set's maps (texset_shared.h: albedo, normal, arm, height) and the sky HDR on worker threads.
+// Loads texture-set maps and the sky HDR on worker threads. Normal and height mips are encoded on a cache miss.
 // Each image comes from the decoded-texture cache (<exe dir>/texcache, tex_cache.h) when it holds a copy for this exact
 // source, else it is decoded and its mip chain written there for the next run. A set without a height map gets a
 // 1x1 mid-grey one (0.5: the scan's mean plane), so every set has all TEXSET_MAPS maps.
@@ -250,14 +250,31 @@ private:
                     cached_[i] = 2;
                     continue;
                 }
-                const TexCacheKey key = MakeTexCacheKey(cacheDir_, job.path, job.hdr ? 3u : static_cast<uint32_t>(job.enc));
+                constexpr DXGI_FORMAT scanFormats[TEXSET_MAPS] = {
+                    DXGI_FORMAT_UNKNOWN,
+#if defined(TEXSET_STEREOGRAPHIC_NORMALS)
+                    DXGI_FORMAT_BC5_UNORM,
+#else
+                    DXGI_FORMAT_UNKNOWN,
+#endif
+                    DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_BC4_UNORM
+                };
+                const DXGI_FORMAT output = job.hdr ? DXGI_FORMAT_UNKNOWN : scanFormats[i % TEXSET_MAPS];
+                const TexCacheKey key = MakeTexCacheKey(cacheDir_, job.path,
+                    job.hdr ? 3u : static_cast<uint32_t>(job.enc), output);
                 const char* how = "cache";
                 if (ReadTexCache(key, results_[i]))
                     cached_[i] = 1;
                 else
                 {
                     results_[i] = job.hdr ? LoadRadianceHdr(job.path.wstring()) : LoadPngTexture(job.path.wstring(), job.enc);
-                    how = WriteTexCache(key, results_[i]) ? "decoded, cached" : "decoded (cache write failed)";
+                    if (output != DXGI_FORMAT_UNKNOWN)
+                    {
+                        if ((results_[i].width % 4) != 0 || (results_[i].height % 4) != 0)
+                            Fail("BC scan dimensions must be multiples of four: " + Narrow(job.path.wstring()));
+                        results_[i] = EncodeScanTexture(results_[i], output);
+                    }
+                    how = WriteTexCache(key, results_[i]) ? "built cache" : "built (cache write failed)";
                 }
                 Log("  %s: %ux%u, %zu mips, %s, %.0f ms", Narrow(job.path.filename().wstring()).c_str(), results_[i].width,
                     results_[i].height, results_[i].mips.size(), how, (NowSeconds() - t) * 1000.0);

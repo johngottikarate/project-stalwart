@@ -6,7 +6,7 @@
 // The pieces:
 //   - Slots: set s, map k lives at descriptor slot TexSetSlot(s, k) = SLOT_TEXSET_BASE + 4 s + k, for s < TEXSET_MAX.
 //     Maps: albedo (sRGB), normal (OpenGL: +green = +bitangent), arm (ambient occlusion, roughness, metal) and height
-//     (R16_UNORM, 0.5 = the scan's mean plane where the scan ships no height). A set the engine did not load keeps the
+//     (BC4_UNORM, 0.5 = the scan's mean plane where the scan ships no height). A set the engine did not load keeps the
 //     null SRV every slot starts with, so an out-of-range set reads 0 instead of another set's texels.
 //   - ScanUv: per-object variation of a scan from the seed every vertex already carries (Vertex.seed). Eight
 //     orientations (four quarter turns, each optionally mirrored) and an offset, so neighbouring panels, cars and snow
@@ -25,9 +25,10 @@
 #define TEXSET_MAX         32u   // the most sets [textures] may list (set0 .. set31)
 #define TEXSET_MAPS        4u
 #define TEXMAP_ALBEDO      0u    // R8G8B8A8_UNORM_SRGB, from <set>_diff_2k.png
-#define TEXMAP_NORMAL      1u    // R8G8B8A8_UNORM, from <set>_nor_gl_2k.png (OpenGL convention)
+#define TEXSET_STEREOGRAPHIC_NORMALS 1 // paired BC5 encoder and shader projection
+#define TEXMAP_NORMAL      1u    // BC5_UNORM stereographic normal, from <set>_nor_gl_2k.png
 #define TEXMAP_ARM         2u    // R8G8B8A8_UNORM, from <set>_arm_2k.png: r ambient occlusion, g roughness, b metal
-#define TEXMAP_HEIGHT      3u    // R16_UNORM, first channel of <set>_disp_2k.png; a 1x1 0.5 texel where there is none
+#define TEXMAP_HEIGHT      3u    // BC4_UNORM from <set>_disp_2k.png; R16 flat 0.5 placeholder if absent
 #define SLOT_TEXSET_END    (SLOT_TEXSET_BASE + TEXSET_MAPS * TEXSET_MAX)   // 160: shader_shared.h SLOT_COUNT
 
 // Set ids: the [textures] setN keys in data/scene.cfg, in order. MaterialGPU.texSet holds one of these or -1.
