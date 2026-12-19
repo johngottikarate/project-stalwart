@@ -14,6 +14,8 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "review"))
 from swreview import read_png, render
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gpu_lock  # noqa: E402
 
 
 CIRCUITS = ("hero", "living", "street", "stairwell")
@@ -55,34 +57,14 @@ def gpu_clients():
 
 @contextmanager
 def gpu_batch(marker, name):
+    # The one GPU lock (tools/gpu_lock.py): re-entrant for the process tree that holds GPU_BUSY, so running this under
+    # `gpu_lock.py run` cannot deadlock. Hang guard (owner, 2026-12-18): after STALWART_GPU_MAX_WAIT_MIN (default 30)
+    # it names the blocker and exits 3, so a background run ends and its owner is notified. --out resumes the run.
     if marker is None:
         yield
         return
-    token = f"codex-switch {os.getpid()} {name}\n"
-    # Hang guard (owner, 2026-12-18): a wait that never ends is a failure. After STALWART_GPU_MAX_WAIT_MIN (default
-    # 30) name the blocker and exit 3, so a background run ends and its owner is notified. --out resumes the run.
-    limit_min = float(os.environ.get("STALWART_GPU_MAX_WAIT_MIN", "30"))
-    since = time.time()
-    while True:
-        if time.time() - since > limit_min * 60.0:
-            held = marker.read_text(encoding="utf-8", errors="replace").strip() if marker.exists() else "none"
-            print(f"STALLED: waited over {limit_min:g} min for the GPU ({name}); GPU_BUSY: {held}; "
-                  f"other clients: {sorted(gpu_clients())}. Exit 3; rerun with the same --out to resume.", flush=True)
-            sys.exit(3)
-        if not marker.exists() and not gpu_clients():
-            try:
-                with marker.open("x", encoding="utf-8") as lock:
-                    lock.write(token)
-                break
-            except FileExistsError:
-                pass
-        print(f"Waiting for GPU: {name}", flush=True)
-        time.sleep(10)
-    try:
+    with gpu_lock.hold(marker, f"rendertest {name}", busy=lambda: sorted(gpu_clients())):
         yield
-    finally:
-        if marker.exists() and marker.read_text(encoding="utf-8") == token:
-            marker.unlink()
 
 
 def sha256(path):

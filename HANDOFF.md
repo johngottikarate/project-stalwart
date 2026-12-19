@@ -176,6 +176,8 @@ and tell every track. Reports are in `docs/agent-reports/<track>.md`.
 
 ## Restart point
 
+**GPU lock (claude-1, 2026-12-19 5:40 AM CT).** claude-3's snow timing deadlocked: its own shell lock wrote `GPU_BUSY`, and the `perfab.py` inside waited 30 min on that marker and stalled with nothing timed. Fixed with one lock for everyone, `tools/gpu_lock.py` (`run`, `status`, `--selftest` in CI): the holder's marker text goes into `STALWART_GPU_TOKEN`, so tools inside the wrapper treat the marker as their own. `rendertest.py` and `texqa.py` use it; the untracked review tools in the shared checkout (`review/perf/tools/perfab.py`, `lookdiff.py`, `f11_leak.py`) honour the token too. Rule in `docs/WORKFLOW.md` "Every session" 6, `CLAUDE.md`/`AGENTS.md` rule 8.
+
 1. Run `python -I tools/handoff/resume.py`. Wait out any active heartbeat, then start one subagent per open track it lists (`docs/WORKFLOW.md`, "When usage runs out"). Coordinator work stays with you: integration, timings, this file and the owner's questions.
 2. **State at hand-over (updated 2026-12-18 01:35 CT, claude-1 coordinator):**
    - **On `main`:** the gothic lighting pass, landed as #13–#20 (2026-12-17 23:10 CT to 2026-12-18 00:11 CT). The owner's shared checkout is on `main`; the merged branches, `coordinator/pr-split-integrated` and `refs/checkpoints/pr-split-source` were deleted with the owner's yes. Owner review package: `review/owner-2026-12-17/README.md`.
