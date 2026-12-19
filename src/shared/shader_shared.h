@@ -91,7 +91,9 @@ using uint4 = DirectX::XMUINT4;
 // Street track (shaded in shaders/street_mat.hlsli).
 #define MAT_PAINTED_METAL 25 // painted steel: bins, railings, signs, gates (colour via VF_ALBEDO_OVERRIDE)
 #define MAT_SNOW        26   // ploughed banks, trodden and compacted snow, slush
-#define MAT_COUNT       27
+#define MAT_PVC_FRAME   27   // white PVC replacement window profile, casings, plastic flower boxes
+#define MAT_PLYWOOD     28   // plywood boards over broken panes, grey-weathered outdoors
+#define MAT_COUNT       29
 
 // MaterialGPU.kind
 #define KIND_OPAQUE      0u
