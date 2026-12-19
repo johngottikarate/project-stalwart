@@ -1,0 +1,348 @@
+// snow.hlsli - snow from the scans (shading track; docs/agent-reports/shading.md "Snow", tools/snowtest.cpp).
+//
+// Every outdoor surface goes through ApplySnow (scene.hlsl), which handles three cases:
+//   - plough banks and corner piles (MAT_SNOW, extra.y = 0; street_build.cpp builds the shape): old snow from the scans,
+//     snow_02 (soft, rippled) where it lies undisturbed and snow_03 (trampled, clumped) where the plough and the road
+//     worked it, blended by their own height maps (HeightBlend). Grit settles in the hollows first, thrown up from the
+//     road (panelPos.x) and at the foot (panelPos.y = height above the ground), where the bank sits in its own slush;
+//   - the ground around a store (MAT_DIRT / MAT_ASPHALT with extra.y > 0: scenery.cpp's slush mask): slush that
+//     fills the ground scan's low spots first, a darker wet band past it and crumbs on the snow scan's high points;
+//   - snow lying on everything else (ledges, canopies, roofs, lawns, cars): coverage from isotropic noise and the
+//     surface's own AO, then HeightBlend against the surface's own scan, so snow fills joints and hollows first.
+// Sparse crystal glints sit on every snowy surface: tiny mirror facets in a world-space cell grid whose cell follows
+// the pixel footprint, carried by the Surface's coat layer, so they twinkle as the camera moves and hold still on a
+// still camera. Albedos: Wikipedia "Albedo" (fresh snow 0.8-0.9, melting snow about 0.4, dirty snow down to 0.2;
+// Markvart, Perovich) set the targets below for snow two to three weeks old in a courtyard.
+//
+// Part 1 is plain scalar code that tools/snowtest.cpp also compiles as C++ (after shared/texset_shared.h, inside
+// namespace sw), so the tests run the same functions the GPU does. Part 2 is HLSL only.
+#ifndef STALWART_SNOW_HLSLI
+#define STALWART_SNOW_HLSLI
+
+// ================================================================== part 1: shared with tools/snowtest.cpp
+#ifdef __cplusplus
+#define SNOW_FN inline
+SNOW_FN float SnowFloor(float x) { return std::floor(x); }
+SNOW_FN float SnowCos(float x) { return std::cos(x); }
+SNOW_FN float SnowSin(float x) { return std::sin(x); }
+SNOW_FN float SnowSqrt(float x) { return std::sqrt(x); }
+SNOW_FN float SnowLog2(float x) { return std::log2(x); }
+SNOW_FN uint SnowU(float f) { return static_cast<uint>(static_cast<int>(f)); }
+SNOW_FN float SnowF(uint u) { return static_cast<float>(u); }
+#define SNOW_OUT float&
+#else
+#define SNOW_FN
+float SnowFloor(float x) { return floor(x); }
+float SnowCos(float x) { return cos(x); }
+float SnowSin(float x) { return sin(x); }
+float SnowSqrt(float x) { return sqrt(x); }
+float SnowLog2(float x) { return log2(x); }
+uint SnowU(float f) { return uint(int(f)); }
+float SnowF(uint u) { return float(u); }
+#define SNOW_OUT out float
+#endif
+
+// Linear luminance means of the scans' diffuse maps (snowtest decodes the PNGs and checks these within 2 %), so a scan
+// is used for its variation and the albedo comes from the targets.
+#define SNOW_MEAN_02  0.380f    // snow_02_diff_2k.png
+#define SNOW_MEAN_03  0.358f    // snow_03_diff_2k.png
+#define SNOW_MEAN_AS  0.204f    // asphalt_snow_diff_2k.png
+#define SNOW_TILE     2.0f     // metres per repeat of the snow scans (Poly Haven: 2000 x 2000 mm)
+// Albedo targets (luminance).
+#define SNOW_ALB_LEDGE 0.72f   // snow on ledges and roofs: old but untouched, a little soot
+#define SNOW_ALB_BANK  0.58f   // the top of a bank after weeks: sintered, sooty
+#define SNOW_ALB_WORN  0.46f   // worked, packed snow on the road side (melting snow ~0.4)
+#define SNOW_ALB_GRIT  0.22f   // grit and slush at the road and the foot (dirty snow, ~0.2)
+
+// 2D simplex noise (Gustavson 2005) with a continuous random gradient direction per lattice point, so it has no
+// preferred direction; value -1..1. The hash is TexHash (texset_shared.h): CPU and GPU agree exactly.
+SNOW_FN float SnowGradDot(uint h, float x, float y)
+{
+    const float a = SnowF(h >> 8u) * (6.2831853f / 16777216.0f);
+    return SnowCos(a) * x + SnowSin(a) * y;
+}
+SNOW_FN uint SnowHash2(uint i, uint j, uint seed) { return TexHash(i * 0x9E3779B1u ^ TexHash(j * 0x85EBCA77u ^ seed)); }
+SNOW_FN float SnowSimplex(float x, float y, uint seed)
+{
+    const float F2 = 0.36602540378f, G2 = 0.21132486540f;
+    const float sk = (x + y) * F2;
+    const float i = SnowFloor(x + sk), j = SnowFloor(y + sk);
+    const float t = (i + j) * G2;
+    const float x0 = x - (i - t), y0 = y - (j - t);
+    const float i1 = x0 > y0 ? 1.0f : 0.0f, j1 = 1.0f - i1;
+    const float x1 = x0 - i1 + G2, y1 = y0 - j1 + G2;
+    const float x2 = x0 - 1.0f + 2.0f * G2, y2 = y0 - 1.0f + 2.0f * G2;
+    const uint ii = SnowU(i), jj = SnowU(j);
+    float n = 0.0f;
+    float t0 = 0.5f - x0 * x0 - y0 * y0;
+    if (t0 > 0.0f) { t0 *= t0; n += t0 * t0 * SnowGradDot(SnowHash2(ii, jj, seed), x0, y0); }
+    float t1 = 0.5f - x1 * x1 - y1 * y1;
+    if (t1 > 0.0f) { t1 *= t1; n += t1 * t1 * SnowGradDot(SnowHash2(ii + SnowU(i1), jj + SnowU(j1), seed), x1, y1); }
+    float t2 = 0.5f - x2 * x2 - y2 * y2;
+    if (t2 > 0.0f) { t2 *= t2; n += t2 * t2 * SnowGradDot(SnowHash2(ii + 1u, jj + 1u, seed), x2, y2); }
+    return 99.2f * n;   // about -1..1 with continuous gradient directions
+}
+// Three octaves, each on its own turned lattice (0.61, 1.93 and 3.37 rad), 0..1.
+SNOW_FN float SnowNoise(float x, float y, uint seed)
+{
+    float sum = 0.0f, amp = 1.0f, norm = 0.0f, f = 1.0f;
+    for (uint o = 0u; o < 3u; ++o)
+    {
+        const float a = 0.61f + 1.32f * SnowF(o) + 0.12f * SnowF(o * o);
+        const float c = SnowCos(a), s = SnowSin(a);
+        sum += amp * SnowSimplex((c * x - s * y) * f, (s * x + c * y) * f, seed + o * 0x632BE5ABu);
+        norm += amp;
+        amp *= 0.5f;
+        f *= 2.03f;
+    }
+    const float v = 0.5f + 0.5f * sum / norm;
+    return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+}
+
+// The slush around a store: the generator's mask (1 at the footprint, exactly 0 at its reach), its middle pushed in and
+// out by noise n (0..1) without moving the ends, then decided by the heights (ground scan hG, snow scan hS) where it is
+// undecided. Exactly 0 at mask 0 and 1 at mask 1, never falling as the mask rises (snowtest).
+SNOW_FN float SnowSkirtShape(float mask, float n)
+{
+    const float m = mask < 0.0f ? 0.0f : (mask > 1.0f ? 1.0f : mask);
+    return m + m * (1.0f - m) * 1.8f * (n - 0.5f);   // |1.8 (n - 0.5)| <= 0.9 < 1 keeps it monotonic
+}
+SNOW_FN float SnowSkirt(float mask, float n, float hG, float hS)
+{
+    return HeightBlend(hG, hS, SnowSkirtShape(mask, n), 5.0f);
+}
+
+// Energy-conserving wrapped diffuse (light reaching past the terminator through the snow): (N.L + w) / (1 + w)^2 for
+// N.L > -w. Over the sphere it integrates to pi, as Lambert's max(N.L, 0) does (snowtest). Not wired: the light loop
+// (lighting.hlsli, coordinator) has no per-surface hook yet; see the shading report's contract request.
+SNOW_FN float SnowWrap(float NoL, float w)
+{
+    const float v = NoL + w;
+    return v > 0.0f ? v / ((1.0f + w) * (1.0f + w)) : 0.0f;
+}
+
+// Crystal glints. A world-space cell grid at level L has cells of SNOW_GLINT_CELL * 2^L; level L is chosen so a cell is
+// about one pixel. A cell holds a facet with probability p_L = min(1, p0 4^L) and covers p0 / p_L of the cell, so the
+// expected mirror area per square metre is p0 at every level (snowtest): near, few full-coverage sparkles; far, many
+// faint ones, as many crystals share a pixel. The facet tilts from the surface normal by up to SNOW_GLINT_SPREAD.
+#define SNOW_GLINT_CELL   0.0025f  // 2.5 mm: a snow grain with a flat face
+#define SNOW_GLINT_P0     0.06f    // share of grains with a mirror face
+#define SNOW_GLINT_SPREAD 0.35f    // tangent-plane tilt of the faces (radians, roughly)
+SNOW_FN float SnowGlintP(float level) { const float p = SNOW_GLINT_P0 * (level <= 0.0f ? 1.0f : SnowF(1u << (2u * SnowU(level)))); return p > 1.0f ? 1.0f : p; }
+SNOW_FN uint SnowCellHash(float cx, float cy, float cz, float level)
+{
+    return TexHash(TexHash(TexHash(SnowU(cx) * 0x8DA6B343u ^ SnowU(level) * 0x5BD1E995u) ^ SnowU(cy) * 0xD8163841u) ^ SnowU(cz) * 0xCB1AB31Fu);
+}
+// Coverage of the facet in the cell with hash h at level `level` (0 if none), and its tilt (tx, ty) in the tangent plane.
+SNOW_FN float SnowGlint(uint h, float level, SNOW_OUT tx, SNOW_OUT ty)
+{
+    const float p = SnowGlintP(level);
+    const float u = SnowF(h & 0xffffu) * (1.0f / 65536.0f);
+    const float r = SNOW_GLINT_SPREAD * SnowSqrt(SnowF((h >> 16u) & 0xffu) * (1.0f / 256.0f));
+    const float a = SnowF(h >> 24u) * (6.2831853f / 256.0f);
+    tx = r * SnowCos(a);
+    ty = r * SnowSin(a);
+    return u < p ? SNOW_GLINT_P0 / p : 0.0f;
+}
+
+#ifndef __cplusplus
+// ================================================================== part 2: HLSL
+StructuredBuffer<MaterialGPU> SnowMats() { return ResourceDescriptorHeap[SLOT_MATERIALS]; }
+
+// Height of a surface's own scan at pin (0..1): its height map, or the occlusion channel where the set has none
+// (asphalt_02: cavities are occluded); 0.5 for untextured materials.
+float SnowSurfaceHeight(PixelIn pin)
+{
+    MaterialGPU m = SnowMats()[pin.material];
+    if (m.texSet < 0) return 0.5;
+    uint set = uint(m.texSet);
+    float2 tuv = float2(pin.uv.x, -pin.uv.y) / max(m.tileMeters, 0.01);
+    if ((pin.flags & VF_FACADE) != 0u && pin.material == MAT_PANEL)   // as scene.hlsl crops each precast slab
+        tuv += float2(HashF(pin.seed + 0.13), HashF(pin.seed + 0.17));
+    uint w, h;
+    TexSetHeightMap(set).GetDimensions(w, h);
+    return w > 1u ? TexSetHeight(set, tuv) : TexSetArm(set, tuv).r;
+}
+
+struct SnowScan { float3 alb; float3 n; float rough; float h; };
+SnowScan SnowSample(uint set, ScanFrame f, float2 uvMetres, float mean)
+{
+    float2 tuv = ScanApply(f, float2(uvMetres.x, -uvMetres.y) / SNOW_TILE);
+    SnowScan o;
+    o.alb = TexSetAlbedo(set, tuv) / mean;      // relative to the scan's mean: its variation, not its brightness
+    o.n = ScanNormal(f, TexSetNormalMap(set, tuv));
+    o.rough = TexSetArm(set, tuv).g;
+    o.h = TexSetHeight(set, tuv);
+    return o;
+}
+
+float3 SnowTangentNormal(PixelIn pin, float3 n, float strength)
+{
+    float3 t = normalize(lerp(float3(0, 0, 1), n, strength));
+    return normalize(pin.T * t.x + pin.B * t.y + pin.Ng * t.z);
+}
+
+// Pixel footprint (m) at wpos: two pixels' worth of the projection's vertical scale (scene.hlsl does the same).
+float SnowFootprint(float3 wpos)
+{
+    float py = length(float3(g.viewProj[0][1], g.viewProj[1][1], g.viewProj[2][1]));
+    float w = max(mul(float4(wpos, 1.0), g.viewProj).w, 1e-3);
+    return 2.0 * w / max(py * g.screenSize.y, 1.0);
+}
+
+// Glints on a snowy surface with shading normal N (weight = how much of the pixel is snow).
+void SnowGlints(PixelIn pin, inout Surface s, float3 N, float weight)
+{
+    if (weight <= 0.0) return;
+    float lv = max(0.0, SnowLog2(SnowFootprint(pin.wpos) / SNOW_GLINT_CELL));
+    float l0 = floor(lv), fr = lv - l0;
+    float best = 0.0;
+    float3 bestN = N;
+    [unroll] for (int k = 0; k < 2; ++k)
+    {
+        float level = l0 + k;
+        float cell = SNOW_GLINT_CELL * exp2(level);
+        float3 c = floor(pin.wpos / cell);
+        float tx, ty;
+        float cov = SnowGlint(SnowCellHash(c.x, c.y, c.z, level), level, tx, ty) * (k == 0 ? 1.0 - fr : fr);
+        if (cov > best)
+        {
+            best = cov;
+            bestN = normalize(N + pin.T * tx + pin.B * ty);
+        }
+    }
+    best *= weight;
+    if (best > s.coat)
+    {
+        s.coat = best;
+        s.coatN = bestN;
+        s.coatRough = 0.06;
+        s.coatF0 = 0.018;   // ice, n = 1.31
+    }
+}
+
+// Plough bank or corner pile.
+float SnowBank(PixelIn pin, inout Surface s)
+{
+    ScanFrame f = ScanUvFrame(pin.seed, SCAN_ALL);
+    SnowScan a = SnowSample(TEXSET_SNOW_02, f, pin.uv, SNOW_MEAN_02);
+    SnowScan b = SnowSample(TEXSET_SNOW_03, f, pin.uv + 0.37, SNOW_MEAN_03);
+    float spray = saturate(pin.panelPos.x);
+    float hAbove = pin.panelPos.y;
+    float up = saturate(pin.Ng.y);
+    float face = 1.0 - smoothstep(0.35, 0.65, up);                   // the plough-cut face and shovel ends
+    float foot = 1.0 - smoothstep(0.03, 0.18, hAbove);               // in its own slush
+    float n = SnowNoise(pin.wpos.x * 1.3, pin.wpos.z * 1.3 + pin.wpos.y, 0x51u);
+    // Worked snow (snow_03) on the face and toward the road, undisturbed snow (snow_02) on the back and the top.
+    // snow_03 is a trampled field with mud showing through: at half its contrast it is packed snow, not soil.
+    float worked = HeightBlend(a.h, b.h, saturate(0.05 + 0.6 * face + 0.35 * spray + 0.3 * (n - 0.5)), 3.0);
+    b.alb = lerp(1.0, b.alb, 0.5);
+    a.alb = lerp(1.0, a.alb, 0.75);   // snow_02's twigs and specks, a little fainter on a bank top
+    SnowScan m;
+    m.alb = lerp(a.alb, b.alb, worked);
+    m.n = lerp(a.n, b.n, worked);
+    m.rough = lerp(a.rough, b.rough, worked);
+    m.h = lerp(a.h, b.h, worked);
+    // Grit: the road's spray and the foot, settling in the hollows first (low scan height).
+    float gritMask = saturate(0.55 * spray + 0.7 * foot + 0.25 * (n - 0.5));
+    float grit = HeightBlend(m.h, 1.0 - m.h, gritMask, 3.0);
+    float lum = lerp(lerp(SNOW_ALB_BANK, SNOW_ALB_WORN, worked), SNOW_ALB_GRIT, grit);
+    // Age: two or three weeks of soot from the district's heating settle on the exposed top as a grey film, uneven at
+    // the metre scale (each load and each thaw-freeze differs), so the bank is never one even white.
+    float age = SnowNoise(pin.wpos.x * 0.45 + 3.1, pin.wpos.z * 0.45 + pin.wpos.y * 0.3, 0x52u);
+    float soot = (0.05 + 0.2 * age) * lerp(0.5, 1.0, up);
+    lum *= 1.0 - soot;
+    float3 tintCol = lerp(float3(0.97, 0.99, 1.02), float3(1.06, 1.0, 0.9), saturate(grit + 1.5 * soot));   // grit, soot: grey-brown
+    s.albedo = saturate(m.alb * lum * tintCol);
+    s.metal = 0.0;
+    // Rough, granular snow; the cut face packed by the blade, smoother at the grain scale; wet at the foot.
+    float strength = lerp(1.0, 0.6, face);
+    s.N = SnowTangentNormal(pin, m.n, strength);
+    s.rough = saturate(m.rough * lerp(1.0, 0.75, face));
+    float wet = max(foot * 0.8, saturate(g.wetness) * 0.4);
+    s.rough = lerp(s.rough, 0.35, wet);
+    s.albedo *= lerp(1.0, 0.8, foot * 0.6);
+    SnowGlints(pin, s, s.N, (1.0 - grit) * (1.0 - wet));
+    return 1.0;
+}
+
+// Ground around a store: slush, a wet band past it, crumbs.
+void SnowGroundSkirt(PixelIn pin, inout Surface s)
+{
+    float mask = smoothstep(0.0, 1.0, saturate(pin.extra.y));   // scenery.cpp: a linear ramp, shaped here
+    float2 xz = pin.wpos.xz;
+    ScanFrame f = ScanUvFrame(1.7, SCAN_ALL);
+    SnowScan sl = SnowSample(TEXSET_SNOW_03, f, xz, SNOW_MEAN_03);
+    SnowScan cr = SnowSample(TEXSET_SNOW_02, f, xz * 1.3 + 0.5, SNOW_MEAN_02);
+    float hG = SnowSurfaceHeight(pin);
+    float n = SnowNoise(xz.x * 2.2, xz.y * 2.2, 0x77u);
+    float slush = SnowSkirt(mask, n, hG, sl.h);
+    // Crumbs: a few of the snow scan's highest points, in a band past the slush.
+    float band = 4.0 * mask * (1.0 - mask);
+    float crumbs = HeightBlend(1.0 - cr.h, cr.h, 0.3 * band, 6.0) * (1.0 - slush);
+    float wetBand = saturate(SnowSkirtShape(mask, n) * 2.5) * (1.0 - slush);
+    // Wet ground: darker, smoother.
+    s.albedo *= lerp(1.0, 0.62, wetBand);
+    s.rough = lerp(s.rough, 0.38, wetBand);
+    float3 slushCol = lerp(1.0, sl.alb, 0.5) * SNOW_ALB_GRIT * float3(1.04, 1.0, 0.93);
+    float3 crumbCol = cr.alb * SNOW_ALB_WORN;
+    s.albedo = lerp(s.albedo, slushCol, slush);
+    s.albedo = lerp(s.albedo, crumbCol, crumbs);
+    s.rough = lerp(s.rough, 0.3, slush);   // wet slush
+    s.rough = lerp(s.rough, cr.rough, crumbs);
+    s.N = normalize(lerp(s.N, SnowTangentNormal(pin, sl.n, 0.8), slush));
+    s.N = normalize(lerp(s.N, SnowTangentNormal(pin, cr.n, 1.0), crumbs));
+    s.metal *= 1.0 - max(slush, crumbs);
+    SnowGlints(pin, s, s.N, crumbs);
+}
+
+float SnowMaterialBias(uint mat)
+{
+    if (mat == MAT_ASPHALT) return -0.32;  // cleared, piled at edges
+    if (mat == MAT_ROOF)    return  0.22;
+    if (mat == MAT_DIRT)    return  0.14;
+    if (mat == MAT_BARK)    return -0.15;
+    return 0.0;
+}
+
+// Returns snow coverage 0..1 and modifies the surface where it lies.
+float ApplySnow(PixelIn pin, inout Surface s)
+{
+    if ((pin.flags & VF_NO_SNOW) != 0u) return 0.0;
+    if (pin.material == MAT_SNOW) return SnowBank(pin, s);   // only banks and piles reach here (the rest are VF_NO_SNOW)
+    if ((pin.material == MAT_DIRT || pin.material == MAT_ASPHALT) && pin.extra.y > 0.0)
+        SnowGroundSkirt(pin, s);
+    if (g.snowAmount <= 0.0) return 0.0;
+    float slope = smoothstep(0.55, 0.92, pin.Ng.y);
+    if (slope <= 0.0) return 0.0;
+    float2 xz = pin.wpos.xz;
+    float thr = 1.05 - g.snowAmount * 1.1;
+    // The large-scale cover first: where even the finest detail (at most +0.15) cannot reach the threshold, stop
+    // before the detail noise and the scans (most upward pixels in a wide view).
+    float cover = SnowNoise(xz.x * 0.8 + 11.0, xz.y * 0.8, 0x13u) * 0.62 + (1.0 - pin.ao) * 0.55 + SnowMaterialBias(pin.material);
+    if (cover + 0.15 < thr - 0.05) return 0.0;
+    cover += (0.5 + 0.5 * SnowSimplex(xz.x * 3.0, xz.y * 3.0, 0x14u)) * 0.15;   // one octave is enough at 0.33 m
+    float want = slope * smoothstep(thr - 0.05, thr + 0.07, cover);
+    if (want <= 0.0) return 0.0;
+    // The snow itself, cropped per object; it fills the surface's own hollows and joints first.
+    ScanFrame f = ScanUvFrame(pin.seed + 0.31, SCAN_ALL);
+    SnowScan a = SnowSample(TEXSET_SNOW_02, f, xz, SNOW_MEAN_02);
+    float snow = HeightBlend(SnowSurfaceHeight(pin), a.h, want, 2.5);
+    if (snow <= 0.0) return 0.0;
+    float dn = SnowNoise(xz.x * 2.1 + 5.0, xz.y * 2.1, 0x15u);
+    float lum = lerp(SNOW_ALB_LEDGE, SNOW_ALB_WORN, saturate(0.25 + 0.6 * (dn - 0.5)));
+    // Where the cover is thin (the wanted cover, before the heights decide) it is grey, wet slush: patches have a
+    // melting rim, not a cut edge.
+    float slush = 1.0 - smoothstep(0.2, 0.75, want);
+    float3 snowCol = a.alb * lum * float3(0.97, 0.99, 1.02) * lerp(1.0, 0.5, slush);
+    s.albedo = lerp(s.albedo, saturate(snowCol), snow);
+    s.rough = lerp(s.rough, lerp(a.rough, 0.4, slush), snow);
+    s.metal = lerp(s.metal, 0.0, snow);
+    s.N = normalize(lerp(s.N, SnowTangentNormal(pin, a.n, 1.0), snow));
+    s.occl = lerp(s.occl, saturate(s.occl * 1.15), snow);
+    SnowGlints(pin, s, s.N, snow * (1.0 - slush));
+    return snow;
+}
+#endif
+
+#endif
