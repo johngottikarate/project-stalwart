@@ -152,9 +152,14 @@ float4 PSMain(VSOut i) : SV_Target
     float3 texAlb = 1.0;
     float3 tn = float3(0, 0, 1);
     float3 arm = float3(1.0, 1.0, 0.0);
-    bool textured = m.texSet >= 0;
+    float facadeRoof = pin.wpos.z > FAR_BLOCK_SPLIT_Z ? ROOF_Y_FAR : ROOF_Y_MAIN;
+    bool facadeMastic = i.material == MAT_SEALANT && (i.flags & VF_INDOOR) == 0u &&
+                        abs(Ng.y) < 0.1 && pin.wpos.y >= 1.15 && pin.wpos.y <= facadeRoof;
+    bool textured = m.texSet >= 0 || facadeMastic;
     if ((i.flags & VF_FACADE) != 0u && i.material == MAT_PANEL && textured)
         ShadePanelScan(pin, m.tileMeters, texAlb, tn, arm);
+    else if (facadeMastic)
+        ShadeFacadeMastic(pin, texAlb, tn, arm);
     else if (textured)
     {
         uint set = uint(m.texSet);
@@ -164,7 +169,7 @@ float4 PSMain(VSOut i) : SV_Target
         arm = TexSetArm(set, tuv);
     }
 
-    float3 nts = normalize(lerp(float3(0, 0, 1), tn, m.normalStrength));
+    float3 nts = normalize(lerp(float3(0, 0, 1), tn, facadeMastic ? 1.0 : m.normalStrength));
     float3 N = normalize(T * nts.x + B * nts.y + Ng * nts.z);
     // Specular anti-aliasing (uniform control flow): how far the shading normal turns across the pixel.
     float specAA = SpecularAAVariance(N);
