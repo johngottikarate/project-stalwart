@@ -532,12 +532,18 @@ void WeatherGenericConcrete(PixelIn pin, inout float3 albedo, inout float rough)
 // ---- window joinery (MAT_FRAME) on the painted-wood scan ---------------------------------
 // Set 14 (wood_peeling_paint_weathered) is dark enamel flaking off softwood. Its paint and wood separate cleanly by
 // chroma: (R-B)/(R+G+B) is about -0.04 on the enamel and 0.33 on the wood (linear; measured on 6000 texels). The
-// scan's height is the board's warp, not the paint, so the peel is read from colour. A coarse mip of the same mask
-// is the local peel fraction: thresholding fine + coarse lets the existing flakes grow along the grain where the
-// frame takes water, and shrink to the worst cores where it is sheltered (wooden_window_peeling_paint.jpg: the paint
-// survives under the head and inside the reveal and goes first on the bottom rail and the sill side).
+// scan's height is the board's warp, not the paint, so the peel is read from colour.
+// The peel comes in islands, as in wooden_window_peeling_paint.jpg: the wood mask at a coarse mip (64 texels, about
+// 2.4 cm of frame) is the island field, cut by a sharp threshold, with the fine mask only roughening the island edges.
+// Where the threshold sits is set by the frame's real exposure: run-off down to the bottom rail and the sill bead,
+// up-facing faces, the head and the reveal depth (sheltered).
+// Distance: near, the threshold's edge is one pixel wide (fwidth of the field). Far, averaging the field before the
+// threshold would pull it to its mean and change how much is bare (measured: -8 % albedo at 30 m), so the bare
+// fraction blends to the scan's own coverage curve FramePeelCoverage(t), the exact area mean of the near threshold.
+// Measured with review/windows/peel_cdf.py; the window's mean albedo then holds from 2 m to 30 m.
 // Grain runs along each member's length: the scan's grain is along x, so stiles and jambs read it turned 90 degrees.
-static const float FRAME_TILE = 0.76;   // [textures] set14 tile (m)
+static const float FRAME_TILE = 0.76;    // [textures] set14 tile (m)
+static const float FRAME_ISLAND_MIP = 6.0;
 
 float FrameWoodMask(float3 c) { return smoothstep(0.10, 0.22, (c.r - c.b) / max(c.r + c.g + c.b, 1e-3)); }
 
@@ -550,6 +556,8 @@ bool FrameVertical(PixelIn pin)
     return min(min(x - w.x, w.z - x), abs(x - mid) + 0.0275) < 0.11 && abs(pin.Ng.y) < 0.5;
 }
 
+// out: the scan's albedo, its normal turned with the grain, and its ARM, whose g and b ShadeFrame reuses (it sets the
+// joinery's roughness and metalness itself): b = the island field (0..1), g = the threshold's half-width.
 void ShadeFrameScan(PixelIn pin, out float3 alb, out float3 normal, out float3 arm)
 {
     ScanFrame frame = ScanUvFrame(pin.seed + 0.17, SCAN_UPRIGHT);
@@ -557,40 +565,56 @@ void ShadeFrameScan(PixelIn pin, out float3 alb, out float3 normal, out float3 a
     bool vertical = FrameVertical(pin);
     st = vertical ? float2(st.y, -st.x) : st;
     float2 uv = ScanApply(frame, st / FRAME_TILE);
-    alb = TexSetAlbedo(TEXSET_PAINTED_WOOD, uv);
+    Texture2D albMap = TexSetMap(TEXSET_PAINTED_WOOD, TEXMAP_ALBEDO);
+    alb = albMap.Sample(sWrap, uv).rgb;
     float3 n = ScanNormal(frame, TexSetNormalMap(TEXSET_PAINTED_WOOD, uv));
     normal = vertical ? float3(n.y, -n.x, n.z) : n;
     arm = TexSetArm(TEXSET_PAINTED_WOOD, uv);
-    // the coarse peel field rides in arm.b (metalness is 0 for joinery): 5 mips up is about 3 cm of frame
-    arm.b = FrameWoodMask(TexSetMap(TEXSET_PAINTED_WOOD, TEXMAP_ALBEDO).SampleLevel(sWrap, uv,
-                          max(log2(max(length(ddx(uv) + ddy(uv)) * 2048.0, 1.0)), 0.0) + 5.0).rgb);
+    float lod = albMap.CalculateLevelOfDetail(sWrap, uv);
+    float coarse = FrameWoodMask(albMap.SampleLevel(sWrap, uv, max(FRAME_ISLAND_MIP, lod)).rgb);
+    float field = saturate((coarse - 0.08) / 0.55) + 0.18 * (FrameWoodMask(alb) - 0.33);
+    arm.b = saturate(field);
+    arm.g = saturate((lod - (FRAME_ISLAND_MIP - 2.0)) / 2.5);       // 0 near; 1 once a pixel spans an island
 }
 
-void ShadeFrame(PixelIn pin, float3 texAlbedo, float coarse, inout float3 albedo, inout float rough, inout float metal)
+// Fraction of the scan's texels whose island field exceeds t (review/windows/peel_cdf.py over set 14, 2k; within
+// 0.01 of the measured curve). The field is bimodal: a third of the texels are whole film, 45 % bare, the rest even.
+float FramePeelCoverage(float t)
 {
+    return t < 0.15 ? lerp(0.665, 0.59, t / 0.15)
+         : t < 0.90 ? lerp(0.59, 0.445, (t - 0.15) / 0.75)
+         : 0.445 * saturate((1.0 - t) / 0.10);
+}
+
+void ShadeFrame(PixelIn pin, float3 texAlbedo, float2 island, inout float3 albedo, inout float rough, inout float metal)
+{
+    float far = island.x, field = island.y;   // ShadeFrameScan's arm.gb
     float pick = HashF(pin.seed + 0.123);
     float3 paint = pick < 0.5 ? float3(0.60, 0.59, 0.55)      // faded white enamel
                  : pick < 0.82 ? float3(0.20, 0.12, 0.075)    // brown varnish/paint
                  : float3(0.30, 0.28, 0.25);                  // bare grey weathered wood
-    // Exposure to standing water and rain: up-facing faces and the bottom rail take it, the head shelters.
+    // Exposure from the frame's place in the opening.
     float4 w = pin.windowRect;
     bool inWindow = w.z - w.x > 0.05;
-    float fromSill = inWindow ? pin.panelPos.y - w.y : 1.0;
-    float exposure = 0.15 + 0.45 * saturate(pin.Ng.y * 2.0) - 0.30 * saturate(-pin.Ng.y * 2.0)
-                   + 0.35 * exp(-max(fromSill, 0.0) / 0.12) + 0.4 * (HashF(pin.seed + 0.31) - 0.5);   // last repaint
-    float fine = FrameWoodMask(texAlbedo);
-    float field = 0.65 * fine + 0.35 * coarse * 1.6;
-    float t = lerp(0.95, 0.45, saturate(exposure));
-    float bareMask = pick < 0.82 ? smoothstep(t - 0.12, t + 0.12, field) : 1.0;
-    // The enamel keeps the scan's own brush and crack detail (its luminance about its mean); bare softwood weathers
-    // silver-grey outdoors (lignin loss), keeping the scan's grain.
+    float fromSill = inWindow ? max(pin.panelPos.y - w.y, 0.0) : 1.0;
+    float fromHead = inWindow ? max(w.w - pin.panelPos.y, 0.0) : 1.0;
+    float runoff = exp(-fromSill / 0.10);                           // the bottom rail and sill bead stay wet
+    float up = saturate(pin.Ng.y * 2.0);                            // rain and snow lie on up-facing faces
+    float head = exp(-fromHead / 0.15) * saturate(-pin.Ng.y * 2.0 + 0.6);
+    float reveal = saturate((pin.extra.y - 0.13) / 0.07);           // deep in the reveal: sheltered
+    float age = lerp(0.55, 1.25, HashF(pin.seed + 0.31));           // years since the last repaint
+    float exposure = saturate(age * (0.04 + 0.96 * max(runoff, up)) * (1.0 - 0.6 * head) * (1.0 - 0.5 * reveal));
+    float t = lerp(1.12, 0.22, exposure);   // sheltered: above the highest field, so the film is whole
+    float edge = max(fwidth(field), 0.02);
+    float near = saturate((field - t) / (2.0 * edge) + 0.5);
+    float bareMask = pick < 0.82 ? lerp(near, FramePeelCoverage(t), far) : 1.0;
+    // Inside the paint islands only a fine craze shows (the scan's cracks, softened); the grain shows where it's bare.
     float lum = Luma(texAlbedo);
-    float paintDetail = clamp(lum / 0.035, 0.85, 1.15);
-    float3 wood = lerp(texAlbedo / max(Luma(texAlbedo), 1e-3) * 0.30, float3(0.30, 0.29, 0.27), 0.85)
-                * clamp(lum / 0.10, 0.6, 1.4);
-    albedo = lerp(paint * paintDetail, wood, bareMask);
-    // dirt settles on the bottom rail and in the corner against the glass
-    albedo *= lerp(0.78, 1.0, saturate(fromSill / 0.09));
+    float fineWood = FrameWoodMask(texAlbedo);
+    float3 enamel = paint * (1.0 - 0.18 * fineWood) * clamp(lum / 0.035, 0.92, 1.08);
+    float3 wood = lerp(texAlbedo / max(lum, 1e-3) * 0.34, float3(0.36, 0.35, 0.33), 0.85) * clamp(lum / 0.10, 0.6, 1.4);
+    albedo = lerp(enamel, wood, bareMask);
+    albedo *= lerp(0.80, 1.0, saturate(fromSill / 0.09));           // dirt on the bottom rail against the glass
     rough = lerp(pick < 0.5 ? 0.45 : 0.55, 0.88, bareMask);
     metal = 0.0;
 }
