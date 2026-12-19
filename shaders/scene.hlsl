@@ -168,6 +168,8 @@ float4 PSMain(VSOut i) : SV_Target
         ShadeFacadeMastic(pin, texAlb, tn, arm);
     else if (metalScan)
         ShadeBuildingMetal(pin, buildingMetal, texAlb, tn, arm);
+    else if (i.material == MAT_FRAME && textured)
+        ShadeFrameScan(pin, texAlb, tn, arm);   // painted-wood scan, grain along each member (weathering.hlsli)
     else if (textured)
     {
         uint set = uint(m.texSet);
@@ -217,7 +219,7 @@ float4 PSMain(VSOut i) : SV_Target
     else
     {
         if (i.material == MAT_FRAME)
-            ShadeFrame(pin, texAlb, albedo, rough, metal);
+            ShadeFrame(pin, texAlb, arm.b, albedo, rough, metal);
         if (i.material == MAT_BARK)
             ShadeBark(pin, albedo, rough, V);
         if (i.material == MAT_STATUE)
