@@ -360,3 +360,13 @@ The three 1600×900 pairs differ by 0.260, 0.247 and 0.370 mean 8-bit channel co
 - The cache test preserves compressed bytes through a write/read round trip, catches same-size same-timestamp content changes and rejects a truncated entry.
 - `check_pr: OK` for the engine commit. `check_pr_test: pass (0 failing checks)`. The shared shader flag, test build and registration, and team log are in the coordinator hook.
 - Restart from the two local commits on `engine/bc-textures`. The reference captures use the measured pre-snow base. Remaining gates are the owner's 1:1 look judgment, the warm-loading and `wall_2m` timing targets, and a BC7 candidate that meets the albedo target.
+
+## BC7 for scan albedo and ARM
+
+The BC7 encoder writes opaque mode 6 blocks for one fitted colour line. Higher-error blocks rank all 64 two-subset partitions and fit the best four using modes 1 and 3. Albedo uses the sRGB DXGI format. ARM uses linear BC7, with greater weight on green because it carries roughness. The loader splits mip block rows among its existing workers and writes a cache entry after all rows for that image are ready.
+
+Each selected mip-zero palette contributes its integer reconstruction error. The loader keeps the original RGBA8 mip chain if it measures below 38.5 dB for albedo RGB or 40 dB for ARM roughness. The cache accepts that corresponding RGBA8 format for the same content, requested codec and encoder version on a warm load. No scan names drive the decision.
+
+The first four-tile sample from each of 21 sets found a minimum of 37.957 dB on `asphalt_snow` albedo, 43.050 dB among the other albedo sets, and 44.605 dB on ARM roughness. Mean normal error was 1.063°. Full-chain set 6 albedo measured 37.906 dB. Reducing the partition score's axial discount brought it down to 37.689 dB, so the original score was restored. The floor then keeps the source scan on load. The coordinator reserved judgment on the captures and budgets.
+
+Restart from `engine/bc7` in `../stalwart-bc7`, based on `c657af6` (#69). Build with `tools\build.cmd build-bc7`. The CPU scan logs and direct GPU batch script are in `build-bc7`. The 1:1 images and executable logs go under `review/engine/sidebyside/bc7/` in the shared checkout.
