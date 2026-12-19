@@ -2,6 +2,7 @@
 // (radiance before exposure): GGX + Lambert, soft sun shadow, sky ambient, point lights,
 // reveal-threshold weathering, snow, wetness, glass with interior mapping, emissive lamps,
 // and exponential height fog with point-light in-scattering.
+#define STALWART_PANEL_SCAN_HOOK 1
 #include "interior.hlsli"
 #include "statue.hlsli"   // statue agent: ShadeStatue
 #include "life.hlsli"     // facade/courtyard-life agents: ShadeCloth
@@ -131,6 +132,7 @@ float4 PSMain(VSOut i) : SV_Target
     pin.wpos = i.wpos; pin.Ng = Ng; pin.T = T; pin.B = B;
     pin.uv = i.uv; pin.panelPos = i.panelPos; pin.panelSize = i.panelSize;
     pin.extra = i.extra; pin.windowRect = i.windowRect; pin.seed = i.seed;
+    pin.panelHeight = 0.5;
     pin.flags = i.flags; pin.material = i.material; pin.ao = saturate(i.ao);
 
     // Sun shadow coordinates need derivatives: evaluate in uniform control flow. VF_INDOOR is set per primitive, so
@@ -151,15 +153,14 @@ float4 PSMain(VSOut i) : SV_Target
     float3 tn = float3(0, 0, 1);
     float3 arm = float3(1.0, 1.0, 0.0);
     bool textured = m.texSet >= 0;
-    if (textured)
+    if ((i.flags & VF_FACADE) != 0u && i.material == MAT_PANEL && textured)
+        ShadePanelScan(pin, m.tileMeters, texAlb, tn, arm);
+    else if (textured)
     {
-        uint set = uint(m.texSet);   // texsets.hlsli: slots TexSetSlot(set, TEXMAP_*)
+        uint set = uint(m.texSet);
         float2 tuv = float2(i.uv.x, -i.uv.y) / max(m.tileMeters, 0.01);
-        // each precast slab gets its own crop of the scan (cast separately, breaks tiling)
-        if ((i.flags & VF_FACADE) != 0u && i.material == MAT_PANEL)
-            tuv += float2(HashF(i.seed + 0.13), HashF(i.seed + 0.17));
         texAlb = TexSetAlbedo(set, tuv);
-        tn = TexSetNormalMap(set, tuv);   // OpenGL: +green = +bitangent (up)
+        tn = TexSetNormalMap(set, tuv);
         arm = TexSetArm(set, tuv);
     }
 
