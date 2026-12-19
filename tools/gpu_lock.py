@@ -1,8 +1,16 @@
 """gpu_lock.py - the one GPU lock: handoff/live/GPU_BUSY, re-entrant for the process tree that holds it.
 
-    python -I tools/gpu_lock.py run --who "claude-3 snow" -- sh review/snow2/perf.sh     hold the GPU for one command
-    python -I tools/gpu_lock.py status                                                  who holds it, since when, alive?
+    python -I tools/gpu_lock.py run --who "claude-3 snow timing" --estimate 20 -- sh review/snow2/perf.sh
+                                          queue for the GPU, hold it for the whole batch, then hand it to the next
+    python -I tools/gpu_lock.py status    the board: who holds it, for how long, who is queued and when each starts
     python -I tools/gpu_lock.py --selftest                                              CI: the lock's own checks
+
+The queue (owner, 2026-12-19: "everybody could talk to each other and do this smart and neatly"). Every waiter
+writes a ticket in handoff/live/gpu_queue/ (who, what, estimated minutes, pid). The GPU goes to the oldest ticket
+whose process still runs, first come first served, so nobody wins by polling faster. `status` turns the tickets
+into a board with expected start times, which any agent (Claude or Codex) reads before planning GPU work. A waiter's
+patience grows with the work queued ahead of it (estimates + 15 min), so a known long batch ahead is not a stall.
+Batch your renders: one `run` per batch, not one per image, so the queue stays short and the order is meaningful.
 
 Why (2026-12-19): claude-3 wrapped a batch in its own shell lock that wrote GPU_BUSY, and the perfab.py inside it then
 waited 30 minutes on that same marker, timed nothing and exited STALLED. Every GPU tool had its own copy of the lock
@@ -34,11 +42,54 @@ from datetime import datetime
 from pathlib import Path
 
 TOKEN_ENV = "STALWART_GPU_TOKEN"
+DEFAULT_ESTIMATE_MIN = 5.0
 GAMES = {"cs2.exe", "csgo.exe", "valorant-win64-shipping.exe", "fortniteclient-win64-shipping.exe"}
 
 
 def marker_path(root: Path | str) -> Path:
     return Path(root) / "handoff" / "live" / "GPU_BUSY"
+
+
+def queue_dir(marker: Path) -> Path:
+    return marker.parent / "gpu_queue"
+
+
+def field(text: str | None, key: str) -> str | None:
+    for part in (text or "").split():
+        if part.startswith(key + "="):
+            return part[len(key) + 1:]
+    return None
+
+
+def write_ticket(marker: Path, who: str, estimate_min: float) -> Path:
+    q = queue_dir(marker)
+    q.mkdir(parents=True, exist_ok=True)
+    path = q / f"{time.time_ns():020d}-{os.getpid()}.ticket"
+    path.write_text(f"{who} pid={os.getpid()} est={estimate_min:g} since {now_ct()} t={time.time():.0f}\n", encoding="utf-8")
+    return path
+
+
+def tickets(marker: Path) -> list[tuple[Path, str, bool]]:
+    """Queue in order (oldest first): (path, text, alive). Tickets of dead processes are skipped by everyone and
+    listed as stale by `status`; their writers remove them, and a stale one never blocks the queue."""
+    q = queue_dir(marker)
+    out = []
+    for path in sorted(q.glob("*.ticket")) if q.is_dir() else []:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            continue
+        pid = holder_pid(text)
+        out.append((path, text, pid is None or pid_alive(pid)))
+    return out
+
+
+def remaining_min(text: str | None) -> float:
+    """Minutes the holder or a ticket still expects to need (its estimate minus what has run, at least 1)."""
+    est = float(field(text, "est") or DEFAULT_ESTIMATE_MIN)
+    t = field(text, "t")
+    ran = (time.time() - float(t)) / 60.0 if t and t.isdigit() else 0.0
+    return max(1.0, est - ran) if field(text, "t") else est
 
 
 def now_ct() -> str:
@@ -60,10 +111,8 @@ def held_by_us(marker: Path) -> bool:
 
 
 def holder_pid(text: str | None) -> int | None:
-    for part in (text or "").split():
-        if part.startswith("pid=") and part[4:].isdigit():
-            return int(part[4:])
-    return None
+    v = field(text, "pid")
+    return int(v) if v and v.isdigit() else None
 
 
 def pid_alive(pid: int) -> bool:
@@ -96,34 +145,66 @@ def describe(marker: Path) -> str:
     return f"held: {text}{alive}{mine}"
 
 
+def board(marker: Path) -> str:
+    """Who holds the GPU and who is queued, with expected start times."""
+    lines = [f"GPU {describe(marker)}"]
+    text = read_marker(marker)
+    ahead = remaining_min(text) if text else 0.0
+    if text:
+        lines.append(f"  holder expects about {ahead:.0f} more min")
+    live = [(p, t) for p, t, ok in tickets(marker) if ok]
+    stale = [t for _, t, ok in tickets(marker) if not ok]
+    for i, (_, t) in enumerate(live, 1):
+        start = datetime.fromtimestamp(time.time() + ahead * 60).strftime("%I:%M %p").lstrip("0")
+        lines.append(f"  {i}. {t}  -> starts about {start} CT")
+        ahead += float(field(t, "est") or DEFAULT_ESTIMATE_MIN)
+    if not live:
+        lines.append("  queue empty")
+    lines += [f"  stale ticket (process gone, ignored): {t}" for t in stale]
+    return "\n".join(lines)
+
+
 def acquire(marker: Path, who: str, max_wait_min: float | None = None, poll_s: float = 10.0,
-            busy=games_running) -> str | None:
-    """Take the marker, or return None when this process tree already holds it. Waits while someone else holds it
-    (or `busy()` names a game); after max_wait_min (STALWART_GPU_MAX_WAIT_MIN, default 30) prints one STALLED line
-    naming the holder and exits 3, so a background run ends and its owner is notified."""
+            busy=games_running, estimate_min: float = DEFAULT_ESTIMATE_MIN) -> str | None:
+    """Queue for the GPU and take the marker, or return None when this process tree already holds it. Waits its turn
+    (oldest live ticket first) while someone holds the marker or `busy()` names a game. Patience: max_wait_min
+    (STALWART_GPU_MAX_WAIT_MIN, default 30) or, if longer, the work queued ahead + 15 min; then one STALLED line naming
+    the holder and the queue, exit 3, so a background run ends and its owner is notified."""
+    if held_by_us(marker):
+        return None
     if max_wait_min is None:
         max_wait_min = float(os.environ.get("STALWART_GPU_MAX_WAIT_MIN", "30"))
+    ticket = write_ticket(marker, who, estimate_min)
     since = time.time()
-    while True:
-        if held_by_us(marker):
-            return None
-        blockers = busy()
-        if read_marker(marker) is None and not blockers:
-            token = f"{who} pid={os.getpid()} since {now_ct()}"
-            try:
-                marker.parent.mkdir(parents=True, exist_ok=True)
-                with marker.open("x", encoding="utf-8") as f:
-                    f.write(token + "\n")
-                os.environ[TOKEN_ENV] = token
-                return token
-            except FileExistsError:
-                pass
-        if time.time() - since > max_wait_min * 60.0:
-            print(f"{now_ct()} STALLED: waited over {max_wait_min:g} min for the GPU ({who}); GPU_BUSY {describe(marker)}; "
-                  f"games: {blockers}. Exit 3; rerun the same command to resume.", flush=True)
-            sys.exit(3)
-        print(f"{now_ct()} waiting for the GPU ({who}): GPU_BUSY {describe(marker)}; games: {blockers}", flush=True)
-        time.sleep(poll_s)
+    try:
+        while True:
+            live = [p for p, _, ok in tickets(marker) if ok]
+            first = bool(live) and live[0] == ticket
+            blockers = busy()
+            if first and read_marker(marker) is None and not blockers:
+                token = f"{who} pid={os.getpid()} est={estimate_min:g} since {now_ct()} t={time.time():.0f}"
+                try:
+                    marker.parent.mkdir(parents=True, exist_ok=True)
+                    with marker.open("x", encoding="utf-8") as f:
+                        f.write(token + "\n")
+                    os.environ[TOKEN_ENV] = token
+                    return token
+                except FileExistsError:
+                    pass
+            text = read_marker(marker)
+            ahead = (remaining_min(text) if text else 0.0) + sum(
+                float(field(t, "est") or DEFAULT_ESTIMATE_MIN) for p, t, ok in tickets(marker) if ok and p.name < ticket.name)
+            limit = max(max_wait_min, ahead + 15.0) if max_wait_min >= 1.0 else max_wait_min
+            if time.time() - since > limit * 60.0:
+                print(f"{now_ct()} STALLED: waited over {limit:.0f} min for the GPU ({who}); games: {blockers}. "
+                      f"Exit 3; rerun the same command to resume.\n{board(marker)}", flush=True)
+                sys.exit(3)
+            pos = live.index(ticket) + 1 if ticket in live else 0
+            print(f"{now_ct()} waiting for the GPU ({who}): place {pos} of {len(live)}, about {ahead:.0f} min of work "
+                  f"ahead; GPU_BUSY {describe(marker)}; games: {blockers}", flush=True)
+            time.sleep(poll_s)
+    finally:
+        ticket.unlink(missing_ok=True)
 
 
 def release(marker: Path, token: str | None) -> None:
@@ -145,11 +226,11 @@ def hold(marker: Path, who: str, **kw):
         release(marker, token)
 
 
-def cmd_run(root: Path, who: str, command: list[str], max_wait_min: float | None) -> int:
+def cmd_run(root: Path, who: str, command: list[str], max_wait_min: float | None, estimate_min: float) -> int:
     if not command:
         sys.exit("gpu_lock run: give the command after --")
     marker = marker_path(root)
-    with hold(marker, who, max_wait_min=max_wait_min):
+    with hold(marker, who, max_wait_min=max_wait_min, estimate_min=estimate_min):
         return subprocess.run(command, cwd=root).returncode   # the child inherits STALWART_GPU_TOKEN
 
 
@@ -225,6 +306,37 @@ def selftest() -> int:
         check(r.returncode == 7, f"run: nested tool goes through and the exit code passes (got {r.returncode})")
         check(read_marker(marker) is None, "run: marker removed afterwards")
 
+        # 8. the queue: first come, first served. A live ticket ahead blocks even when the GPU is free.
+        sleeper = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"])
+        try:
+            q = queue_dir(marker)
+            q.mkdir(parents=True, exist_ok=True)
+            ahead = q / f"{1:020d}-{sleeper.pid}.ticket"
+            ahead.write_text(f"codex shading walls pid={sleeper.pid} est=20 since 5:00 AM CT t={time.time():.0f}\n", encoding="utf-8")
+            check("1. codex shading walls" in board(marker), "board lists the queued batch first, with its estimate")
+            try:
+                acquire(marker, "selftest", max_wait_min=0.002, poll_s=0.01, busy=no_games)
+                check(False, "a live ticket ahead blocks a free GPU")
+            except SystemExit as e:
+                check(e.code == 3 and read_marker(marker) is None, "a live ticket ahead blocks a free GPU (no queue jumping)")
+            check(ahead.exists() and len(list(q.glob("*.ticket"))) == 1, "the waiter removed its own ticket, not the other")
+            sleeper.kill()
+            sleeper.wait(10)
+            check("stale ticket" in board(marker), "board marks a ticket whose process is gone as stale")
+            token = acquire(marker, "selftest", max_wait_min=0.01, poll_s=0.01, busy=no_games)
+            check(token is not None and "est=5" in token, "a stale ticket never blocks: next in line takes the GPU")
+            release(marker, token)
+            ahead.unlink()
+        finally:
+            if sleeper.poll() is None:
+                sleeper.kill()
+
+        # 9. patience grows with the work ahead: a 60-minute holder means a waiter will not stall at 30 minutes
+        marker.write_text(f"claude-3 snow pid={os.getpid()} est=60 since now t={time.time():.0f}\n", encoding="utf-8")
+        check(remaining_min(read_marker(marker)) > 58.0, "the holder's remaining minutes come from its estimate")
+        check("holder expects about 60 more min" in board(marker), "board shows the holder's remaining minutes")
+        marker.unlink()
+
     print(f"gpu_lock selftest: {'passed' if fails == 0 else 'FAILED'} ({fails} failing)")
     return 1 if fails else 0
 
@@ -242,7 +354,8 @@ def main() -> int:
     r = sub.add_parser("run", help="hold the GPU while one command runs")
     r.add_argument("--root", default=".", help="the shared checkout (holds handoff/live/GPU_BUSY)")
     r.add_argument("--who", required=True, help='who and what, e.g. "claude-3 snow timing"')
-    r.add_argument("--max-wait", type=float, default=None, help="minutes before STALLED (default 30)")
+    r.add_argument("--max-wait", type=float, default=None, help="minutes before STALLED (default 30, or the queue ahead + 15)")
+    r.add_argument("--estimate", type=float, default=DEFAULT_ESTIMATE_MIN, help="minutes this batch needs (shown on the board)")
     r.add_argument("command", nargs=argparse.REMAINDER)
     s = sub.add_parser("status")
     s.add_argument("--root", default=".")
@@ -251,9 +364,9 @@ def main() -> int:
         return selftest()
     if a.cmd == "run":
         cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
-        return cmd_run(Path(a.root).resolve(), a.who, cmd, a.max_wait)
+        return cmd_run(Path(a.root).resolve(), a.who, cmd, a.max_wait, a.estimate)
     if a.cmd == "status":
-        print(describe(marker_path(Path(a.root).resolve())))
+        print(board(marker_path(Path(a.root).resolve())))
         return 0
     ap.print_help()
     return 2

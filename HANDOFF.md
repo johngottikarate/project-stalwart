@@ -176,7 +176,15 @@ and tell every track. Reports are in `docs/agent-reports/<track>.md`.
 
 ## Restart point
 
+**Stopped 2026-12-19 6:02 AM CT (claude-1 coordinator, owner's word; Codex out of usage). Resume in this order** (full detail in `handoff/live/TASK-coordinator.md`, last log entry):
+1. Fast-forward the shared checkout to main (owner's yes first) so `tools/gpu_lock.py` is there; claude-3 and Codex were told to use it.
+2. Cars, `street/car-models` (`../stalwart-cars`, 3 commits): lookdiff `review/perf/variants/cars3` vs `cars2g` through the GPU queue (expect byte-identical), then the 3 checks, push, PR. Landed for it: #58 (`VF_VEHICLE`, every scan set required).
+3. Snow (claude-3, `../stalwart-snow`, c71c3bd + b6bb016): review its timing, sheet and the BuildScene budget (about 2.7 s vs main 1.95 s) before pushing.
+4. Walls (Codex, `../stalwart-panel-walls`): round 6 (set 7) rendered, round 7 (set 8) not; round-6/7 code is uncommitted in the worktree. Judge round 6 against the photo first.
+
 **GPU lock (claude-1, 2026-12-19 5:40 AM CT).** claude-3's snow timing deadlocked: its own shell lock wrote `GPU_BUSY`, and the `perfab.py` inside waited 30 min on that marker and stalled with nothing timed. Fixed with one lock for everyone, `tools/gpu_lock.py` (`run`, `status`, `--selftest` in CI): the holder's marker text goes into `STALWART_GPU_TOKEN`, so tools inside the wrapper treat the marker as their own. `rendertest.py` and `texqa.py` use it; the untracked review tools in the shared checkout (`review/perf/tools/perfab.py`, `lookdiff.py`, `f11_leak.py`) honour the token too. Rule in `docs/WORKFLOW.md` "Every session" 6, `CLAUDE.md`/`AGENTS.md` rule 8.
+
+**GPU queue (claude-1, 2026-12-19 6:00 AM CT).** `gpu_lock.py run --estimate N` queues a ticket in `handoff/live/gpu_queue/`; the GPU goes first come first served, `gpu_lock.py status` is the shared board (holder, minutes left, queue with start times), patience is the work ahead + 15 min. The shared checkout's perfab/lookdiff wait for queued tickets instead of jumping them. Prompts carry a GPU plan (batches, estimate, order): WORKFLOW "Every session" 6 and the brief template.
 
 1. Run `python -I tools/handoff/resume.py`. Wait out any active heartbeat, then start one subagent per open track it lists (`docs/WORKFLOW.md`, "When usage runs out"). Coordinator work stays with you: integration, timings, this file and the owner's questions.
 2. **State at hand-over (updated 2026-12-18 01:35 CT, claude-1 coordinator):**
