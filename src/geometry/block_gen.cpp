@@ -272,54 +272,98 @@ private:
         b_.maxCell = mc;
     }
 
+    // A glass pane. Each pane's vertices carry pane-local uv (m from its lower-left) and its size as a negative
+    // panelSize: ShadeGlass traces the paired window's inner sash against that rectangle (interior.hlsli,
+    // GlassInnerSash). Glass never reads panelSize otherwise; the sign marks the encoding.
     void Pane(const Wall& w, float u0, float v0, float u1, float v1, float d, uint32_t glassFlags, bool plywood)
     {
         if (u1 - u0 < 1e-3f || v1 - v0 < 1e-3f) return;
         uint32_t m = b_.material, f = b_.flags;
         b_.material = plywood ? MAT_FRAME : MAT_GLASS;
         b_.flags = plywood ? (glassFlags & VF_LOGGIA) : (glassFlags | VF_NO_SNOW);
+        std::vector<Vertex>& vs = b_.mesh().vertices;
+        const size_t first = vs.size();
         b_.Rect(At(w, u0, v0, d), At(w, u1, v1, d), w.N);
+        if (!plywood && vs.size() > first)
+        {
+            float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f};
+            for (size_t i = first; i < vs.size(); ++i)
+                for (int k = 0; k < 2; ++k)
+                {
+                    const float c = k == 0 ? vs[i].uv.x : vs[i].uv.y;
+                    lo[k] = std::min(lo[k], c);
+                    hi[k] = std::max(hi[k], c);
+                }
+            for (size_t i = first; i < vs.size(); ++i)
+            {
+                vs[i].uv = {vs[i].uv.x - lo[0], vs[i].uv.y - lo[1]};
+                vs[i].panelSize = {-(hi[0] - lo[0]), -(hi[1] - lo[1])};
+            }
+        }
         b_.material = m;
         b_.flags = f;
     }
 
-    // Painted wooden window: frame, centre mullion, equal sashes, a top-hung vent (fortochka) on one sash.
+    // Painted wooden window with paired sashes (GOST 11214-86, type S, drawing 12): a 94 mm deep box of 55 mm
+    // face, a centre mullion, and on each side a 42 mm sash stepped 14 mm behind the box face, its glass held
+    // by 15 x 10 mm beads. The inner sash and pane sit 45 mm further in; ShadeGlass traces them (GlassInnerSash),
+    // except in the hero flat, whose panes are drawn transparent over the modelled room and get real ones.
+    // One side carries a top-hung fortochka in the upper part of its sash.
     void WindowJoinery(const Wall& w, const UVRect& o, float dF, const Flat& fl, uint64_t key, uint32_t extraFlags)
     {
         b_.facade = false;
         b_.material = MAT_FRAME;
         b_.flags = extraFlags;
         b_.seed = fl.seed;
-        const float ft = 0.065f, fd = 0.07f, mw = 0.04f;
-        Bar(w, o.u0, o.v0, o.u0 + ft, o.v1, dF, dF + fd);
-        Bar(w, o.u1 - ft, o.v0, o.u1, o.v1, dF, dF + fd);
-        Bar(w, o.u0 + ft, o.v0, o.u1 - ft, o.v0 + ft, dF, dF + fd);
-        Bar(w, o.u0 + ft, o.v1 - ft, o.u1 - ft, o.v1, dF, dF + fd);
+        const float bf = 0.055f, bd = 0.094f, mw = 0.0275f;          // box face, box depth, half mullion
+        const float sw = 0.048f, s0 = dF + 0.014f, s1 = s0 + 0.042f;  // sash stile face, sash front/back
+        const float gz = s0 + 0.022f, bw = 0.010f, bz = 0.015f;        // glass plane, bead face, bead depth
+        const float inner = 0.045f;                                    // inner sash/pane behind the outer
+        Bar(w, o.u0, o.v0, o.u0 + bf, o.v1, dF, dF + bd);
+        Bar(w, o.u1 - bf, o.v0, o.u1, o.v1, dF, dF + bd);
+        Bar(w, o.u0 + bf, o.v0, o.u1 - bf, o.v0 + bf, dF, dF + bd);
+        Bar(w, o.u0 + bf, o.v1 - bf, o.u1 - bf, o.v1, dF, dF + bd);
         float mid = 0.5f * (o.u0 + o.u1);
-        Bar(w, mid - mw, o.v0 + ft, mid + mw, o.v1 - ft, dF - 0.006f, dF + fd);
+        Bar(w, mid - mw, o.v0 + bf, mid + mw, o.v1 - bf, dF, dF + bd);
         const bool hasVent = (o.v1 - o.v0) > 1.0f;
         const int ventSide = H(key, 7) < 0.5f ? 0 : 1;
-        const float gd = dF + 0.035f;
         const uint32_t gf = fl.glassFlags | extraFlags;
-        for (int side = 0; side < 2; ++side)
+        // A sash ring of stiles inside [a0,a1]x[b0,b1] (front f0, back f1), its beads, and the glass at depth g.
+        auto glazed = [&](float a0, float b0, float a1, float b1, float f0, float f1, float g, float stile)
         {
-            float su0 = side == 0 ? o.u0 + ft : mid + mw;
-            float su1 = side == 0 ? mid - mw : o.u1 - ft;
-            if (hasVent && side == ventSide)
+            Bar(w, a0, b0, a0 + stile, b1, f0, f1);
+            Bar(w, a1 - stile, b0, a1, b1, f0, f1);
+            Bar(w, a0 + stile, b0, a1 - stile, b0 + stile, f0, f1);
+            Bar(w, a0 + stile, b1 - stile, a1 - stile, b1, f0, f1);
+            const float i0 = a0 + stile, i1 = a1 - stile, j0 = b0 + stile, j1 = b1 - stile;
+            Bar(w, i0, j0, i0 + bw, j1, g - bz, g);
+            Bar(w, i1 - bw, j0, i1, j1, g - bz, g);
+            Bar(w, i0 + bw, j0, i1 - bw, j0 + bw, g - bz, g);
+            Bar(w, i0 + bw, j1 - bw, i1 - bw, j1, g - bz, g);
+            Pane(w, i0 + bw, j0 + bw, i1 - bw, j1 - bw, g, gf, false);
+        };
+        for (int layer = 0; layer < (fl.hero ? 2 : 1); ++layer)
+        {
+            const float dz = layer * inner;
+            for (int side = 0; side < 2; ++side)
             {
-                const float ventH = 0.42f, vr = 0.035f;
-                float tv0 = o.v1 - ft - ventH - 0.05f, tv1 = tv0 + 0.05f;
-                Bar(w, su0, tv0, su1, tv1, dF, dF + fd);
-                float vd0 = dF - 0.012f, vd1 = dF + 0.03f;
-                Bar(w, su0, tv1, su0 + vr, o.v1 - ft, vd0, vd1);
-                Bar(w, su1 - vr, tv1, su1, o.v1 - ft, vd0, vd1);
-                Bar(w, su0 + vr, tv1, su1 - vr, tv1 + vr, vd0, vd1);
-                Bar(w, su0 + vr, o.v1 - ft - vr, su1 - vr, o.v1 - ft, vd0, vd1);
-                Pane(w, su0, o.v0 + ft, su1, tv0, gd, gf, false);
-                Pane(w, su0 + vr, tv1 + vr, su1 - vr, o.v1 - ft - vr, vd0 + 0.02f, gf, false);
+                float a0 = side == 0 ? o.u0 + bf : mid + mw;
+                float a1 = side == 0 ? mid - mw : o.u1 - bf;
+                float b0 = o.v0 + bf, b1 = o.v1 - bf;
+                if (hasVent && side == ventSide)
+                {
+                    // The sash is split by a transom rail (the lower ring's top stile); the fortochka is its own
+                    // small sash above it, 4 mm proud of the sash.
+                    const float ventH = 0.42f, tr = b1 - sw - ventH;
+                    glazed(a0, b0, a1, tr, s0 + dz, s1 + dz, gz + dz, sw);
+                    Bar(w, a0, tr, a0 + sw, b1, s0 + dz, s1 + dz);
+                    Bar(w, a1 - sw, tr, a1, b1, s0 + dz, s1 + dz);
+                    Bar(w, a0 + sw, b1 - sw, a1 - sw, b1, s0 + dz, s1 + dz);
+                    glazed(a0 + sw, tr, a1 - sw, b1 - sw, s0 - 0.004f + dz, s0 + 0.036f + dz, gz - 0.002f + dz, 0.036f);
+                }
+                else
+                    glazed(a0, b0, a1, b1, s0 + dz, s1 + dz, gz + dz, sw);
             }
-            else
-                Pane(w, su0, o.v0 + ft, su1, o.v1 - ft, gd, gf, false);
         }
     }
 
