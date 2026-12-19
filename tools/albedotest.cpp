@@ -98,9 +98,7 @@ bool LinearMean(const fs::path& png, float3& mean)
 
 void TestPanelWalls(const Config& cfg, const fs::path& assetRoot, bool requireAssets)
 {
-    const float3 tint = cfg.Vec3("material.panel", "tint", {});
-    const float3 reference = {0.26738f, 0.23665f, 0.16052f}; // ShadePanelScan calibration to set 1
-    for (const uint set : {TEXSET_PRECONCRETE, TEXSET_CONCRETE_006})
+    for (const uint set : {TEXSET_PRECONCRETE, TEXSET_CONCRETE_PANELS})
     {
         const std::string prefix = cfg.Str("textures", "set" + std::to_string(set));
         const fs::path image = assetRoot / (prefix + "_diff_2k.png");
@@ -113,13 +111,12 @@ void TestPanelWalls(const Config& cfg, const fs::path& assetRoot, bool requireAs
         }
         const float3 mean = PanelScanMean(set);
         const float contrast = PanelScanContrast(set);
-        // Match ShadePanelScan: derive scalar grain before applying the calibrated tint.
+        // Check that each source mean normalizes to unit grain in ShadePanelScan.
         const float grain = 0.218f * std::lerp(mean.x, measured.x, contrast) / mean.x
                           + 0.714f * std::lerp(mean.y, measured.y, contrast) / mean.y
                           + 0.068f * std::lerp(mean.z, measured.z, contrast) / mean.z;
-        const float lum = grain * Lum({reference.x * tint.x, reference.y * tint.y, reference.z * tint.z});
-        std::printf("  panel set%u adjusted mean luminance %.4f\n", set, lum);
-        if (lum < 0.35f || lum > 0.55f) Fail("adjusted panel scan mean outside 0.35..0.55");
+        std::printf("  panel set%u normalized grain %.4f\n", set, grain);
+        if (std::fabs(grain - 1.0f) > 0.015f) Fail("panel scan calibration drifted");
     }
 
     int links = 0;
@@ -148,21 +145,53 @@ void TestPanelWalls(const Config& cfg, const fs::path& assetRoot, bool requireAs
             }
     }
     if (links == 0) Fail("no generated window or loggia neighbour pairs");
-    if (PanelScanSet(0.0f) != TEXSET_CONCRETE_006 || PanelScanSet(0.85f) != TEXSET_CONCRETE_006 ||
-        PanelScanSet(1.0f) != TEXSET_PRECONCRETE)
-        Fail("the eroded scan must remain confined to the most exposed panels");
-    for (float age : {0.0f, 0.58f, 1.0f})
+    for (int i = 0; i < 256; ++i)
     {
-        const float light = PanelTone(1.0f, age);
-        const float dark = PanelTone(0.0f, age);
-        if (dark >= 1.0f || light <= 1.0f || std::fabs(0.5f * (dark + light) - 1.0f) > 0.001f)
-            Fail("panel tone must vary with exposure around the measured mean");
+        const float seed = static_cast<float>(i) / 256.0f;
+        if (PanelTone(seed) < 0.92f || PanelTone(seed) > 1.08f)
+            Fail("panel tone exceeded the 8 percent range");
     }
-    for (float reach : {1.22f, 2.20f, 2.50f, 3.80f})
+    for (float reach : {0.53f, 0.62f, 1.28f, 1.45f, 1.49f})
+    {
+        const float nearLip = PanelRunoff(0.005f, reach);
+        const float midway = PanelRunoff(reach * 0.5f, reach);
         if (PanelRunoff(-0.01f, reach) != 0.0f || PanelRunoff(0.0f, reach) != 0.0f ||
-            PanelRunoff(0.10f, reach) <= 0.0f || PanelRunoff(reach, reach) != 0.0f)
-            Fail("window or parapet runoff lies outside the downward source interval");
+            PanelRunoff(reach, reach) != 0.0f || nearLip < 0.95f || midway <= 0.0f || midway >= nearLip)
+            Fail("runoff must start at the lip, peak immediately, and fade inside its interval");
+    }
     std::printf("  panel walls: %d generated window/loggia neighbour pairs, downward-only runoff support\n", links);
+}
+
+void TestBuildingMetal(const Config& cfg)
+{
+    const SceneGeometry scene = BuildScene(cfg);
+    std::array<size_t, 4> count{};
+    size_t pipes = 0;
+    for (const Vertex& v : scene.mesh.vertices)
+    {
+        const FacadeMetalPoint q{v.pos, {v.windowRect.x, v.windowRect.y, v.windowRect.z}, v.normal.y,
+                                 v.panelSize.x, v.panelPos.x, v.windowRect.z, v.extra.y, v.seed,
+                                 v.material, v.flags};
+        const uint set = FacadeMetalSet(q);
+        if (set == TEXSET_MAX) continue;
+        if (set < TEXSET_RUSTY_PAINT || set > TEXSET_CORRUGATED)
+        {
+            Fail("building metal routed outside scan sets 10 through 13");
+            break;
+        }
+        ++count[set - TEXSET_RUSTY_PAINT];
+        if ((v.flags & VF_LOGGIA) != 0u && set == TEXSET_RUSTY_PAINT) ++pipes;
+    }
+    if (std::find(count.begin(), count.end(), 0) != count.end() || pipes == 0)
+        Fail("a building metal scan or loggia pipe has no matching scene vertices");
+    std::printf("  building metal vertices: set10 %zu, set11 %zu, set12 %zu, set13 %zu (%zu pipe)\n",
+                count[0], count[1], count[2], count[3], pipes);
+
+    const FacadeMetalPoint door{{7.5f, 1.5f, 0.1f}, {}, 0, 3, 1.5f, 2.8f, 0.1f, 0, MAT_RUST_METAL, 0};
+    const FacadeMetalPoint roof{{7.5f, 27.3f, -0.03f}, {}, 0, 0, 0, 0, 0, 0, MAT_RUST_METAL, 0};
+    const FacadeMetalPoint frame{{7.5f, 2.6f, 0.05f}, {}, 0, 3, 2.7f, 2.8f, 0.05f, 0, MAT_RUST_METAL, VF_LOGGIA};
+    if (FacadeMetalSet(door) != TEXSET_MAX || FacadeMetalSet(roof) != TEXSET_MAX || FacadeMetalSet(frame) != TEXSET_MAX)
+        Fail("building scans must leave the door, roof and loggia frame outside the scan route");
 }
 
 } // namespace
@@ -248,6 +277,7 @@ int main(int argc, char** argv)
         }
     }
     TestPanelWalls(cfg, assetRoot, requirePanelAssets);
+    TestBuildingMetal(cfg);
     if (declared == 0) Fail("no [material.*] declares albedo");
     std::printf("albedotest: %d materials declare a measured albedo, %d checked against their texture, %d texture checks skipped "
                 "(asset cache missing), %d failures\n", declared, measured, skipped, failures);

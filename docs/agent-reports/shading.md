@@ -304,9 +304,9 @@ wrap needs the contract.
 
 ## Ingenuity
 
-- **Reuse:** the `albedo` / `albedo_range` keys in `data/scene.cfg` are a measured, cited base colour per material that any system can read instead of a scan-relative tint: the light bake (`light_bake.cpp` reads `tint` as bounce albedo today, contract request 5), the coming physics sandbox (dust, debris colour), and `tools/albedotest` already reads them. One value, `g.age`, still drives all six weathering effects in `weathering.hlsli` through reveal thresholds, and the closed-form fog integral in `sky_fog.hlsli` serves both the scene and sky passes. Snow (2026-12-19): the slush ring is one value, a linear distance ramp in the ground's `extra.y`. The shader shapes it per pixel, and the same HeightBlend against each surface's own height map serves banks, skirts, ledges and the canopy.
-- **Shortcut:** avoided hand-tuning tints by eye per view, which breaks the moment a scan is swapped: the tint is now derived from the scan's measured linear mean and `albedotest` fails on any drift. Taken on purpose: one bark material for birch and linden alike (the shader cannot tell the species apart yet, contract request 6), a 60 degree field-of-view estimate for the bark's pixel footprint, and interior-mapped windows instead of geometry, which break at grazing angles up close. Snow glints are a hashed facet per 2.5 mm cell, not a microfacet glint model. Where it breaks: under grazing light the sparkles are uniform in size, and the scan's own sparkle is not used. The wrap term is not wired, so a bank's shadow side is as dark as concrete.
-- **How did they:** the procedural birch bark keeps the configured albedo exactly at every distance, because each pattern layer has a known mean (lenticels 0.9595 in closed form, scars 0.9683 by a 600k-sample Monte Carlo of the shader's formula) and fades to it below a pixel; `albedotest` proves the data side (7 materials within 2 % of target, a planted texture swap fails at 18.2 %), and the bark costs +0.05 ms of scene pass in Director shot 0 (1.94 to 1.99 ms, two interleaved 5-run A/Bs of the same exe, 1600 x 900, RTX 5070) and nothing measurable elsewhere. The snow ramp is linear beside a straight bank, so a 6 m ground triangle carries it exactly and only cells that need it are refined. This removed 70k ground triangles from the first version, and streettest §12 checks that no ramp lies past the reach.
+- **Reuse:** the `albedo` / `albedo_range` keys in `data/scene.cfg` are a measured, cited base colour per material that any system can read instead of a scan-relative tint: the light bake (`light_bake.cpp` reads `tint` as bounce albedo today, contract request 5), the coming physics sandbox (dust, debris colour), and `tools/albedotest` already reads them. One value, `g.age`, still drives all six weathering effects in `weathering.hlsli` through reveal thresholds, and the closed-form fog integral in `sky_fog.hlsli` serves both the scene and sky passes. In the wall follow-up, `PanelMap` carries sill and slab limits and `FacadeMetalSet` routes the same vertex data in the shader and in the focused CPU test. Snow (2026-12-19): the slush ring is one value, a linear distance ramp in the ground's `extra.y`. The shader shapes it per pixel, and the same HeightBlend against each surface's own height map serves banks, skirts, ledges and the canopy.
+- **Shortcut:** avoided hand-tuning tints by eye per view, which breaks the moment a scan is swapped: the tint is now derived from the scan's measured linear mean and `albedotest` fails on any drift. Taken on purpose: one bark material for birch and linden alike (the shader cannot tell the species apart yet, contract request 6), a 60 degree field-of-view estimate for the bark's pixel footprint, and interior-mapped windows instead of geometry, which break at grazing angles up close. Unanchored noise streaks break where an opening has no ledge above it, and a stamped scan makes a second grid across the face. The new deposits run only below a physical source. Snow glints are a hashed facet per 2.5 mm cell, not a microfacet glint model. Where it breaks: under grazing light the sparkles are uniform in size, and the scan's own sparkle is not used. The wrap term is not wired, so a bank's shadow side is as dark as concrete.
+- **How did they:** the procedural birch bark keeps the configured albedo exactly at every distance, because each pattern layer has a known mean (lenticels 0.9595 in closed form, scars 0.9683 by a 600k-sample Monte Carlo of the shader's formula) and fades to it below a pixel; `albedotest` proves the data side (7 materials within 2 % of target, a planted texture swap fails at 18.2 %), and the bark costs +0.05 ms of scene pass in Director shot 0 (1.94 to 1.99 ms, two interleaved 5-run A/Bs of the same exe, 1600 x 900, RTX 5070) and nothing measurable elsewhere. `albedotest` also checks 1,393 neighbouring bays, both scan means, the 8% panel-tone range, the runoff bounds, and coverage of all four building metal scans. The snow ramp is linear beside a straight bank, so a 6 m ground triangle carries it exactly and only cells that need it are refined. This removed 70k ground triangles from the first version, and streettest §12 checks that no ramp lies past the reach.
 
 ## References
 
@@ -513,3 +513,79 @@ concrete and metal can be checked against their own references.
 Task log for the coordinator
 
 - 2026-12-19 4:43 AM CT · codex · shading · round 5 panel runoff, greys and joint mastic, 21/21 tests and +0.041 ms max median GPU delta · `docs/agent-reports/shading.md` coordinator review follow-up
+
+## Round 6–8 send-back — aggregate and runoff
+
+Rebased the four original wall commits onto `cad166b`, then `e548c68` and `7b001c6` when the GPU lock and queue landed. Those baselines have identical renderer sources, shaders and data. The captures use the executable built from `cad166b`. Round 6 uses set 7 (`concrete_panels`) and round 7 uses set 8 (`preconcrete_wall_001`) with the same cameras, weather, source masks and base panel luminance. Both use their scanned colour variation, roughness and tangent normals. The fixed seed moves panel luminance by up to 8% around its clean mean. The warm/cool variation is bounded to ±2% of the red and blue channels. Scan colour is converted to scalar grain before the measured tint is applied.
+
+The new deposit mask begins just beneath a real joint or edge and decays to zero over 0.53–1.49 m. Sill ends, the sill lip, the top horizontal panel joint, loggia slab corners, the parapet and the plinth ledge each contribute only below the corresponding source. Near the camera, scan height directs the sediment into pores. Concrete on the selected building surfaces shares the scan, with its own measured mean. The untagged plinth and parapet use the configured block dimensions encoded in the shader. Continuous bands use overlapping seeded crops, and loggia concrete uses the panel origin carried by the generator.
+
+### References for this pass
+
+- Artyom Svetlov's 1979 Ramenskoye 1-464 block is the review target for aggregate, panel greys and concentrated dark streaks directly below slab edges and corners. The available winter photograph is daylight, so it guides the surface structure and relative tone. [Ramenskoye winter facade](https://commons.wikimedia.org/wiki/File:Ramenskoye_Mikhalevich_street_27_2024-12_1735656817.JPG)
+- Poly Haven describes set 7 as stamped concrete with corrugation and visible seams. Its close crop is a candidate for aggregate strength, but a stamped rib or an extra photographed joint is a mismatch with the original panel. [Concrete Panels](https://polyhaven.com/a/concrete_panels)
+- Poly Haven describes set 8 as painted, cracked and chipped plaster/concrete. Its exposed patches are a candidate for grain, but its paint and cracks can give the material away. [Preconcrete Wall 001](https://polyhaven.com/a/preconcrete_wall_001)
+
+The reopened metal scope uses the four already registered scans. Chipped paint on pipes and porch posts uses set 10. Profiled balcony sheets use sets 11 and 13, and the vent grilles and post footings use set 12. The scan varies colour, the normal and material response. The lower ends and flashing edges concentrate orange-brown corrosion. The selector uses the authored floor height, block outline, loggia recess depth and porch paint overrides to protect the unrelated users of the metal IDs. Any change to those dimensions requires an update or geometry role tags. No separate balcony rail mesh appears in this inventory.
+
+- Set 10 supplies flaked paint and dark corrosion. Its corrugation makes it an imperfect stand-in for a smooth pipe, so its tangent-normal strength is reduced on the pipe and posts. [Rusty Painted Metal](https://polyhaven.com/a/rusty_painted_metal)
+- Sets 11 and 13 distinguish worn painted ribs from corroded profiled sheet. The mesh already provides the rib silhouette. [Painted Metal Shutter](https://polyhaven.com/a/painted_metal_shutter) and [Rusty Corrugated Iron](https://polyhaven.com/a/rusty_corrugated_iron)
+- Set 12 contains worn, pitted diamond plate. Its raised tread is limited to small fittings. [Metal Plate](https://polyhaven.com/a/metal_plate)
+
+### Round observations
+
+- **Round 6 · set 7 candidate.** At 2 m the scanned ribs and rectangular outlines are prominent on the wall, sill and recess. The 10 m render still shows those stamped divisions across the real panels and plinth. They create a second scale of joints absent from the Ramenskoye facade, so set 7 was dropped as the main face. The dark marks directly under the sill ends and parapet require a scan without those competing lines.
+
+- **Round 7 · set 8 candidate.** At 2 m its patches and fine relief replace the extraneous rectangular joints, but long deep cracks still read as paint. At 10 m the grey panels vary in tone and the strongest stains sit at the upper joints, sill ends and loggia slab corners. The new streaks remain more regularly spaced along the plinth than in the reference. Selected set 8 from the matched 2 m and 10 m pairs because it avoids the moulded ribs and extra joint grid.
+
+- **Round 8 · selected set 8.** The centred grain curve compresses the deepest painted fissures while keeping relief over the intervening grain. Gradients follow the sampled crop through the overlap on continuous bands. Collection differs between low points along the same ledge. Metal parts use the existing scans and mastic remains on its exterior joint route. The offline full-image mean after the grain curve is 1.0053, about 0.5% above the calibrated base before stain or panel tone.
+
+The close and middle views still show the source scan's painted texture, especially the wandering cracks and isolated chipped patches. The reference has more closely packed exposed stone. Request a grey exposed-aggregate precast scan at a known scale with diffuse, normal, ARM and height maps, without photographed joints. A new set entry is coordinator work. Conclude this face-scan pass at round 8.
+
+### Verification for this pass
+
+- Shader and tool build completed with zero warnings. `python -I tools/run_tests.py build-walls` ended `run_tests: 21/21 passed`. The ownership-only snapshot against `origin/main` ended `check_pr: OK` after excluding the coordinator's scene hooks. `python -I tools/ci/check_pr_test.py` ended `check_pr_test: pass (0 failing checks)`.
+- The asset-backed `albedotest` checked all seven measured surfaces and both scan means, plus 1,393 generated facade neighbours, the 8% tone bounds and the runoff support. The very-early and midpoint samples check that the loss peaks immediately below the source and falls toward the end.
+- `FacadeMetalSet` is the same code in the shader and the CPU test. The generated scene routed 14,874 vertices to set 10, 2,188 to set 11, 192 to set 12 and 9,162 to set 13, including 3,840 pipe vertices. The door, roof and loggia frame test points are excluded. Alloy and fitting identity still require geometry tags.
+- Photo, after and main sheets are in `review/shading/sidebyside/panel-walls/round-6` through `round-8`. Main is the `cad166b` renderer build, unchanged by the queue changes through the requested base `7b001c6`. The car-model merge `b771231` landed during timing. The comparison and CPU suite cover the requested pre-car base. The shared GPU queue ran round 6's remaining plinth pair, all of round 7 and all of round 8. Round 8 adds porch metal and inner-parapet close-ups to the six required views.
+
+### Round 8 giveaways, nearest first
+
+| View | Difference visible in the comparison |
+| --- | --- |
+| `wall_plinth` | Short dark tracks start at the ledge. The band still shows the scan's plaster fissures and the vent reads as solid diamond plate. The photo slot shows the upper façade. |
+| `wall_2m` | The sill-end stain is distinctly darker beneath the lip, but the mastic edge is straight and the face still has sparse chips and a network of long cracks. Ramenskoye has denser exposed stone and rougher repairs. |
+| `wall_porch_metal` | The blue edge and green posts carry scanned relief. The blue edge has broad bands from the source spray/chip scan, and the painted section still looks more regular than weathered sheet. The photo lacks a comparable porch underside. |
+| `wall_inner_parapet` | The shaded wall reveals a change in coarse grain, but the light is too low to verify inner-face stain strength. The photo shows the exterior roofline. |
+| `wall_10m` | Streaks now start at sill ends, joints and loggia slab corners and fade downward. Their beginnings still repeat more often than the reference, especially along the plinth, and some of the cladding is a uniform dark red at this distance. |
+| `entrance_approach` | Plinth and porch edges read as separate surfaces. Cladding colour still groups into regularly sized rectangles and the floor joints are straighter than the photo's repairs. |
+| `wall_30m` | The contrast below sill ends and along the lower joints is visible at native capture scale. Repairs are more individual in the reference, and some upper levels read as a regular grid. |
+| `street_overview` | The façade grid dominates the wash at this distance. Relative metal colour and panel tone are visible, while aggregate and individual rust spots are below this view's scale. |
+
+The existing panel data does not encode part IDs for the plinth, inner parapet or individual metal fittings. The scan selection uses the current block footprints and porch dimensions. Add part IDs before changing those dimensions or assigning alloy-specific looks. The pipe route has CPU coverage. A modelled pipe close-up, the inner parapet in matched lighting and the coordinator's photo-match judgment remain open.
+
+### Round 8 paired GPU timing
+
+GPU pass totals in milliseconds at 1600×900 on the RTX 5070. Baseline and candidate
+were interleaved at fixed scene time 10.5 s after 120 warm-up frames per capture.
+The table gives the median of 2 captures per variant. Target +0.300 ms or less.
+
+| View | Main | Round 8 | Delta |
+| --- | ---: | ---: | ---: |
+| `wall_2m` | 1.442 | 1.465 | +0.023 |
+| `wall_10m` | 1.680 | 1.663 | -0.017 |
+| `wall_30m` | 2.116 | 2.123 | +0.007 |
+| `street_overview` | 2.389 | 2.537 | +0.148 |
+| `entrance_approach` | 1.736 | 1.709 | -0.026 |
+| `wall_plinth` | 1.493 | 1.474 | -0.019 |
+
+Largest median delta +0.148 ms. Raw data is in
+`review/shading/sidebyside/panel-walls/timing-round-8-1600x900.json`.
+
+Restart from the local shading and coordinator-hook commits on `shading/panel-walls`.
+Round 8 is the last face scan comparison. The sheet set and the aggregate scan request
+above are ready for coordinator review.
+
+Task log for the coordinator
+
+- 2026-12-19 2:34 PM CT · codex · shading · round 8 aggregate candidate, short causal runoff and scanned building metal · 21/21 tests · max +0.148 ms GPU at 1600×900 · `docs/agent-reports/shading.md`
