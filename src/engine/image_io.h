@@ -48,6 +48,12 @@ enum class TexEncoding
     Height,  // height / displacement: R16_UNORM from the first channel (8-bit sources scaled by 257), mips on values
 };
 
+// The size a scan is loaded at, per axis: block compression needs whole 4x4 blocks, so the last 1-3 rows or columns
+// of an odd-sized scan are cropped (every map of a set alike). Below 4 the size is kept, and a block-compressed map
+// then fails at startup. One rule for LoadPngTexture and tools/assetcheck, which checks every manifest image with it.
+constexpr uint32_t ScanLoadExtent(uint32_t n) { return n >= 4 ? (n & ~3u) : n; }
+constexpr uint32_t kMaxImageExtent = 16384;   // LoadPngTexture refuses anything larger
+
 // PNG (8- or 16-bit; gray, gray + alpha, RGB or RGBA) -> RGBA8 (Srgb, Linear) or R16 (Height) with a full
 // box-filtered mip chain. 16-bit colour is rounded to 8 bits, not truncated; albedo stays sRGB-encoded.
 TextureData LoadPngTexture(const std::wstring& path, TexEncoding encoding);

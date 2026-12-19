@@ -166,10 +166,10 @@ public:
         cacheDir_ = cacheDir;
         for (const auto& prefix : s.texSetPrefixes)
         {
-            jobs_.push_back({root / Widen(prefix + "_diff_2k.png"), TexEncoding::Srgb, false});
-            jobs_.push_back({root / Widen(prefix + "_nor_gl_2k.png"), TexEncoding::Linear, false});
-            jobs_.push_back({root / Widen(prefix + "_arm_2k.png"), TexEncoding::Linear, false});
-            jobs_.push_back({root / Widen(prefix + "_disp_2k.png"), TexEncoding::Height, false, true});
+            static constexpr TexEncoding encodings[TEXSET_MAPS] = {TexEncoding::Srgb, TexEncoding::Linear, TexEncoding::Linear,
+                                                                   TexEncoding::Height};
+            for (uint32_t m = 0; m < TEXSET_MAPS; ++m)
+                jobs_.push_back({root / Widen(prefix + kScanMapFiles[m].suffix), encodings[m], false, kScanMapFiles[m].optional});
         }
         jobs_.push_back({root / Widen(s.skyFile), TexEncoding::Linear, true});
         results_.resize(jobs_.size());

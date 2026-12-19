@@ -72,6 +72,8 @@ New ideas go into the next milestone, not into this one, unless the owner asks f
 - QA inventory: `qa/texqa` c48a3e9, reviewed, ready to land (`[qa]` PR).
 - Next: assign the frames, sashes, doors, glass, roof and the borrowed MAT_FRAME objects to tracks using the new scans, each through the look gate.
 
+**Startup smoke test in CI (2026-12-19, claude-2):** `assetcheck` (tools/tests.cfg, ci = 1). Twice today, two PRs that each passed CI stopped startup together (the cotton 2048x2050 maps against BC; set 21 missing from the manifest). The manifest now records each image's header, and assetcheck replays startup from it through the engine's own code: the file list (`ReadEngineSettings` + `kScanMapFiles`, now shared with main.cpp), the crop rule (`ScanLoadExtent`), and the real `LoadPngTexture`/`EncodeScanTexture` on stand-in PNGs with the recorded headers. Where the assets exist, it compares every recorded header with its file. It catches both of today's breakages (tested by removing the crop, and with main's manifest). 2.8 s without assets, 4.9 s with.
+
 **Glass grime (2026-12-19, claude-2):** ambientCG SurfaceImperfections008 is texture set 21 (`TEXSET_GLASS_GRIME`), made by `tools/make_glass_grime.py`; its opacity is the height slot (BC4, `TexSetHeight`); +50.8 MB texture VRAM (1056.6 -> 1107.4 MB), 4 views byte-identical. For claude-3's windows (phase 2a). Inbox names are accounts, and a wrong one (Codex read "engine") now fails loudly.
 
 **Steering (2026-12-19):** the owner made steering and reassigning agents the coordinator's job. It goes through the inbox (`tools/handoff/inbox.py`, `docs/WORKFLOW.md` 6a), so claude-3 and Codex get corrections without the owner pasting them. An agent that has sent a round runs `inbox.py wait` and wakes on the reply, and the coordinator waits on its own inbox the same way, so nobody relays "done" (verified: the selftest, and an end-to-end wait on the coordinator inbox that returned when a message landed and timed out with exit 2 when none did).
@@ -141,7 +143,7 @@ cinematic and explorable, in the style of a 2000s GPU tech demo. The long-term g
 
 - **Design reference:** a completed static study of NVIDIA's 2000–2007 demos. It is not in this repo and must never be committed, because it contains NVIDIA material. The ideas used are listed in `docs/ARCHITECTURE.md`. All code, names and text here are original.
 - **Look reference:** real buildings, documented on Wikipedia's Khrushchevka and Brezhnevka pages: 9–17 storeys, 2.7 m ceilings, flat bitumen roofs, a grid of separating panel seams, drab grey. Copyrighted photo books (Eastern Blocks II, RBTH, Hyperallergic) were used for mood only.
-- **Assets:** CC0 Poly Haven textures and sky, not stored in git. Run `python -I tools/fetch_assets.py` (downloads about 157 MB and verifies MD5 against `assets/manifest.json`). Credits are in `assets/third_party/polyhaven/CREDITS.md`.
+- **Assets:** CC0 Poly Haven textures and sky, not stored in git. Run `python -I tools/fetch_assets.py` (downloads about 157 MB and verifies MD5 against `assets/manifest.json`). Credits are in `assets/third_party/polyhaven/CREDITS.md`. Set 21 (ambientCG glass grime) is made, not downloaded: the manifest's `how` gives the steps. **Adding or replacing a scan:** add it to the manifest, then run `python -I tools/fetch_assets.py --record-headers`. CI's `assetcheck` replays startup's file checks from those headers (it has no assets and no GPU) and fails when startup would stop.
 
 ## Toolchain (verified on the owner's PC)
 

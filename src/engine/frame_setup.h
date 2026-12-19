@@ -6,6 +6,7 @@
 #include "shared/post_bloom.h"   // POST_BLOOM_BLEND, the default of [post] bloom_blend
 #include "shared/ppr_shared.h"   // PPR_SCALE, the default of [ppr] scale
 #include "ppr_frame.h"          // ParsePprArg, FindPuddlePlane, BuildPprFrame
+#include "shared/texset_shared.h"   // TEXSET_MAPS, kScanMapFiles
 #include <vector>
 
 namespace sw {
@@ -59,6 +60,16 @@ uint32_t LightCircuitFromName(const std::string& name);
 void ApplySwitchArg(EngineSettings& s, const std::string& text);
 
 EngineSettings ReadEngineSettings(const Config& cfg);
+
+// The files startup loads for each texture set, in TEXMAP_* order: <prefix><suffix>, relative to the project root.
+// main.cpp's AssetLoader loads them; tools/assetcheck checks the asset manifest supplies each one (CI has no assets).
+struct ScanMapFile
+{
+    const char* suffix;
+    bool optional;   // a missing file gets a flat stand-in instead of stopping startup
+};
+inline constexpr ScanMapFile kScanMapFiles[TEXSET_MAPS] = {
+    {"_diff_2k.png", false}, {"_nor_gl_2k.png", false}, {"_arm_2k.png", false}, {"_disp_2k.png", true}};
 // --ppr: "off" disables mirrored puddles; anything else enables them on the PuddlePlane with that id (ParsePprArg).
 // Fails on an empty value. Lets one build be timed off and on (review/perf/variants/<name>/args.txt).
 void ApplyPprArg(EngineSettings& s, const std::string& value);
