@@ -785,16 +785,32 @@ private:
         for (const StreetPlan::Dip& d : P_.dips)
         {
             if (!d.water) continue;
-            const float bottom = P_.DriveY(d.c.x, d.c.z);
+            const V3 c{d.c.x, d.level, d.c.z};
+            // The water is a flat fan out to the bowl's hidden rim (FinishStreetPlan: where the bowl has risen
+            // kPuddleRimRise above the water), so the edge you see is the ground meeting the water on the fine
+            // ground grid (scenery.cpp): the bowl's lobes, not a polygon. The fan keeps every chord within 0.5 mm of
+            // the rim curve anyway, so no straight edge shows if the rim is ever in view.
+            const std::function<float(float)> rimR = [&d](float t) { return d.RimR(t); };
+            const int n = PolarSegments(rimR, kPuddleChordError);
+            std::vector<V3> rim(static_cast<size_t>(n));
+            float radius = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                const float a = 2.0f * kPi * static_cast<float>(i) / static_cast<float>(n), r = d.RimR(a);
+                rim[static_cast<size_t>(i)] = c + V3{std::cos(a) * r, 0, std::sin(a) * r};
+                const V3 e = rim[static_cast<size_t>(i)] - c;
+                radius = std::max(radius, std::hypot(e.x, e.z));   // of the stored floats: the bound is exact
+            }
             // One record feeds both the water mesh and SceneGeometry::PuddlePlane, so the mirror plane the PPR
-            // passes use is the surface that is drawn (centre.y = water level, radius = visible disc).
-            const SceneGeometry::PuddlePlane plane{d.id, {d.c.x, bottom + 0.55f * d.depth, d.c.z}, 0.8f * d.r};
+            // passes use is the surface that is drawn (centre.y = water level), and its radius is the fan's
+            // farthest vertex, so the receiver test (PprOnDisc) covers every water pixel.
+            const SceneGeometry::PuddlePlane plane{d.id, {c.x, c.y, c.z}, radius};
             scene_.puddles.push_back(plane);
             const size_t v0 = V0();
             b_.material = MAT_SNOW;
             b_.flags = VF_NO_SNOW;
             b_.seed = rng_.Uniform();
-            Disc({plane.center.x, plane.center.y, plane.center.z}, plane.radius, 20, kUp);
+            for (int i = 0; i < n; ++i) FlatTri(c, rim[static_cast<size_t>(i)], rim[static_cast<size_t>((i + 1) % n)], kUp);
             SnowKind(v0, kSnowWater);
             b_.flags = 0;
             ++puddles_;

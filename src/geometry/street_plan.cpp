@@ -15,7 +15,9 @@
 #include "geometry/street.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 namespace sw::geo {
 namespace {
@@ -172,23 +174,177 @@ bool StreetPlan::DesignY(float x, float z, float R, float& y) const
     return true;
 }
 
-float StreetPlan::DipDepth(float x, float z) const
+// ---- settled water bowls (street.h) ---------------------------------------------------------------------------
+float PuddleShape::S(float theta) const
+{
+    float s = 1.0f;
+    for (int k = 0; k < kHarmonics; ++k) s += amp[k] * std::cos(static_cast<float>(k + 2) * theta + phase[k]);
+    return s;
+}
+
+float PuddleShape::MaxS() const
+{
+    float m = 1.0f;
+    for (int k = 0; k < kHarmonics; ++k) m += amp[k];
+    return m;   // a bound (the harmonics rarely peak together)
+}
+
+PuddleShape PuddleShapeFor(V3 centre)
+{
+    // splitmix64 from the centre's bits: stable while the dip stays put, independent of ids and list order.
+    uint32_t bx, bz;
+    std::memcpy(&bx, &centre.x, 4);
+    std::memcpy(&bz, &centre.z, 4);
+    uint64_t s = (static_cast<uint64_t>(bx) << 32) ^ bz;
+    auto next = [&s]() {
+        uint64_t z = (s += 0x9E3779B97F4A7C15ull);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        return static_cast<float>((z ^ (z >> 31)) >> 40) / 16777216.0f;   // [0, 1)
+    };
+    PuddleShape o;
+    const float lo[PuddleShape::kHarmonics] = {0.05f, 0.03f, 0.015f}, hi[PuddleShape::kHarmonics] = {0.10f, 0.06f, 0.035f};
+    for (int k = 0; k < PuddleShape::kHarmonics; ++k)
+    {
+        o.amp[k] = lo[k] + (hi[k] - lo[k]) * next();
+        o.phase[k] = 6.28318531f * next();
+    }
+    return o;
+}
+
+float PolarChordError(const std::function<float(float)>& R, int n)
+{
+    constexpr float kTau = 6.28318531f;
+    float worst = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        const float t0 = kTau * static_cast<float>(i) / static_cast<float>(n);
+        const float t1 = kTau * static_cast<float>(i + 1) / static_cast<float>(n);
+        const float r0 = R(t0), r1 = R(t1);
+        const float ax = r0 * std::cos(t0), az = r0 * std::sin(t0);
+        const float ex = r1 * std::cos(t1) - ax, ez = r1 * std::sin(t1) - az, len = std::hypot(ex, ez);
+        for (int j = 1; j < 8; ++j)
+        {   // the curve between two rim vertices, against the chord's line
+            const float t = t0 + (t1 - t0) * static_cast<float>(j) / 8.0f, r = R(t);
+            const float px = r * std::cos(t) - ax, pz = r * std::sin(t) - az;
+            worst = std::max(worst, std::fabs(px * ez - pz * ex) / std::max(len, 1e-9f));
+        }
+    }
+    return worst;
+}
+
+int PolarSegments(const std::function<float(float)>& R, float maxError)
+{
+    // Start from the circle of the largest radius (sagitta r (1 - cos(pi / n)) <= e), then add vertices until the
+    // lobes, which bend tighter than that circle, are within the bound too.
+    float rMax = 0;
+    for (int i = 0; i < 256; ++i) rMax = std::max(rMax, R(6.28318531f * static_cast<float>(i) / 256.0f));
+    const float c = std::clamp(1.0f - maxError / std::max(rMax, 1e-6f), -1.0f, 1.0f);
+    int n = std::max(8, static_cast<int>(std::ceil(3.14159265f / std::max(std::acos(c), 1e-4f))));
+    n = (n + 3) / 4 * 4;
+    while (n < 4096 && PolarChordError(R, n) > maxError) n += 4;
+    return n;
+}
+
+float StreetPlan::Dip::Q(float x, float z) const
+{
+    const float dx = x - c.x, dz = z - c.z, rho2 = dx * dx + dz * dz;
+    if (!water) return rho2 / (r * r);
+    if (rho2 >= r * r * shape.MaxS() * shape.MaxS()) return rho2 / (r * r);   // outside every lobe: skip the cosines
+    const float re = r * shape.S(std::atan2(dz, dx));
+    return rho2 / (re * re);
+}
+
+float StreetPlan::Dip::RimR(float theta) const
+{
+    if (rim.empty()) return 0;
+    const int n = static_cast<int>(rim.size());
+    float u = theta / 6.28318531f;
+    u = (u - std::floor(u)) * static_cast<float>(n);
+    const int i = static_cast<int>(u) % n;
+    const float t = u - std::floor(u);
+    const float p0 = rim[static_cast<size_t>((i + n - 1) % n)], p1 = rim[static_cast<size_t>(i)];
+    const float p2 = rim[static_cast<size_t>((i + 1) % n)], p3 = rim[static_cast<size_t>((i + 2) % n)];
+    return p1 + 0.5f * t * (p2 - p0 + t * (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3 + t * (3.0f * (p1 - p2) + p3 - p0)));
+}
+
+// Depression below the design surface. An inlet dip is the plain settled bowl depth (1 - q)^2. A water dip settles
+// level ("birdbath"): toward its centre the bowl also loses the road's fall (design - designC), so its floor holds
+// water on a cross-falling drive instead of draining down it, and its radius follows the dip's lobes.
+float StreetPlan::DipDrop(float x, float z, float design) const
 {
     float h = 0;
     for (const Dip& d : dips)
     {
-        const float dx = x - d.c.x, dz = z - d.c.z;
-        const float q = (dx * dx + dz * dz) / (d.r * d.r);
-        if (q < 1.0f) h += d.depth * (1.0f - q) * (1.0f - q);
+        const float q = d.Q(x, z);
+        if (q >= 1.0f) continue;
+        const float w = (1.0f - q) * (1.0f - q);
+        h += d.depth * w;
+        if (d.water) h += (design - d.designC) * w;
     }
     return h;
+}
+
+float StreetPlan::DipDepth(float x, float z) const
+{
+    float y = 0;
+    if (!DesignY(x, z, 1.5f, y)) DesignY(x, z, 6.0f, y);
+    return DipDrop(x, z, y);
 }
 
 float StreetPlan::DriveY(float x, float z) const
 {
     float y = 0;
     if (!DesignY(x, z, 1.5f, y)) DesignY(x, z, 6.0f, y);
-    return y - DipDepth(x, z);
+    return y - DipDrop(x, z, y);
+}
+
+float StreetPlan::WaterShore(const Dip& d, float theta, float rise) const
+{
+    const float cx = std::cos(theta), cz = std::sin(theta), target = d.level + rise;
+    const float rMax = d.r * d.shape.MaxS();
+    float lo = 0, hi = -1;
+    for (float rho = 0.005f; rho <= rMax; rho += 0.005f)
+    {
+        if (DriveY(d.c.x + cx * rho, d.c.z + cz * rho) >= target)
+        {
+            hi = rho;
+            break;
+        }
+        lo = rho;
+    }
+    if (hi < 0) return rMax;   // never rises above the water on this ray (FinishStreetPlan keeps the level below)
+    for (int it = 0; it < 18; ++it)
+    {
+        const float m = 0.5f * (lo + hi);
+        (DriveY(d.c.x + cx * m, d.c.z + cz * m) >= target ? hi : lo) = m;
+    }
+    return hi;
+}
+
+bool StreetPlan::NeedsFineGround(const Area& cell) const
+{
+    for (const Dip& d : dips)
+    {
+        if (!d.water) continue;
+        const float R = d.r * d.shape.MaxS();
+        const float nx = std::clamp(d.c.x, cell.x0, cell.x1), nz = std::clamp(d.c.z, cell.z0, cell.z1);
+        if (std::hypot(nx - d.c.x, nz - d.c.z) < R) return true;
+    }
+    return false;
+}
+
+float StreetPlan::FineGroundBlend(float x, float z) const
+{
+    float b = 1.0f;
+    for (const Dip& d : dips)
+    {
+        if (!d.water) continue;
+        const float q = d.Q(x, z);
+        const float t = std::clamp((q - kPuddleSmoothQIn) / (kPuddleSmoothQOut - kPuddleSmoothQIn), 0.0f, 1.0f);
+        b = std::min(b, t * t * (3.0f - 2.0f * t));
+    }
+    return b;
 }
 
 float StreetPlan::Drop(float x, float z) const
@@ -787,6 +943,34 @@ void FinishStreetPlan(const Config& cfg, const std::vector<BlockInfo>& blocks, c
                 if (d < bestD) bestD = d, best = i;
             }
             if (best < P.dips.size()) P.dips[best].id = "entrance_2_approach";
+        }
+        // Water bowls: shape and levelling first (DriveY depends on them), then the water level, then the rim.
+        for (StreetPlan::Dip& d : P.dips)
+        {
+            if (!d.water) continue;
+            d.shape = PuddleShapeFor(d.c);
+            if (!P.DesignY(d.c.x, d.c.z, 1.5f, d.designC)) P.DesignY(d.c.x, d.c.z, 6.0f, d.designC);
+        }
+        for (StreetPlan::Dip& d : P.dips)
+        {
+            if (!d.water) continue;
+            // The level fills 55 % of the depth unless the bowl spills lower: the spill height is the lowest of the
+            // highest ground met along each ray to the bowl's edge; the water stays 3 mm under it.
+            float spill = 1e30f;
+            for (int i = 0; i < 360; ++i)
+            {
+                const float a = 6.28318531f * static_cast<float>(i) / 360.0f, ca = std::cos(a), sa = std::sin(a);
+                const float edge = d.r * d.shape.S(a);
+                float top = -1e30f;
+                for (float rho = 0.0f; rho <= edge; rho += 0.01f) top = std::max(top, P.DriveY(d.c.x + ca * rho, d.c.z + sa * rho));
+                spill = std::min(spill, top);
+            }
+            const float bottom = P.DriveY(d.c.x, d.c.z);
+            d.level = std::min(bottom + 0.55f * d.depth, spill - 0.003f);
+            d.rim.resize(StreetPlan::Dip::kRimSamples);
+            for (int i = 0; i < StreetPlan::Dip::kRimSamples; ++i)
+                d.rim[static_cast<size_t>(i)] =
+                    P.WaterShore(d, 6.28318531f * static_cast<float>(i) / static_cast<float>(StreetPlan::Dip::kRimSamples), kPuddleRimRise);
         }
         std::vector<float> pt = cfg.List(S, "patches");   // x, out, half x, half z, yaw (block frame)
         if (pt.size() < 5) pt = {0.5f, 8.4f, 1.1f, 0.7f, 4.0f, 26.0f, 7.2f, 1.5f, 0.55f, -2.0f, -20.0f, 9.0f, 0.8f, 0.5f, 9.0f,
