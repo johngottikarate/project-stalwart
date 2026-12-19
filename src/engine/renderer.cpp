@@ -692,7 +692,9 @@ void Renderer::UploadTextures(std::vector<TextureData> texSets, TextureData sky)
         for (size_t m = 0; m < t.mips.size(); ++m)
         {
             const auto& fp = L.fp[m];
-            const size_t srcPitch = static_cast<size_t>(t.MipWidth(m)) * t.bytesPerPixel;
+            const size_t srcPitch = t.MipPitch(m);
+            if (L.rows[m] != t.MipRows(m) || L.rowBytes[m] != srcPitch || t.mips[m].size() != t.MipBytes(m))
+                Fail("texture mip layout disagrees with the D3D12 copy footprint");
             uint8_t* dst = mapped + base + fp.Offset;
             for (UINT r = 0; r < L.rows[m]; ++r)
                 memcpy(dst + static_cast<size_t>(r) * fp.Footprint.RowPitch, t.mips[m].data() + r * srcPitch, srcPitch);
