@@ -1,6 +1,7 @@
 // renderer.h - D3D12 device, swapchain, fixed-slot descriptor heap and render passes.
 #pragma once
 #include "common.h"
+#include "d3d_debug.h"
 #include "image_io.h"
 #include "interfaces.h"
 #include <algorithm>
@@ -23,6 +24,7 @@ struct RendererDesc
     float lampShadowSlopeBias = 1.5f;
     bool  vsync = true;
     bool  ppr = false;             // [ppr] enabled at creation: SceneHDR gets a UAV and the mirrored-puddle passes exist
+    D3dDebugMode d3dDebug = D3dDebugMode::Off;  // [render] d3d_debug / --d3d-debug: the D3D12 debug layer (d3d_debug.h)
 };
 
 inline constexpr std::array kTimedRenderPasses = {"shadow", "scene", "sky", "ppr project", "ppr resolve", "transparent",
@@ -97,6 +99,9 @@ private:
     void RecordPpr(const FrameConstants& frame, D3D12_GPU_VIRTUAL_ADDRESS cb, const std::function<void()>& stamp);
 
     RendererDesc desc_;
+    // Declared before every D3D12 object so it is destroyed last: messages raised while they are released still
+    // reach stalwart.log, and its destructor writes the "D3D12 debug: N errors, M warnings" count line.
+    D3dDebugLog debugLog_;
     HWND hwnd_ = nullptr;
     uint32_t width_ = 0, height_ = 0;
     std::string adapterName_;

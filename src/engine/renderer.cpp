@@ -195,18 +195,9 @@ bool Renderer::CheckPprSupport()
 
 void Renderer::CreateDevice()
 {
-    ComPtr<ID3D12Debug> debug;
-    if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
-    {
-        debug->EnableDebugLayer();
-        Log("D3D12 debug layer enabled");
-    }
-    else
-    {
-        Log("D3D12 debug layer not available (SDK layers not installed); continuing without it");
-    }
-
-    SW_CHECK(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory_)));
+    // Off unless asked for (d3d_debug.h): Graphics Tools make the layer available on every run, and it costs CPU.
+    const UINT factoryFlags = debugLog_.Enable(desc_.d3dDebug);
+    SW_CHECK(CreateDXGIFactory2(factoryFlags, IID_PPV_ARGS(&factory_)));
     for (UINT i = 0;; ++i)
     {
         ComPtr<IDXGIAdapter1> a;
@@ -240,6 +231,7 @@ void Renderer::CreateDevice()
             static_cast<int>(opt.ResourceBindingTier));
         if (opt.ResourceBindingTier < D3D12_RESOURCE_BINDING_TIER_3)
             Log("warning: resource binding tier < 3; directly indexed heaps may not work");
+        debugLog_.Attach(device_.Get());
         return;
     }
     Fail("no hardware D3D12 adapter with feature level 12_0 and shader model 6.6 found");
@@ -830,6 +822,7 @@ void Renderer::FlushBarriers()
 void Renderer::CheckDeviceRemoved(HRESULT hr, const char* what)
 {
     if (SUCCEEDED(hr)) return;
+    debugLog_.Drain();  // the layer's account of what went wrong lands in the log before the failure line
     HRESULT reason = device_ ? device_->GetDeviceRemovedReason() : S_OK;
     Fail(std::string(what) + " failed: " + HrText(hr) + (FAILED(reason) ? ", device removed: " + HrText(reason) : std::string()));
 }
@@ -1100,6 +1093,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     queue_->ExecuteCommandLists(1, lists);
     HRESULT hr = swapchain_->Present(desc_.vsync ? 1 : 0, 0);
     if (hr != DXGI_STATUS_OCCLUDED) CheckDeviceRemoved(hr, "Present");
+    debugLog_.Drain();
     Signal(slot);
     timingPending_[slot] = measure;
 }

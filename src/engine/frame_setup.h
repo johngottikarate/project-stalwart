@@ -1,6 +1,7 @@
 // frame_setup.h - reads the engine-owned scene.cfg sections and assembles FrameConstants.
 #pragma once
 #include "common.h"
+#include "d3d_debug.h"     // D3dDebugMode, [render] d3d_debug
 #include "interfaces.h"
 #include "shared/post_bloom.h"   // POST_BLOOM_BLEND, the default of [post] bloom_blend
 #include "shared/ppr_shared.h"   // PPR_SCALE, the default of [ppr] scale
@@ -21,6 +22,7 @@ struct EngineSettings
     float lampShadowSlopeBias = 1.5f;
     float exposure = 1.0f, grain = 0.0f, vignette = 0.0f;
     float bloomBlend = static_cast<float>(POST_BLOOM_BLEND);   // [post] bloom_blend: share of the blurred picture in the composite
+    D3dDebugMode d3dDebug = D3dDebugMode::Off;  // [render] d3d_debug = off | on | gpu; --d3d-debug overrides (ApplyD3dDebugArg)
     // [sky]
     std::string skyFile;
     float skyIntensity = 1.0f, skyRotation = 0.0f;  // radians
@@ -60,6 +62,8 @@ EngineSettings ReadEngineSettings(const Config& cfg);
 // --ppr: "off" disables mirrored puddles; anything else enables them on the PuddlePlane with that id (ParsePprArg).
 // Fails on an empty value. Lets one build be timed off and on (review/perf/variants/<name>/args.txt).
 void ApplyPprArg(EngineSettings& s, const std::string& value);
+// --d3d-debug [on|gpu|off] (bare: on). Fails on any other value.
+void ApplyD3dDebugArg(EngineSettings& s, const std::string& value);
 
 // [material.*] sections in file order -> MaterialGPU table (MAT_* order).
 std::vector<MaterialGPU> ParseMaterials(const Config& cfg);
