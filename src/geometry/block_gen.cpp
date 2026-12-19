@@ -8,6 +8,7 @@
 #include "geometry/interior_plan.h"
 #include "geometry/slab_shade.h"
 #include <algorithm>
+#include <cstring>
 #include <cstdio>
 
 namespace sw::geo {
@@ -15,6 +16,39 @@ namespace {
 
 constexpr float kSealDepth = 0.015f; // sealant strip behind the panel faces
 constexpr V3 kUp{0, 1, 0};
+
+// ---- mirror of shaders/noise.hlsli HashF (also in facade_life.cpp and scenery_life.cpp: one shared header is a
+// follow-up for the coordinator), so a window's joinery seed can be picked for its paint colour in ShadeFrame:
+// HashF(seed + 0.123) < 0.5 white enamel, < 0.82 brown, else bare grey wood.
+uint32_t JoineryHashU(uint32_t x)
+{
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+float JoineryHashF(float s)
+{
+    uint32_t u;
+    std::memcpy(&u, &s, sizeof(u));
+    return static_cast<float>(JoineryHashU(u * 747796405u + 2891336453u) >> 8) * (1.0f / 16777216.0f);
+}
+// Flats' own wooden windows: nearly all white enamel (review/walls3/windows_refs.md, the 1-464 photo), a few brown,
+// a few stripped to grey wood. Deterministic per window key.
+float JoinerySeed(uint64_t key)
+{
+    const float u = static_cast<float>((key * 0x9e3779b97f4a7c15ull) >> 40) * (1.0f / 16777216.0f);
+    const int want = u < 0.86f ? 0 : (u < 0.95f ? 1 : 2);
+    for (uint32_t i = 0; i < 64; ++i)
+    {
+        const float s = static_cast<float>(JoineryHashU(static_cast<uint32_t>(key) ^ (i * 0x9e3779b9u)) >> 8) * (1.0f / 16777216.0f);
+        const float k = JoineryHashF(s + 0.123f);
+        if ((want == 0 && k < 0.5f) || (want == 1 && k >= 0.5f && k < 0.82f) || (want == 2 && k >= 0.82f)) return s;
+    }
+    return 0.25f;
+}
 
 struct Wall
 {
@@ -286,7 +320,7 @@ private:
     {
         if (u1 - u0 < 1e-3f || v1 - v0 < 1e-3f) return;
         uint32_t m = b_.material, f = b_.flags;
-        b_.material = plywood ? MAT_FRAME : MAT_GLASS;
+        b_.material = plywood ? MAT_PLYWOOD : MAT_GLASS;
         b_.flags = plywood ? (glassFlags & VF_LOGGIA) : (glassFlags | VF_NO_SNOW);
         std::vector<Vertex>& vs = b_.mesh().vertices;
         const size_t first = vs.size();
@@ -321,7 +355,7 @@ private:
         b_.facade = false;
         b_.material = MAT_FRAME;
         b_.flags = extraFlags;
-        b_.seed = fl.seed;
+        b_.seed = JoinerySeed(key);
         const float bf = 0.055f, bd = 0.094f, mw = 0.0275f;          // box face, box depth, half mullion
         const float sw = 0.048f, s0 = dF + 0.014f, s1 = s0 + 0.042f;  // sash stile face, sash front/back
         const float gz = s0 + 0.022f, bw = 0.010f, bz = 0.015f;        // glass plane, bead face, bead depth

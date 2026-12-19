@@ -415,7 +415,7 @@ private:
             }
             float mid = transom ? ty : hi;
             bool ply = rr.Chance(fam == 1 ? 0.12f : 0.03f);
-            Mat(ply ? MAT_FRAME : MAT_GLASS, ply ? FrameSeed(rr, kBareWood) : s.flatSeed, ply ? VF_LOGGIA : gflags);
+            Mat(ply ? MAT_PLYWOOD : MAT_GLASS, ply ? FrameSeed(rr, kBareWood) : s.flatSeed, ply ? VF_LOGGIA : gflags);
             if (!ply) b_.panel = &pm;
             CellPane(s, a, lo, c, mid, gd);
             b_.panel = nullptr;
@@ -942,7 +942,7 @@ private:
             float seed = FrameSeed(rr, rr.Chance(0.85f) ? kWhite : kBrown);
             const float ft = 0.06f, d0 = 0.045f, d1 = 0.105f, st = 0.055f;
             float x0 = s.x0 + 0.005f, x1 = s.x1 - 0.005f, y0 = s.y0 + 0.005f, y1 = s.y1 - 0.005f;
-            Mat(MAT_FRAME, seed, 0);
+            Mat(MAT_PVC_FRAME, seed, 0);
             CellBox(s, x0, y0, d0, x0 + ft, y1, d1, kSkipLeft | kSkipBack);
             CellBox(s, x1 - ft, y0, d0, x1, y1, d1, kSkipRight | kSkipBack);
             CellBox(s, x0 + ft, y0, d0, x1 - ft, y0 + ft, d1, kSkipBottom | kSkipBack);
@@ -960,7 +960,7 @@ private:
                 float ia = a, ic = c, iy0 = y0 + ft, iy1 = y1 - ft;
                 if (sash)
                 {
-                    Mat(MAT_FRAME, seed, 0);
+                    Mat(MAT_PVC_FRAME, seed, 0);
                     CellBox(s, a, iy0, d0 - 0.006f, a + st, iy1, d0 + 0.04f, kSkipBack);
                     CellBox(s, c - st, iy0, d0 - 0.006f, c, iy1, d0 + 0.04f, kSkipBack);
                     CellBox(s, a + st, iy0, d0 - 0.006f, c - st, iy0 + st, d0 + 0.04f, kSkipBack);
@@ -1027,7 +1027,7 @@ private:
         float front = dBack - dep;
         bool plastic = rr.Chance(0.5f);
         float seed = plastic ? FrameSeed(rr, kWhite) : FrameSeed(rr, rr.Chance(0.6f) ? kBrown : kBareWood);
-        Mat(MAT_FRAME, seed, 0);
+        Mat(plastic ? MAT_PVC_FRAME : MAT_FRAME, seed, 0);
         CellBox(s, x0, y, front, x1, y + h, dBack, kSkipTop);
         // Inner walls and the soil, 2.5 cm below the rim.
         float ys = y + h - 0.025f;
