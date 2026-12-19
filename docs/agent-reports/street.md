@@ -611,15 +611,91 @@ What gives it away, nearest first:
 Rounds: 5 in all (r1, r2 shape-only; r3 scans, spray, glass and lip; r4 lip reverted, orange peel removed, spray
 fixed; r5 grilles). The overhang did not converge in its two rounds and was stopped, not iterated.
 
+## 12. Snow stores: the plough-cut mound and the slush ring (2026-12-19, claude-3, branch `street/snow-mound`)
+
+Redo of phase A (e1d77b6, rejected by the owner: faceted clods, rectangular chips, drawn grit lines). The geometry here
+carries no hand-placed detail. The surface (scans, grit, slush, glints) is in `shaders/snow.hlsli` on `shading/snow`
+(shading report).
+
+**References (what each one changed):**
+- S-W1 Commons, `Snow_windrows_on_sidewalk.jpg` (Richmond Hill, Ontario, Jan 2026,
+  https://commons.wikimedia.org/wiki/File:Snow_windrows_on_sidewalk.jpg): a windrow about 0.8-1 m tall and 1.5 m wide,
+  with a near-vertical plough-cut side, a rounded crest and an apron of clods at its foot. This set the cross-section:
+  a rounded shoulder plus a straight cut face meeting at a sharp lip, and clods along the foot.
+- S-W2 Commons, `Snow_Bank_on_King_Street_Saint_John.jpg` (1935, New Brunswick Museum, public domain,
+  https://commons.wikimedia.org/wiki/File:Snow_Bank_on_King_Street_Saint_John.jpg): old banks break into blocks with
+  flat faces and sharp edges. This led to faceted clods (flat facets, no smoothing) and sharp breaks in the lip.
+- S-W3 Commons, `20260105_Savyolki_district_01.jpg` (Moscow, Jan 2026,
+  https://commons.wikimedia.org/wiki/File:20260105_Savyolki_district_01.jpg): a low 0.3-0.4 m curb windrow studded with
+  fist-sized grey clods. This set the clod size (4-11 cm) and density (at least 1/m, measured 3.5/m) and confirmed that
+  Moscow courtyard banks are greyer on the road side.
+- S-W4 Commons, `Russia,_Saint_Petersburg,_Promyshlennaya_street,_5_bld.jpg` (2019-01-30,
+  https://commons.wikimedia.org/wiki/File:Russia,_Saint_Petersburg,_Promyshlennaya_street,_5_bld.jpg): brown-grey
+  churned slush and lumps at the road edge. This placed the dirt as spray that falls off with distance from the road
+  (`exp(-d/0.35 m)`) plus a dirty foot.
+- S-W5 Commons, `Car_covered_snow_January_2026.jpg` (Brooklyn) and `Snow_and_shadows.jpg` (Russia, 2019): a roof
+  cornice overhanging a few cm, and a courtyard mound's soft back. The car-roof cap waits for phase B (scans plus
+  HeightBlend); the soft back is the `Across` shoulder.
+- S-W6 Jon Nelson, "Dark lines in melting snow piles", storyofsnow.com (2019,
+  https://www.storyofsnow.com/blog1.php/dark-lines-in-melting-snowpiles): as a pile ablates, the dirt stays behind and
+  concentrates in lines at each deposition boundary and at convex corners, in small sub-millimetre clusters of road oil
+  and tar. This gave the per-plough-pass grit lines (the layer coordinate, 3-6 passes per bank), the Worley specks
+  (0.8-3 mm) and the darker lip.
+- S-W7 Avalanche Canada glossary, "melt-freeze crust" (https://avalanche.ca/glossary/terms/melt-freeze-crust): a
+  sintered, glossier, harder top on the sunny side. This led to the crust weight from the slope and the sun azimuth
+  ([sun] 235), with lower roughness and the sun side 20 % lower.
+- S-W8 Surrey County Council gritting notes, Edmonton's windrow definition, the WisDOT Facilities Development Manual
+  06-15-30, and Fontanka 2021 (St Petersburg courtyard snow piled over 2.5 m against walls; text only): grit turns to
+  brine and traffic grinds it fine (the grey-brown colour, not sand-yellow); a windrow is the ridge the blade leaves
+  along its edge (the cut faces the road).
+- Gap: few photos of Russian courtyard banks after weeks of freeze-thaw were usable (e1.ru answered 403), so the
+  heights and the crust come from the Canadian and Moscow street photos above.
+
+**What changed:**
+- **`street_build.cpp`: one `Mound` heightfield for banks and corner piles.**
+  - Section: a rounded shoulder, plus a straight plough-cut face meeting it at a lip (smooth min, 3-8 cm round).
+  - A cut line that wanders 0-12 cm inward only. The section is squeezed toward the back, so the back foot stays on
+    the footprint.
+  - Variation along the bank: individual loads every 0.7-1.6 m, slumps, lip breaks with a debris fan of the bank's own
+    snow, shovel-cut ends where a walkway gap is, plough tails elsewhere, and a sun-worn side.
+  - Mesh: across lines follow the lip (`TOf`, so the lip is always a grid line, the only hard crease). Spacing comes
+    from the curvature, so the mesh stays within 9 mm of the function across the bank and 14 mm along it. Normals
+    come from the function, so the soft snow is smooth-shaded.
+  - Only vertices a triangle uses are emitted. The mounds are computed on worker threads and emitted in plan order,
+    so the output is deterministic. Result: 30 mounds, 127k triangles, 0.21 s.
+- `street_plan.cpp` / `street.h`:
+  - `Pile.shovel0/1` mark the ends that a walkway gap cut.
+  - `SnowSkirt` is a linear distance ramp: 1 at the footprint, 0 at `kSnowSkirtReach` (0.45 m), up to 3 under the
+    store.
+  - `NeedsSnowGround` marks the ground cells the ramp reaches.
+- `scenery.cpp`:
+  - The ground writes the ramp to `extra.y` (grid and fine vertices).
+  - Coarse cells the ramp reaches are split to 1 m (`refined = 2`).
+  - A slush cell in a puddle bowl's column or row stays coarse, so it does not take the 5 cm split. The ramp is linear
+    beside a bank, so the coarse cell still carries it.
+  - Ground: 148.7k triangles (main 140.2k).
+- `street_mat.hlsli`: the kind 0 body is gone. `streettest` §12 checks:
+  - visible bank vertices stand on their store's footprint (+3 cm);
+  - 5-50 % of the snow area is steeper than 60 degrees (26 %);
+  - every bank over 3 m has a crest that varies by at least 3 % (least 5.2 %);
+  - no slush ramp lies past the reach;
+  - two mutations: a vertex 30 cm out, and a uniform crest.
+
+  The footprint check found the old wander pushing the back foot 12 cm out, and corner-pile lobes 11 cm out. Both are
+  fixed.
+
+**Checked:** streettest 107/107, layoutcheck pass (the walk to entrance_2 is clear), and BuildScene +0.36 s vs main
+(median of 8 interleaved runs).
+
 ## Ingenuity
 
 - **Reuse:** the parked cars (§11) build one height field of each car's top surfaces (`CarBuild::hfTop`, in `car_model.cpp`). That one field drives the settled snow (slope, rounded edges, a windscreen-base drift from its Laplacian), the draped tarpaulin, and the car's snow-catching footprint for a later snow system. The same `CarBuild` record carries wheel contacts, panel gaps and measured dimensions to `cartest`, and is ready for physics. The road spray is one function of wheel position (`RoadSpray` in `car_model.cpp`). It drives the scanned crust on the body and the slush colour of the tyres, and the same field could tell a snow or melt system where the car sheds slush when it drives off. The `asphalt_snow` scan serves the road's packed snow and the cars' grit film alike. The route is data, not just meshes. `StreetPlan` (`street_plan.cpp`) answers the ground height at any point analytically, and the plan emits `layoutPaths` for the car, the refuse truck and the walk to `entrance_2`, with steps and slopes, plus `layoutBoxes` for the bays, bin pad, turning area and 30 `snow_store` piles. `layoutcheck` already reads them. The same paths are ready-made routes for courtyard-life cars (scenery track), a snowplough or traffic system, and the `snow_store` boxes say where a snow-accumulation system should pile cleared snow (physics/weather, HANDOFF "Snow that actually builds up"). The ground skirts (`Ground::Skirts` in `scenery.cpp`) are built from the grid's own vertex cache, so the list of class-border edges with their two heights is a ready map of every ground ledge: physics can use it as collision ledges, layoutcheck as trip edges, and a snow or water system as the line where drift and run-off stop. The `PuddlePlane` records (§9) are the street's water discs: the same record drives the water mesh, the PPR mirror plane and its finite-disc test. Later it can also give tyre-splash and ripple spots, the boundary where snow melts into the water, and a footstep "wet" query, without searching the mesh. The puddle bowls (§10) are one analytic function (`StreetPlan::DriveY`) that sets the water level (spill height), the hidden water rim, the fine ground mesh and the streettest shoreline check, and the kind 2 shader reuses the road's own asphalt scan and wet model, so one change fixed the geometry, the PPR bound and the look together.
-- **Shortcut:** for the cars (§11), the rim's vents are real holes, but its spokes are one dished disc. The glass is clear (`car_clear_glass = 1`, `VF_VEHICLE`, since §11.7 and #58); with the switch off the windows show no cabin and the lenses are flat. But the snow is a height field over the car's top, so it cannot overhang an edge (the lip attempt made jagged flaps), and the headlamp lens has no flute pattern, so unlit lamps read as dark rings. Also avoided using the body or lane width as the vehicle path. The bands include off-tracking at the actual turn radius: 1.611 m + 0.63 m + 2 × 0.2 m = 2.7 m for the VAZ-2101 and 3.8 m for the GAZ-53 truck, which is what QA's failure exposed. Taken on purpose: the GAZ-53A and VAZ-2101 turning radii are derived, not sourced (S6, S7). The truck path breaks if the real outer radius is above about 8 m, because the band would then clip the north fillet. The 1.5 % drive cross-fall is below the norm, deliberately, as on real old courtyard drives. Avoided for the verge edge: hiding the 7 cm step only with curb stones, which failed wherever a stone tipped or cracked; the skirt closes it in the ground itself. Where it breaks: the skirt is one material per edge (soil, S15), so a concrete-haunched kerb (S16) would need a material swap, and it is flat, with no crumbled soil lip. Puddle planes (§9): the hero disc is picked as "the listed puddle nearest the door". Where it breaks: if a config puts another puddle nearer the door, that one takes the `entrance_2_approach` id and the hero moves with it. `streettest` only checks that the id stays on the nearest disc. Each plane is also one flat disc at a single level; a real puddle's outline follows the settled asphalt, so the mirror reaches exactly to the drawn circle and not to a ragged shoreline. Puddle bowls (§10): the bowl's floor is levelled toward the centre's design height, a modelling choice, not measured settlement. Where it breaks: a puddle on a steep slope (fall x radius above the bowl depth) gets a small, spill-limited level, and the fine 5 cm ground costs 85.6k triangles for five puddles; ten times more puddles would want a graded mesh. Under the water the asphalt is the road's scan at x0.35: up close it reads as dark wet asphalt, and real puddles with silt or leaves on the bottom would look different.
+- **Shortcut:** for the cars (§11), the rim's vents are real holes, but its spokes are one dished disc. The glass is clear (`car_clear_glass = 1`, `VF_VEHICLE`, since §11.7 and #58); with the switch off the windows show no cabin and the lenses are flat. But the snow is a height field over the car's top, so it cannot overhang an edge (the lip attempt made jagged flaps), and the headlamp lens has no flute pattern, so unlit lamps read as dark rings. Also avoided using the body or lane width as the vehicle path. The bands include off-tracking at the actual turn radius: 1.611 m + 0.63 m + 2 × 0.2 m = 2.7 m for the VAZ-2101 and 3.8 m for the GAZ-53 truck, which is what QA's failure exposed. Taken on purpose: the GAZ-53A and VAZ-2101 turning radii are derived, not sourced (S6, S7). The truck path breaks if the real outer radius is above about 8 m, because the band would then clip the north fillet. The 1.5 % drive cross-fall is below the norm, deliberately, as on real old courtyard drives. Avoided for the verge edge: hiding the 7 cm step only with curb stones, which failed wherever a stone tipped or cracked; the skirt closes it in the ground itself. Where it breaks: the skirt is one material per edge (soil, S15), so a concrete-haunched kerb (S16) would need a material swap, and it is flat, with no crumbled soil lip. Puddle planes (§9): the hero disc is picked as "the listed puddle nearest the door". Where it breaks: if a config puts another puddle nearer the door, that one takes the `entrance_2_approach` id and the hero moves with it. `streettest` only checks that the id stays on the nearest disc. Each plane is also one flat disc at a single level; a real puddle's outline follows the settled asphalt, so the mirror reaches exactly to the drawn circle and not to a ragged shoreline. Puddle bowls (§10): the bowl's floor is levelled toward the centre's design height, a modelling choice, not measured settlement. Where it breaks: a puddle on a steep slope (fall x radius above the bowl depth) gets a small, spill-limited level, and the fine 5 cm ground costs 85.6k triangles for five puddles; ten times more puddles would want a graded mesh. Under the water the asphalt is the road's scan at x0.35: up close it reads as dark wet asphalt, and real puddles with silt or leaves on the bottom would look different. Snow mounds (§12): avoided noise on a fixed grid and placed primitives (clods, chips, lines); every bump is the mound function's own. Where it breaks: a heightfield cannot overhang, so a plough lip that curls over its face (S-W5) cannot be built, and the 281 m street bank costs as many triangles per metre as the hero's.
 - **How did they:** for the cars (§11), `cartest` measures the built mesh against the cited figures. Every body dimension is within 0.00 %. All 10 joints per car are 4.0 mm grooves at least 12 mm deep, found by rays. Every tyre sits within 1.3 mm of the ground, at least 35 mm from the body, at up to 29,902 triangles a car. The new `spray` check decodes every paint vertex and requires spray of at least 0.4 below 0.3 m and under 0.05 above 1.0 m on every driven car. The drainage is real geometry. The gutter sags 6 cm between inlets about 26 m apart (about 5 ‰), and the 19 storm inlets sit exactly at the profile's low points, which `streettest` checks (95/95 since the puddle checks in §9). The accessible crossing measures 3.7 % along and 2.3 % across on the built mesh, not on paper. The ground has no hole anywhere along 278 m of height steps: `scenerytest` samples them every 2 mm and finds 0 of 139,115 samples open (12 exposed runs with the stones alone), for 622 triangles. The puddle records are checked against the built mesh, not against the plan: exact float level, rim within 0.1 mm, centroid within 1 mm, and a mutation of either field fails the test. The puddle shorelines (§10) are checked on the built mesh along 720 rays: within 2 mm of the bowl's contour (the 1 m grid was 0.3 m off), with 0 T-junctions in the ground.
 
 ## Restart point
 
-Parked cars (§11) are committed locally on `street/car-models` (`../stalwart-cars`), not pushed. Verify with
+Snow stores (§12) are on `street/snow-mound`; their shading is on `shading/snow` (`shaders/snow.hlsli`, `docs/agent-reports/shading.md`). Parked cars (§11) landed in #61 (`street/car-models`). Verify with
 `cmd //c "tools\\build.cmd build-cars"`, `python -I tools/run_tests.py build-cars` and `./build-cars/cartest.exe --verbose`.
 Captures are in `review/cars/` (r1-r5), sheets are in `review/street/sidebyside/cars2_*_ref.png`, and timing is in
 `review/perf/ab/cars*_*.json` in the shared tree. The clear-glass variant is `review/perf/variants/cars2g`: its own

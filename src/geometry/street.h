@@ -47,6 +47,8 @@ constexpr float kPuddleChordError = 0.0005f;  // 0.5 mm: a pixel at 1600 x 900, 
                                               // 2.2 mm at the nearest ground a 1.7 m eye sees (1.7 m away)
 constexpr float kPuddleRimRise = 0.0015f;     // the water mesh ends where the bowl is this far above the water
 constexpr float kPuddleFineCell = 0.05f;      // ground grid cell over a water bowl (scenery.cpp)
+constexpr float kSnowFineCell = 1.0f;         // ground grid cell where the slush around a snow store reaches
+constexpr float kSnowSkirtReach = 0.45f;      // how far past a snow store's footprint its slush can reach (m)
 constexpr float kPuddleSmoothQIn = 0.6f;      // ground is the exact bowl inside q = (rho / r S)^2 < this,
 constexpr float kPuddleSmoothQOut = 0.95f;    // the coarse grid's surface beyond this (scenery.cpp)
 
@@ -116,7 +118,8 @@ struct StreetPlan
     struct Bay { std::string name; V3 c; float yawDeg = 0; float halfLen = 2.5f, halfWid = 1.25f; bool lawn = false; };
     std::vector<Bay> bays;
     struct BinPad { V3 c; float yawDeg = 0; float halfW = 3.6f, halfD = 1.6f; bool valid = false; } binPad;
-    struct Pile { std::string name; V3 a, b; float width = 1.5f, height = 0.6f; bool corner = false; };
+    // shovel0 / shovel1: the end at a / b was cut through by a shovel (a path, a pocket, an inlet), not left by the plough.
+    struct Pile { std::string name; V3 a, b; float width = 1.5f, height = 0.6f; bool corner = false, shovel0 = false, shovel1 = false; };
     std::vector<Pile> snow;                  // ploughed banks (a-b along the bank) and corner piles (a = centre)
     // id names a water dip for SceneGeometry::PuddlePlane: stable for the same data/scene.cfg (FinishStreetPlan).
     // Water dips also carry their bowl shape, the design height at the centre (the bowl's floor is levelled toward
@@ -175,6 +178,10 @@ struct StreetPlan
     // Ground grid over water bowls (scenery.cpp): whether a cell needs the fine grid, and the blend from the exact
     // bowl (0) to the coarse grid's surface (1) at (x, z).
     bool NeedsFineGround(const Area& cell) const;
+    // Slush around the snow stores (scenery.cpp writes it to the ground's extra.y; shaders/snow.hlsli shapes it): a linear
+    // ramp, 1 at a store's footprint, 0 at kSnowSkirtReach outside it, up to 3 under it. NeedsSnowGround: the cell reaches it.
+    float SnowSkirt(float x, float z) const;
+    bool NeedsSnowGround(const Area& cell) const;
     float FineGroundBlend(float x, float z) const;
 private:
     float DipDrop(float x, float z, float design) const;
