@@ -15,6 +15,11 @@ Updated: <local date and time>
 ## Budgets
 - <what, e.g. scene pass GPU at 3840x2160>: target <value> | measured: <value, or pending>
 
+## Look gate (visual work only, docs/WORKFLOW.md "The look gate")
+Rounds: 0 (one change, one capture, one look; stop and report at 5 without converging)
+Side-by-side sheet: review/<track>/sidebyside/ (pending)
+Giveaways still visible: <nearest first>
+
 ## Current step
 <What is being done right now: files, half-finished edits, subagents running and their report files.>
 

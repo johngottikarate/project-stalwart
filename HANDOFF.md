@@ -60,6 +60,7 @@ New ideas go into the next milestone, not into this one, unless the owner asks f
 - [ ] Cars (claude-2 subagent, street): bodies modelled from cited dimensions (panel gaps, chrome, rubber, glass), then scanned paint under a clear coat with rust and chips where cars rust.
 - [x] Texture contract (coordinator): up to 32 scan sets with a height map each, a decoded-texture cache so startup stays fast, 10 new CC0 sets (`assets/third_party/polyhaven/CREDITS.md`). Landed 2026-12-19 (`docs/design/texsets.md`): sets at slots 32–159 (`TexSetSlot(s, k)`, 4 maps: albedo, normal, arm, height R16), set ids 4–13 for the new scans, `ScanUv`/`ScanNormal` (8 orientations from the vertex seed; `SCAN_UPRIGHT` keeps gravity) and `HeightBlend` in `src/shared/texset_shared.h`, `texsettest` 65 checks. Pictures byte-identical on the 20 review views; warm startup 6.96–7.01 s (main 6.98–7.14 s), textures upload during BuildScene; texture VRAM 1026 MB (main about 277 MB; BC compression is a later step).
 - [ ] Each change shown close up from two angles, the 1600×900 and 4K budgets of Milestone 1 still met, `run_tests` green.
+- [ ] Each change passes the look gate (`docs/WORKFLOW.md`, added 2026-12-19 after the owner rejected the first snow banks): a side-by-side sheet of render against reference photo, judged by someone other than its builder, shape and scan built together, and a stop after five render rounds that do not converge.
 
 Further parts of the overhaul are agreed with the owner before they start.
 
