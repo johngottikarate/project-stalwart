@@ -1,8 +1,11 @@
 // tex_cache.cpp - the decoded-texture cache (tex_cache.h).
 #include "tex_cache.h"
 #include "bc_encode.h"
+#include "bc7_encode.h"
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <system_error>
 
 namespace fs = std::filesystem;
@@ -12,6 +15,13 @@ namespace sw {
 namespace {
 
 constexpr uint32_t kMagic = 0x58545753;   // "SWTX"
+
+DXGI_FORMAT ScanColorFallback(DXGI_FORMAT format)
+{
+    if (format == DXGI_FORMAT_BC7_UNORM_SRGB) return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    if (format == DXGI_FORMAT_BC7_UNORM) return DXGI_FORMAT_R8G8B8A8_UNORM;
+    return DXGI_FORMAT_UNKNOWN;
+}
 
 uint64_t Fnv1a64(const std::string& s)
 {
@@ -85,57 +95,101 @@ TexCacheKey MakeTexCacheKey(const fs::path& cacheDir, const fs::path& source, ui
     return k;
 }
 
-TextureData EncodeScanTexture(const TextureData& source, DXGI_FORMAT output)
+TextureData PrepareScanTexture(const TextureData& source, DXGI_FORMAT output)
 {
     TextureData encoded;
     encoded.format = output;
     encoded.width = source.width;
     encoded.height = source.height;
-    const uint32_t block = encoded.BlockBytes();
     const bool height = output == DXGI_FORMAT_BC4_UNORM;
-    const bool normal = output == DXGI_FORMAT_BC5_UNORM;
-    if ((!height && !normal) || source.bytesPerPixel != (height ? 2u : 4u) ||
+    if (!encoded.BlockBytes() || source.bytesPerPixel != (height ? 2u : 4u) ||
         source.width == 0 || source.height == 0 || source.mips.empty() || source.mips.size() > 16)
-        Fail("EncodeScanTexture: incompatible source or block format");
+        Fail("PrepareScanTexture: incompatible source or block format");
 
     encoded.mips.resize(source.mips.size());
     for (size_t level = 0; level < source.mips.size(); ++level)
     {
-        const uint32_t w = source.MipWidth(level), h = source.MipHeight(level);
-        const auto& scan = source.mips[level];
-        if (scan.size() != source.MipBytes(level)) Fail("EncodeScanTexture: incomplete mip");
-        auto& mip = encoded.mips[level];
-        mip.resize(encoded.MipBytes(level));
-        for (uint32_t by = 0; by < encoded.MipRows(level); ++by)
-            for (uint32_t bx = 0; bx < (w + 3) / 4; ++bx)
+        if (source.mips[level].size() != source.MipBytes(level)) Fail("PrepareScanTexture: incomplete mip");
+        encoded.mips[level].resize(encoded.MipBytes(level));
+    }
+    return encoded;
+}
+
+uint64_t EncodeScanRows(const TextureData& source, TextureData& encoded, size_t level, uint32_t first, uint32_t last)
+{
+    const uint32_t w = source.MipWidth(level), h = source.MipHeight(level);
+    const auto* scan = source.mips[level].data();
+    auto* mip = encoded.mips[level].data();
+    const size_t pitch = encoded.MipPitch(level);
+    const uint32_t block = encoded.BlockBytes();
+    const bool height = encoded.format == DXGI_FORMAT_BC4_UNORM;
+    const bool normal = encoded.format == DXGI_FORMAT_BC5_UNORM;
+    const bool arm = encoded.format == DXGI_FORMAT_BC7_UNORM;
+    uint64_t squaredError = 0;
+
+    for (uint32_t by = first; by < last; ++by)
+        for (uint32_t bx = 0; bx < (w + 3) / 4; ++bx)
+        {
+            uint8_t* dst = mip + size_t(by) * pitch + size_t(bx) * block;
+            const auto pixel = [&](uint32_t row, uint32_t col) {
+                const size_t pos = size_t(std::min(by * 4 + row, h - 1)) * w + std::min(bx * 4 + col, w - 1);
+                return scan + pos * source.bytesPerPixel;
+            };
+            if (!height && !normal)
             {
-                std::array<int, 16> x{}, y{};
+                bc::Samples rgb;
                 for (uint32_t row = 0; row < 4; ++row)
                     for (uint32_t col = 0; col < 4; ++col)
                     {
-                        const size_t i = row * 4 + col;
-                        const size_t pixel = size_t(std::min(by * 4 + row, h - 1)) * w + std::min(bx * 4 + col, w - 1);
-                        const uint8_t* p = scan.data() + pixel * source.bytesPerPixel;
-                        if (height)
-                            x[i] = (int(p[0]) + (int(p[1]) << 8) + 128) / 257;
-                        else
-                        {
-                            // Stereographic projection preserves tangent-plane precision
-                            // and the direction of the original filtered normal texel.
-                            const float nx = 2.0f * p[0] - 255.0f;
-                            const float ny = 2.0f * p[1] - 255.0f;
-                            const float nz = 2.0f * p[2] - 255.0f;
-                            const float length = std::sqrt(nx * nx + ny * ny + nz * nz);
-                            const float denominator = length + std::max(nz, 0.0f);
-                            x[i] = static_cast<int>(std::lround(127.5f + nx * 127.5f / denominator));
-                            y[i] = static_cast<int>(std::lround(127.5f + ny * 127.5f / denominator));
-                        }
+                        const uint8_t* p = pixel(row,col);
+                        rgb[row*4+col] = {p[0],p[1],p[2]};
                     }
-                uint8_t* dst = mip.data() + size_t(by) * encoded.MipPitch(level) + size_t(bx) * block;
-                bc::EncodeBc4(x, dst);
-                if (normal) bc::EncodeBc4(y, dst + 8);
+                const unsigned error = bc::EncodeBc7(rgb,dst,arm,std::min(4u,w-bx*4),std::min(4u,h-by*4));
+                if (level == 0) squaredError += error;
+                continue;
             }
-    }
+            std::array<int, 16> x{}, y{};
+            for (uint32_t row = 0; row < 4; ++row)
+                for (uint32_t col = 0; col < 4; ++col)
+                {
+                    const uint8_t* p = pixel(row,col);
+                    const size_t i = row*4+col;
+                    if (height)
+                        x[i] = (int(p[0]) + (int(p[1]) << 8) + 128) / 257;
+                    else
+                    {
+                        const float nx = 2.0f * p[0] - 255.0f;
+                        const float ny = 2.0f * p[1] - 255.0f;
+                        const float nz = 2.0f * p[2] - 255.0f;
+                        const float length = std::sqrt(nx*nx + ny*ny + nz*nz);
+                        const float scale = 127.5f / (length + std::max(nz,0.0f));
+                        x[i] = int(128.0f + nx*scale);
+                        y[i] = int(128.0f + ny*scale);
+                    }
+                }
+            bc::EncodeBc4(x,dst);
+            if (normal) bc::EncodeBc4(y,dst+8);
+        }
+    return squaredError;
+}
+
+double ApplyScanColorFloor(TextureData& source, TextureData& encoded, uint64_t squaredError)
+{
+    if (ScanColorFallback(encoded.format) == DXGI_FORMAT_UNKNOWN)
+        Fail("ApplyScanColorFloor: expected BC7 scan colour");
+    const bool arm = encoded.format == DXGI_FORMAT_BC7_UNORM;
+    const double samples = double(source.width)*source.height*(arm ? 1 : 3);
+    const double psnr = squaredError == 0 ? std::numeric_limits<double>::infinity() :
+        10.0*std::log10(255.0*255.0*samples/static_cast<double>(squaredError));
+    if (psnr < (arm ? 40.0 : 38.5)) encoded = std::move(source);
+    return psnr;
+}
+
+TextureData EncodeScanTexture(const TextureData& source, DXGI_FORMAT output)
+{
+    TextureData encoded = PrepareScanTexture(source,output);
+    for (size_t level = 0; level < source.mips.size(); ++level)
+        EncodeScanRows(source,encoded,level,0,encoded.MipRows(level));
     return encoded;
 }
 
@@ -156,7 +210,11 @@ bool ReadTexCache(const TexCacheKey& key, TextureData& tex)
         return false;
     t.format = static_cast<DXGI_FORMAT>(format);
     if ((t.BlockBytes() != 0) != (t.bytesPerPixel == 0)) return false;
-    if (key.expectedFormat != DXGI_FORMAT_UNKNOWN && t.format != key.expectedFormat) return false;
+    if (key.expectedFormat != DXGI_FORMAT_UNKNOWN && t.format != key.expectedFormat)
+    {
+        const DXGI_FORMAT fallback = ScanColorFallback(key.expectedFormat);
+        if (fallback == DXGI_FORMAT_UNKNOWN || t.format != fallback || t.bytesPerPixel != 4) return false;
+    }
     t.mips.resize(mipCount);
     for (uint32_t m = 0; m < mipCount; ++m)
     {

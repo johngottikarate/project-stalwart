@@ -22,7 +22,9 @@ struct TextureData
         switch (format)
         {
         case DXGI_FORMAT_BC4_UNORM: return 8;
-        case DXGI_FORMAT_BC5_UNORM: return 16;
+        case DXGI_FORMAT_BC5_UNORM:
+        case DXGI_FORMAT_BC7_UNORM:
+        case DXGI_FORMAT_BC7_UNORM_SRGB: return 16;
         default: return 0;
         }
     }

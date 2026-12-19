@@ -23,6 +23,7 @@
 #include <shellapi.h>
 #include <algorithm>
 #include <atomic>
+#include <barrier>
 #include <cstdio>
 #include <filesystem>
 #include <mutex>
@@ -178,14 +179,26 @@ public:
         unsigned n = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
         n = std::min<unsigned>(n, static_cast<unsigned>(jobs_.size()));
         threads_ = n;
+        pending_.resize(jobs_.size());
+        encodeGate_ = std::make_unique<std::barrier<>>(static_cast<std::ptrdiff_t>(n));
         t0_ = NowSeconds();
-        for (unsigned i = 0; i < n; ++i)
-            workers_.emplace_back([this] {
-                Work();
-                const double now = NowSeconds();
-                std::lock_guard<std::mutex> lock(doneMutex_);
-                done_ = std::max(done_, now);
-            });
+        try
+        {
+            for (unsigned i = 0; i < n; ++i)
+                workers_.emplace_back([this] {
+                    Work();
+                    encodeGate_->arrive_and_wait();
+                    WorkEncode();
+                    const double now = NowSeconds();
+                    std::lock_guard<std::mutex> lock(doneMutex_);
+                    done_ = std::max(done_, now);
+                });
+        }
+        catch (...)
+        {
+            for (size_t i = workers_.size(); i < n; ++i) encodeGate_->arrive_and_drop();
+            throw;
+        }
     }
 
     // Waits for every job; throws the first error. Returns TEXSET_MAPS images per set (texset_shared.h order) and the sky.
@@ -251,13 +264,13 @@ private:
                     continue;
                 }
                 constexpr DXGI_FORMAT scanFormats[TEXSET_MAPS] = {
-                    DXGI_FORMAT_UNKNOWN,
+                    DXGI_FORMAT_BC7_UNORM_SRGB,
 #if defined(TEXSET_STEREOGRAPHIC_NORMALS)
                     DXGI_FORMAT_BC5_UNORM,
 #else
                     DXGI_FORMAT_UNKNOWN,
 #endif
-                    DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_BC4_UNORM
+                    DXGI_FORMAT_BC7_UNORM, DXGI_FORMAT_BC4_UNORM
                 };
                 const DXGI_FORMAT output = job.hdr ? DXGI_FORMAT_UNKNOWN : scanFormats[i % TEXSET_MAPS];
                 const TexCacheKey key = MakeTexCacheKey(cacheDir_, job.path,
@@ -272,7 +285,26 @@ private:
                     {
                         if ((results_[i].width % 4) != 0 || (results_[i].height % 4) != 0)
                             Fail("BC scan dimensions must be multiples of four: " + Narrow(job.path.wstring()));
-                        results_[i] = EncodeScanTexture(results_[i], output);
+                        auto pending = std::make_unique<Pending>();
+                        pending->source = std::move(results_[i]);
+                        pending->key = key;
+                        pending->start = t;
+                        results_[i] = PrepareScanTexture(pending->source, output);
+                        {
+                            std::lock_guard lock(tasksMutex_);
+                            for (size_t mip = 0; mip < results_[i].mips.size(); ++mip)
+                            {
+                                const uint32_t rows = results_[i].MipRows(mip);
+                                constexpr uint32_t rowsPerTask = 12;
+                                for (uint32_t row = 0; row < rows; row += rowsPerTask)
+                                {
+                                    tasks_.push_back({i,mip,row,std::min(rows,row+rowsPerTask)});
+                                    ++pending->remaining;
+                                }
+                            }
+                        }
+                        pending_[i] = std::move(pending);
+                        continue;
                     }
                     how = WriteTexCache(key, results_[i]) ? "built cache" : "built (cache write failed)";
                 }
@@ -286,6 +318,64 @@ private:
         }
     }
 
+    struct Pending
+    {
+        TextureData source;
+        TexCacheKey key;
+        std::atomic<size_t> remaining{0};
+        std::atomic<uint64_t> squaredError{0};
+        double start = 0.0;
+    };
+
+    struct EncodeTask
+    {
+        size_t image, mip;
+        uint32_t first, last;
+    };
+
+    void WorkEncode()
+    {
+        for (;;)
+        {
+            const size_t i = nextEncode_.fetch_add(1, std::memory_order_relaxed);
+            if (i >= tasks_.size()) return;
+            const auto& task = tasks_[i];
+            auto* const pending = pending_[task.image].get();
+            if (!pending) continue; // task construction failed; Finish reports the decode error
+            auto& result = results_[task.image];
+            const uint64_t error = EncodeScanRows(pending->source,result,task.mip,task.first,task.last);
+            if (error) pending->squaredError.fetch_add(error,std::memory_order_relaxed);
+            if (pending->remaining.fetch_sub(1,std::memory_order_acq_rel) != 1) continue;
+            // Every block is visible to this worker before publishing the cache.
+            try
+            {
+                if (result.format == DXGI_FORMAT_BC7_UNORM || result.format == DXGI_FORMAT_BC7_UNORM_SRGB)
+                {
+                    const double psnr = ApplyScanColorFloor(pending->source,result,
+                        pending->squaredError.load(std::memory_order_relaxed));
+                    if (result.BlockBytes() == 0)
+                        Log("  %s: kept uncompressed (%.2f dB)",
+                            Narrow(jobs_[task.image].path.filename().wstring()).c_str(),psnr);
+                }
+                pending->source = {};
+                const bool cached = WriteTexCache(pending->key,result);
+                Log("  %s: %ux%u, %zu mips, %s, %.0f ms",
+                    Narrow(jobs_[task.image].path.filename().wstring()).c_str(),
+                    result.width,result.height,result.mips.size(),cached ? "encoded, cached" : "encoded (cache write failed)",
+                    (NowSeconds()-pending->start)*1000.0);
+            }
+            catch (const std::exception& e)
+            {
+                errors_[task.image] = e.what();
+            }
+        }
+    }
+
+    std::unique_ptr<std::barrier<>> encodeGate_;
+    std::atomic<size_t> nextEncode_{0};
+    std::mutex tasksMutex_;
+    std::vector<std::unique_ptr<Pending>> pending_;
+    std::vector<EncodeTask> tasks_;
     fs::path cacheDir_;
     std::vector<Job> jobs_;
     std::vector<TextureData> results_;

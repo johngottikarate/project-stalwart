@@ -12,7 +12,7 @@ namespace sw {
 
 // Bump when the decoders' output changes (image_io.cpp), so every cached file is rebuilt once.
 constexpr uint32_t kTexCacheVersion = 3;   // 2: gray height maps copied as stored; 3: scans cropped to multiples of 4
-constexpr uint32_t kBcEncoderVersion = 1;
+constexpr uint32_t kBcEncoderVersion = 3;
 
 struct TexCacheKey
 {
@@ -28,6 +28,12 @@ TexCacheKey MakeTexCacheKey(const std::filesystem::path& cacheDir, const std::fi
 
 // Encodes every mip. BC5 stores two stereographic normal coordinates. BC4 stores scalar height.
 TextureData EncodeScanTexture(const TextureData& source, DXGI_FORMAT output);
+// Allocate and validate once, then encode non-overlapping block rows on the loader's workers.
+TextureData PrepareScanTexture(const TextureData& source, DXGI_FORMAT output);
+// Reports squared error for the BC7 base level (RGB for albedo, green for ARM).
+uint64_t EncodeScanRows(const TextureData& source, TextureData& encoded, size_t level, uint32_t first, uint32_t last);
+// Returns the BC7 candidate's PSNR and replaces it with its original mip chain below the floor.
+double ApplyScanColorFloor(TextureData& source, TextureData& encoded, uint64_t squaredError);
 
 // true and tex filled when a cached copy with this key exists and is complete.
 bool ReadTexCache(const TexCacheKey& key, TextureData& tex);

@@ -75,3 +75,4 @@ Newest last. One line per finished task: date (CT) · account · role or track �
 - 2026-12-19 4:12 PM CT · claude-2 · coordinator · hotfix: main stopped at startup (cotton_jersey 2048x2050 vs BC blocks); scans cropped to multiples of four, cache v3, bctest checks it · this PR
 - 2026-12-19 4:23 PM CT · claude-2 · coordinator · texture set 21 (glass grime) for the windows; Eastern European references in the look gate; inbox refuses track names · this PR
 - 2026-12-19 4:55 PM CT · claude-2 · coordinator · startup smoke test in CI (assetcheck): manifest records image headers; startup's file list, crop rule, loader and encoder replayed on stand-ins; catches both of today's startup breakages · this PR
+- 2026-12-19 4:52 PM CT · codex · engine · BC7 scan albedo and ARM with per-image RGBA8 fallback, 400.6 MiB for 21 sets, GPU medians below main on four views, 24/24 tests, warm readiness +26 ms · `engine/bc7`, `docs/agent-reports/engine.md`
