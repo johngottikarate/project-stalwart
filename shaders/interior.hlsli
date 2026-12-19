@@ -33,6 +33,8 @@ static const float  STAIR_TUBE_I      = 3.0;
 static const float3 STAIR_TUBE_COL    = float3(0.74, 1.0, 0.84);
 static const float3 GLASS_TRANSMIT    = float3(0.80, 0.86, 0.83);
 static const float  CURTAIN_Z         = 0.10;   // curtain plane behind the glass (m)
+static const float  INNER_PANE_Z      = 0.045;  // paired sashes: inner pane behind the outer (GOST 11214-86; block_gen WindowJoinery)
+static const float3 INNER_SASH_PAINT  = float3(0.56, 0.55, 0.50); // aged white alkyd enamel on the inner sash
 
 float3 Fade(float3 c, float amount) { return lerp(c, Luma(c).xxx, amount); }
 
@@ -545,6 +547,22 @@ float3 CurtainColor(float seed, out float sheer)
 }
 
 // Full glass shading: reflection (through ShadeLit with a glass surface) + interior.
+// The paired window's inner sash, traced. Panes from block_gen carry pane-local uv and their size as a negative
+// panelSize. The inner sash is the outer one's twin, 45 mm further in, so its opening is the same rectangle: the
+// view ray, carried to that plane, lands on the inner bead and stile wherever it leaves the rectangle. That gives
+// true parallax (the inner bars slide out from behind the outer ones as the view turns) at any distance, with no
+// geometry. Returns the sash coverage (0..1), filtered over the pixel footprint on the inner plane.
+float GlassInnerSash(PixelIn pin, float3 dir, float pixelM)
+{
+    if (pin.panelSize.x >= 0.0) return 0.0;
+    float2 size = -pin.panelSize;
+    float2 q = pin.uv + dir.xy * (INNER_PANE_Z / dir.z);
+    float2 outside2 = max(-q, q - size);
+    float outside = max(outside2.x, outside2.y);
+    float fp = pixelM * (1.0 + INNER_PANE_Z / max(dir.z, 0.2)) + 1e-4;
+    return saturate(outside / fp + 0.5);
+}
+
 float3 ShadeGlass(PixelIn pin, float3 V, float sunShadow)
 {
     float4 w = pin.windowRect;
@@ -668,6 +686,15 @@ float3 ShadeGlass(PixelIn pin, float3 V, float sunShadow)
         float cov = SillClutter(o, dir, roomSeed, roomType, halfWinW, sillFp, interior, lampCol, lampI, skyAmb, sillCol);
         interior = interior * (1.0 - saturate(cov)) + sillCol;   // sillCol is premultiplied by coverage
     }
+
+    // Paired sashes: the room is seen through a second pane, the inner sash's bars cross it (dark against a lit
+    // room, a dim painted frame by day, lit only by daylight through the outer pane), and the inner pane adds its
+    // own reflection, which reaches the eye through the outer pane twice.
+    float innerCov = GlassInnerSash(pin, dir, pixelM);
+    float3 sashRad = INNER_SASH_PAINT * skyAmb * 0.55 * GLASS_TRANSMIT;
+    bool paired = pin.panelSize.x < 0.0;
+    interior = paired ? lerp(interior * GLASS_TRANSMIT, sashRad, innerCov) : interior;
+    refl += paired ? refl * GLASS_TRANSMIT * GLASS_TRANSMIT * (1.0 - innerCov) : 0.0;
 
     float NoV = saturate(dot(Nw, V));
     float F = 0.04 + 0.96 * pow(1.0 - NoV, 5.0);
