@@ -10,7 +10,12 @@
 //     and the plough), with faint melt-and-refreeze layers and a lumpy crust;
 //   1 trodden path: compacted, brownish, polished where feet land;
 //   2 standing water in a settled dip: a 2 % water coat (MaterialSpecular) over the dip's own wet asphalt, ripple;
-//   3 icicles: clear ice, bluish where thick.
+//   3 icicles: clear ice, bluish where thick;
+//   4 snow settled on a parked car (car_model.cpp): a few nights' fall, cleaner than the street's banks, a fine
+//     wind-packed crust. Hook for the snow track's rework (shaders/snow.hlsli): replace this branch when it lands.
+// Car paint (car_model.cpp sets panelSize.y = 1): single-stage enamel; rust from the rusty_painted_metal scan only
+// where cars rust (panelPos.x = exposure: sills, arch lips, door bottoms, valances, screen corners) scaled by age
+// (panelPos.y); road spray in panelSize.x = panel id + 0.9 x spray (car_model.h CarPanel; id -1 for wheels, plates).
 #ifndef STALWART_STREET_MAT_HLSLI
 #define STALWART_STREET_MAT_HLSLI
 #include "weathering.hlsli"
@@ -21,8 +26,77 @@ static const float3 STREET_SOOT       = float3(0.07, 0.065, 0.06);
 static const float3 STREET_RUST       = float3(0.19, 0.085, 0.04);
 static const float3 STREET_GRIME      = float3(0.07, 0.062, 0.055);
 
+// Car paint. Soviet cars of the 1970s wore single-stage melamine-alkyd enamel (MЛ series, C10 in
+// docs/agent-reports/street.md §11): one glossy pigmented layer, no clear coat, so a single sharp GGX lobe is the
+// right model; it chalks duller with age (windowRect.a, set from age by the generator). Rust comes from the scan
+// (TEXSET_RUSTY_PAINT, set 10): its dark rust texels are revealed through the enamel by HeightBlend where the car
+// rusts (panelPos.x exposure x panelPos.y age), so the shapes of the patches, streaks and flakes are photographed,
+// not drawn. The scan's streaks run down its image, so it is projected along the car (T) and world up, with an
+// upright per-car variation (ScanUvFrame(seed, SCAN_UPRIGHT)). Road spray (encoded in panelSize.x) is the grey
+// salt-and-sand crust a winter street throws up, laid in the scan's own pits first.
+static const float CAR_RUST_TILE = 2.0;                        // m per repeat of rusty_painted_metal (7 ribs of ~0.28 m)
+static const float CAR_SPRAY_TILE = 0.8;                       // m per repeat of asphalt_snow on the car
+static const float CAR_SPRAY_DRY_SCALE = 0.85;                 // the dried film is a little darker than road grit
+static const float3 CAR_SPRAY_WET = float3(0.075, 0.07, 0.065);
+
+void ShadeCarPaint(PixelIn pin, inout float3 albedo, inout float rough, inout float metal, inout float3 N)
+{
+    float3 p = pin.wpos;
+    float exposure = saturate(pin.panelPos.x);
+    float age = saturate(pin.panelPos.y);
+    float panelCode = pin.panelSize.x;
+    float panel = floor(panelCode + 1e-4);
+    float spray = saturate((panelCode - panel) / 0.9);
+    metal = 0.0;
+    // Fading differs a little from panel to panel (a replaced wing, a resprayed door).
+    albedo *= lerp(0.95, 1.04, HashF(panel * 7.13 + pin.seed * 31.0));
+
+    // Projection: along the car and up the side; on near-horizontal skin (bonnet, roof) along the car and across it.
+    float3 Ng = pin.Ng;
+    float3 up = abs(Ng.y) < 0.75 ? float3(0, 1, 0) : normalize(pin.B - Ng * dot(pin.B, Ng));
+    float3 Bv = normalize(up - Ng * dot(up, Ng));
+    float3 Tv = normalize(cross(Bv, Ng));
+    float2 uv = float2(dot(p, Tv), dot(p, Bv));
+    ScanFrame fr = ScanUvFrame(pin.seed * 7.31 + 0.17, SCAN_UPRIGHT);
+    float2 tuv = ScanApply(fr, float2(uv.x, -uv.y) / CAR_RUST_TILE);
+    float3 scan = TexSetAlbedo(TEXSET_RUSTY_PAINT, tuv);
+    float3 arm = TexSetArm(TEXSET_RUSTY_PAINT, tuv);
+    float lum = dot(scan, float3(0.2126, 0.7152, 0.0722));
+    // The scan's red-oxide paint reads ~0.13 linear luminance, its rust 0.015-0.05: darkness says "rust here".
+    float rustTexel = 1.0 - smoothstep(0.03, 0.11, lum);
+
+    // Rust wanted: exposure x age (sills, arch lips, door bottoms first).
+    float want = saturate(exposure * (0.15 + 0.85 * age) * 1.15 - 0.08);
+    float w = HeightBlend(0.5, rustTexel, want, 6.0);
+    // Paint lifting round the rust: a dull, slightly darker halo where the blend is about to reach.
+    float halo = saturate(HeightBlend(0.5, rustTexel, saturate(want * 1.5), 6.0) - w);
+    albedo = lerp(albedo, albedo * 0.8, halo * 0.6);
+    rough = lerp(rough, rough + 0.2, halo);
+    albedo = lerp(albedo, scan, w);
+    rough = lerp(rough, saturate(arm.g), w);
+    float3 tn = ScanNormal(fr, TexSetNormalMap(TEXSET_RUSTY_PAINT, tuv));
+    float3 nScan = normalize(Tv * tn.x + Bv * tn.y + N * max(tn.z, 0.2));
+    N = normalize(lerp(N, nScan, 0.6 * w));
+
+    // Road spray: the salt-and-grit film of the asphalt_snow scan (set 6), finer than on the road (tile 0.8 m), dried
+    // pale where it is thin and up the panel, wet and dark at the very bottom. It fills the scan's hollows first.
+    float h = pin.extra.x;
+    float2 suv = ScanApply(ScanUvFrame(pin.seed * 3.7 + 0.61, SCAN_ALL), float2(uv.x, -uv.y) / CAR_SPRAY_TILE);
+    float3 grit = TexSetAlbedo(TEXSET_ASPHALT_SNOW, suv);
+    float hGrit = saturate((0.5 - TexSetHeight(TEXSET_ASPHALT_SNOW, suv)) * 3.0 + 0.5);   // hollows high, stretched
+    float crust = HeightBlend(0.5, hGrit, spray, 2.0);
+    float3 sprayCol = lerp(CAR_SPRAY_WET, grit * CAR_SPRAY_DRY_SCALE, smoothstep(0.04, 0.25, h));
+    albedo = lerp(albedo, sprayCol, crust * 0.9);
+    rough = lerp(rough, 0.9, crust);
+}
+
 void ShadePaintedMetal(PixelIn pin, inout float3 albedo, inout float rough, inout float metal, inout float3 N)
 {
+    if (pin.panelSize.y > 0.5)
+    {
+        ShadeCarPaint(pin, albedo, rough, metal, N);
+        return;
+    }
     float3 p = pin.wpos;
     float2 q = float2(p.x + p.z, p.y);                     // along the part and up (posts, rails, boxes)
     // Chips: patchy noise, more of them with age.
@@ -84,6 +158,18 @@ void ShadeSnowKind(PixelIn pin, inout float3 albedo, inout float rough, inout fl
     {   // icicle
         albedo = float3(0.34, 0.38, 0.42);
         rough = 0.07;
+        return;
+    }
+    if (kind == 4)
+    {   // snow on a parked car: clean, wind-packed, a little soot from the chimneys; fine crystal relief
+        float3 p = pin.wpos;
+        float n = Fbm(p.xz * 5.0 + pin.seed * 11.0, 3);
+        albedo = STREET_SNOW_CLEAN * 1.12 * lerp(0.93, 1.03, n);
+        albedo = lerp(albedo, STREET_SOOT, 0.06 * smoothstep(0.5, 0.8, Fbm(p.xz * 1.3 + 4.0, 2)));
+        rough = 0.82;
+        float e = 0.01;
+        float2 d = float2(Fbm((p.xz + float2(e, 0)) * 5.0 + pin.seed * 11.0, 3), Fbm((p.xz + float2(0, e)) * 5.0 + pin.seed * 11.0, 3)) - n;
+        N = BumpNormal(N, pin.T, pin.B, d / e, 0.008);
         return;
     }
     if (kind == 1)

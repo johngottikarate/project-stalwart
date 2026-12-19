@@ -15,8 +15,10 @@
 //     trees, lamps, benches, garages, mounds, the square's furniture), found by rasterising every
 //     existing triangle that reaches above 0.16 m and starts below 2.6 m into an occupancy grid;
 //   - in a cell taken by an object placed earlier here.
+#include "geometry/car_model.h"
 #include "geometry/scenery_parts.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -148,8 +150,8 @@ class Life
 {
 public:
     Life(const Config& cfg, const ScenerySite& site, MeshBuilder& b, SceneGeometry& scene,
-         std::vector<CourtyardObject>* objects)
-        : cfg_(cfg), site_(site), b_(b), scene_(scene), objects_(objects),
+         std::vector<CourtyardObject>* objects, std::vector<CarBuild>* cars)
+        : cfg_(cfg), site_(site), b_(b), scene_(scene), objects_(objects), carBuilds_(cars),
           rng_(static_cast<uint64_t>(cfg.Int("life", "seed", 1977)))
     {
         seed_ = static_cast<uint64_t>(cfg.Int("life", "seed", 1977));
@@ -165,7 +167,11 @@ public:
         vStart_ = static_cast<uint32_t>(scene_.mesh.vertices.size());
         const size_t firstIndex = scene_.mesh.indices.size();
         Setup();
+        const auto tc0 = std::chrono::steady_clock::now();
+        const size_t carTri0 = scene_.mesh.indices.size();
         Cars();
+        carMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tc0).count();
+        carTris_ = (scene_.mesh.indices.size() - carTri0) / 3;
         BinSite();
         CarpetFrame();
         LaundryPoles();
@@ -180,8 +186,8 @@ public:
             if (scene_.mesh.vertices[i].normal.y < -0.2f) scene_.mesh.vertices[i].flags |= VF_NO_SNOW;
         b_.flags = 0;
         b_.seed = 0;
-        std::printf("[life] %zu objects (%d cars, %d on lanes), %zu verts / %zu tris\n", objectCount_, cars_, laneCars_,
-                    scene_.mesh.vertices.size() - vStart_, (scene_.mesh.indices.size() - firstIndex) / 3);
+        std::printf("[life] %zu objects (%d cars, %d on lanes: %zu tris, %.0f ms), %zu verts / %zu tris\n", objectCount_, cars_, laneCars_,
+                    carTris_, carMs_, scene_.mesh.vertices.size() - vStart_, (scene_.mesh.indices.size() - firstIndex) / 3);
     }
 
 private:
@@ -190,6 +196,7 @@ private:
     MeshBuilder& b_;
     SceneGeometry& scene_;
     std::vector<CourtyardObject>* objects_;
+    std::vector<CarBuild>* carBuilds_;
     Rng rng_;
     uint64_t seed_ = 0;
     uint32_t vStart_ = 0;
@@ -200,6 +207,8 @@ private:
     std::vector<const Area*> lanePaths_;
     float vergeW_ = 3.0f;
     int cars_ = 0, laneCars_ = 0;
+    size_t carTris_ = 0;
+    double carMs_ = 0;
     size_t objectCount_ = 0;
 
     // ---------------------------------------------------------- setup
@@ -491,303 +500,35 @@ private:
     }
 
     // ---------------------------------------------------------- cars
-    struct CarSpec
-    {
-        bool hatch = false;
-        float paint = 0;     // MAT_FRAME seed
-        int state = 0;       // 0 parked, 1 wreck on blocks, 2 under a cover, 3 snowed in, 4 abandoned on a flat
-        float len = 4.0f;
-    };
-    struct CarShape
-    {
-        float L, xr, xf, xwF, xwR, R = 0.29f, Ra = 0.37f, W = 0.80f, xc, roofY = 1.40f;
-        bool hatch;
-    };
-    static float Clamp01(float v) { return Clamp(v, 0.0f, 1.0f); }
-    static float Piece(const std::vector<std::pair<float, float>>& k, float x)
-    {
-        if (x <= k.front().first) return k.front().second;
-        for (size_t i = 1; i < k.size(); ++i)
-            if (x <= k[i].first)
-            {
-                float t = (x - k[i - 1].first) / std::max(1e-5f, k[i].first - k[i - 1].first);
-                return LerpF(k[i - 1].second, k[i].second, t);
-            }
-        return k.back().second;
-    }
-    float BodyBottom(const CarShape& s, float x) const
-    {
-        float yb = 0.27f;
-        if (x > s.xf - 0.16f) yb = LerpF(0.27f, 0.36f, Clamp01((x - (s.xf - 0.16f)) / 0.16f));
-        if (x < s.xr + 0.16f) yb = LerpF(0.27f, 0.38f, Clamp01((s.xr + 0.16f - x) / 0.16f));
-        for (float xw : {s.xwF, s.xwR})
-        {
-            float d = x - xw;
-            if (std::fabs(d) < s.Ra) yb = std::max(yb, 0.30f + std::sqrt(std::max(0.0f, s.Ra * s.Ra - d * d)));
-        }
-        return yb;
-    }
-    float BodyTop(const CarShape& s, float x) const
-    {
-        std::vector<std::pair<float, float>> k;
-        if (s.hatch)
-            k = {{s.xr, 0.74f}, {s.xr + 0.06f, 0.88f}, {s.xr + 0.2f, 0.92f}, {s.xc, 0.91f}, {s.xf - 0.32f, 0.83f}, {s.xf - 0.08f, 0.76f}, {s.xf, 0.6f}};
-        else
-            k = {{s.xr, 0.72f}, {s.xr + 0.08f, 0.87f}, {s.xr + 0.3f, 0.93f}, {s.xr + 1.0f, 0.93f}, {s.xc, 0.91f}, {s.xf - 0.32f, 0.83f}, {s.xf - 0.08f, 0.76f}, {s.xf, 0.6f}};
-        return Piece(k, x);
-    }
-    float BodyHalfW(const CarShape& s, float x) const
-    {
-        float e = std::min(x - s.xr, s.xf - x);
-        return s.W - 0.06f * (1.0f - Clamp01(e / 0.3f));
-    }
-    // Rounded-rectangle cross-section (z, y) with 12 points, counter-clockwise from the right side.
-    static void Section(float w, float yb, float yt, std::vector<V3>& out, float x)
-    {
-        out.clear();
-        float rt = std::min(0.10f, (yt - yb) * 0.3f), rb = std::min(0.05f, (yt - yb) * 0.2f);
-        struct C { float cz, cy, r, a0; } cs[4] = {{w - rt, yt - rt, rt, 0}, {-w + rt, yt - rt, rt, 90}, {-w + rb, yb + rb, rb, 180}, {w - rb, yb + rb, rb, 270}};
-        for (const C& c : cs)
-            for (int k = 0; k < 3; ++k)
-            {
-                float a = (c.a0 + 45.0f * static_cast<float>(k)) * kDeg;
-                out.push_back({x, c.cy + c.r * std::sin(a), c.cz + c.r * std::cos(a)});
-            }
-    }
-    void Loft(const Frame& F, const std::vector<std::vector<V3>>& rings, bool closed, bool capA, bool capB)
-    {
-        const size_t n = rings[0].size();
-        for (size_t s = 0; s + 1 < rings.size(); ++s)
-        {
-            const auto& A = rings[s];
-            const auto& B = rings[s + 1];
-            float yc = 0;
-            for (const V3& p : A) yc += p.y;
-            yc /= static_cast<float>(n);
-            for (size_t k = 0; k + (closed ? 0 : 1) < n; ++k)
-            {
-                size_t k1 = (k + 1) % n;
-                V3 m = (A[k] + A[k1] + B[k] + B[k1]) * 0.25f;
-                V3 hint{0, m.y - yc, m.z};
-                if (Length(Cross(B[k1] - A[k], B[k] - A[k1])) < 1e-6f) continue;
-                Quad(F, A[k], A[k1], B[k1], B[k], hint);
-            }
-        }
-        if (capA) Fan(F, rings.front(), {rings.front()[0].x < rings.back()[0].x ? -1.0f : 1.0f, 0, 0});
-        if (capB) Fan(F, rings.back(), {rings.front()[0].x < rings.back()[0].x ? 1.0f : -1.0f, 0, 0});
-    }
-    // Window pane on a loft face: bilinear between corners, inset (u along stations, v around), offset out.
-    void Pane(const Frame& F, V3 c00, V3 c10, V3 c11, V3 c01, float u0, float u1, float v0, float v1, V3 outHint)
-    {
-        auto Bl = [&](float u, float v) { return Lerp(Lerp(c00, c10, u), Lerp(c01, c11, u), v); };
-        V3 p0 = Bl(u0, v0), p1 = Bl(u1, v0), p2 = Bl(u1, v1), p3 = Bl(u0, v1);
-        V3 n = Normalize(Cross(p2 - p0, p3 - p1));
-        if (Dot(n, outHint) < 0) n = -n;
-        V3 o = n * 0.008f;
-        Quad(F, p0 + o, p1 + o, p2 + o, p3 + o, n);
-    }
+    // Real models (car_model.cpp): VAZ-2101, Moskvich-412 and GAZ-24, placed in the street plan's marked bays first.
+    // The cars draw from their own random stream, so changing them never re-rolls the rest of the courtyard.
+    struct CarSlot { V3 c; float yaw; bool lane; int laneIdx; float bayHalfLen, bayHalfWid; };
 
-    void Wheel(const Frame& F, float xw, float R, float zIn, float zOut, float sideSign, bool hub)
+    static V3 CarPaint(Rng& r, CarModelId m)
     {
-        b_.material = MAT_SEALANT;
-        b_.seed = rng_.Uniform();
-        Cyl(F, {xw, R, 0}, R, zIn, zOut, 14);
-        if (hub)
-        {
-            b_.material = MAT_RUST_METAL;
-            Cyl(F, {xw, R, 0}, 0.15f, zOut - 0.02f * sideSign, zOut + 0.008f * sideSign, 10, false, true);
-        }
-    }
-
-    void BuildCar(const std::string& name, V3 pos, float yaw, const CarSpec& sp, bool onLane)
-    {
-        CarShape s;
-        s.hatch = sp.hatch;
-        s.L = sp.len;
-        s.xf = 0.5f * s.L;
-        s.xr = -0.5f * s.L;
-        s.xwF = s.xf - 0.80f;
-        s.xwR = s.xr + (s.hatch ? 0.66f : 0.84f);
-        s.xc = s.xf - 1.42f;
-        const bool wreck = sp.state == 1, covered = sp.state == 2, snowed = sp.state == 3, flat = sp.state == 4;
-        float lift = wreck ? 0.12f : 0.0f;
-        float pitch = flat ? -1.3f : (wreck ? 0.6f : rng_.Range(-0.3f, 0.3f));
-        float roll = flat ? -2.0f : (wreck ? 1.0f : 0.0f);
-        Frame F = At(pos + V3{0, lift, 0}, yaw, pitch, roll);
-        Begin(name, pos, yaw, {0.5f * s.L, 0.75f, s.W}, 2u | (onLane ? 1u : 0u));
-
-        // Stations along the body: dense through the wheel arches.
-        std::vector<float> xs = {s.xr, s.xr + 0.06f, s.xr + 0.16f, s.xr + 0.3f, s.xc, s.xf - 0.32f, s.xf - 0.16f, s.xf - 0.08f, s.xf};
-        if (!s.hatch) xs.push_back(s.xr + 1.0f);
-        for (float xw : {s.xwF, s.xwR})
-            for (int k = -4; k <= 4; ++k) xs.push_back(xw + s.Ra * static_cast<float>(k) / 4.0f);
-        std::sort(xs.begin(), xs.end());
-        std::vector<float> ux;
-        for (float x : xs)
-            if (ux.empty() || x - ux.back() > 0.02f) ux.push_back(std::min(x, s.xf));
-        const float grow = covered ? 0.035f : 0.0f;
-        std::vector<std::vector<V3>> rings;
-        std::vector<V3> ring;
-        for (float x : ux)
-        {
-            float yb = BodyBottom(s, x), yt = BodyTop(s, x) + grow;
-            if (covered) yb = std::min(yb, 0.24f + 0.10f * std::fabs(std::sin(x * 3.1f)));
-            Section(BodyHalfW(s, x) + grow, yb, yt, ring, x);
-            rings.push_back(ring);
-        }
-        if (covered)
-        {
-            b_.material = MAT_CLOTH;
-            b_.seed = sp.paint;
-        }
-        else if (wreck)
-        {
-            b_.material = MAT_RUST_METAL;
-            b_.seed = rng_.Uniform();
-        }
-        else
-        {
-            b_.material = MAT_FRAME;
-            b_.seed = sp.paint;
-        }
-        Loft(F, rings, true, true, true);
-
-        // Greenhouse: a 6-point open trapezoid section lofted over the cabin.
-        const float yB = 0.885f;
-        std::vector<std::pair<float, float>> st; // x, roof height
-        const float x0 = s.xc + 0.02f, x1 = s.xc - 0.58f, x2 = s.hatch ? s.xr + 0.34f : s.xr + 1.52f,
-                    x3 = s.hatch ? s.xr + 0.12f : s.xr + 1.02f;
-        st = {{x0, yB + 0.05f}, {x1, s.roofY}, {x2, s.roofY - 0.02f}, {x3, s.hatch ? 1.0f : yB + 0.08f}};
-        std::vector<std::vector<V3>> cab;
-        const float wb = 0.75f + grow, wt = 0.63f + grow;
-        for (const auto& [x, yr] : st)
-        {
-            float yt = yr + grow, r = std::min(0.06f, (yt - yB) * 0.4f);
-            cab.push_back({{x, yB, wb}, {x, yt - r, wt}, {x, yt, wt - r}, {x, yt, -wt + r}, {x, yt - r, -wt}, {x, yB, -wb}});
-        }
-        Loft(F, cab, false, true, true);
-
-        if (!covered)
-        {
-            // Glazing: dark glossy panes (MAT_SEALANT) instead of the facade window shader.
-            b_.material = MAT_SEALANT;
-            b_.seed = rng_.Uniform();
-            const auto& A = cab[0];
-            const auto& B1 = cab[1];
-            const auto& C2 = cab[2];
-            const auto& D3 = cab[3];
-            bool crackedSide = wreck;
-            Pane(F, A[2], B1[2], B1[3], A[3], 0.08f, 0.94f, 0.0f, 1.0f, {1, 1, 0});            // windscreen
-            Pane(F, C2[2], D3[2], D3[3], C2[3], 0.06f, 0.92f, 0.0f, 1.0f, {-1, 1, 0});          // rear window
-            for (int side = 0; side < 2; ++side)
-            {
-                int k = side == 0 ? 0 : 4;
-                V3 hint{0, 0, side == 0 ? 1.0f : -1.0f};
-                if (!(crackedSide && side == 1))
-                    Pane(F, B1[k], C2[k], C2[k + 1], B1[k + 1], 0.03f, 0.47f, 0.14f, 0.9f, hint);
-                Pane(F, B1[k], C2[k], C2[k + 1], B1[k + 1], 0.53f, 0.95f, 0.14f, 0.9f, hint);
-            }
-            // Bumpers, grille, lamps, plates.
-            b_.material = MAT_RUST_METAL;
-            b_.seed = rng_.Uniform();
-            Box(F, {s.xf + 0.03f, 0.40f, 0}, {0.04f, 0.05f, s.W - 0.04f});
-            Box(F, {s.xr - 0.03f, 0.42f, 0}, {0.04f, 0.05f, s.W - 0.04f});
-            b_.material = MAT_SEALANT;
-            Box(F, {s.xf - 0.01f, 0.53f, 0}, {0.02f, 0.06f, 0.34f});
-            b_.material = MAT_FRAME;
-            b_.seed = PaintSeed(rng_, PAINT_WHITE);
-            for (float zs : {-1.0f, 1.0f})
-                Tube(F, {{s.xf - 0.03f, 0.56f, zs * 0.56f}, {s.xf + 0.012f, 0.56f, zs * 0.56f}}, {0.075f, 0.075f}, 10, false, true);
-            Box(F, {s.xf + 0.075f, 0.40f, 0}, {0.006f, 0.055f, 0.25f});
-            Box(F, {s.xr - 0.075f, 0.53f, 0}, {0.006f, 0.055f, 0.25f});
-            b_.material = MAT_CLOTH;
-            b_.seed = 0.93f;
-            for (float zs : {-1.0f, 1.0f}) Box(F, {s.xr - 0.004f, 0.68f, zs * 0.6f}, {0.012f, 0.05f, 0.12f});
-        }
-
-        // Wheels (left out on the wreck; one sunk on the abandoned one).
-        if (!wreck)
-            for (float xw : {s.xwF, s.xwR})
-                for (float zs : {-1.0f, 1.0f})
-                {
-                    float R = s.R;
-                    if (flat && xw == s.xwF && zs < 0) R = 0.27f;
-                    Frame W = F;
-                    if (flat && xw == s.xwF && zs < 0) W = F.Child({0, -0.05f, 0}, 0);
-                    float zi = zs * (s.W - 0.21f), zo = zs * (s.W - 0.03f);
-                    Wheel(W, xw, R, std::min(zi, zo), std::max(zi, zo), zs, !covered);
-                }
-        if (wreck)
-        {
-            // Stacks of cinder blocks under the sills.
-            b_.material = MAT_CONCRETE;
-            for (float xw : {s.xwF, s.xwR})
-                for (float zs : {-1.0f, 1.0f})
-                {
-                    float xb = xw + (xw > 0 ? -0.55f : 0.55f);
-                    Frame G = At(F.P({xb, 0, zs * (s.W - 0.3f)}) - V3{0, F.P({xb, 0, 0}).y, 0}, yaw + rng_.Range(-12, 12));
-                    b_.seed = rng_.Uniform();
-                    Box(G, {0, 0.095f, 0}, {0.195f, 0.095f, 0.095f});
-                    b_.seed = rng_.Uniform();
-                    BoxR(G, {0.01f, 0.19f + 0.095f + 0.002f, 0}, {0.195f, 0.095f, 0.095f}, rng_.Range(-15, 15));
-                    b_.seed = rng_.Uniform();
-                    // a plank on top to the sill
-                    b_.material = MAT_FRAME;
-                    b_.seed = PaintSeed(rng_, PAINT_GREY);
-                    Box(G, {0, 0.39f + 0.015f + lift - 0.12f, 0}, {0.22f, 0.012f, 0.1f});
-                    b_.material = MAT_CONCRETE;
-                }
-        }
-        if (snowed)
-        {
-            // Old snow cushion on roof, bonnet and boot: white-enamel MAT_FRAME heightfields (the shader
-            // adds its own snow on top where the cover noise allows).
-            b_.material = MAT_FRAME;
-            b_.seed = PaintSeed(rng_, PAINT_WHITE);
-            const float sx0 = x2 + 0.05f, sx1 = x1 - 0.05f, ry = s.roofY;
-            uint64_t k = HashU(seed_, 777);
-            auto cushion = [&](float x, float z, float xa, float xb, float zw, float hmax) {
-                float ex = Clamp01(std::min(x - xa, xb - x) / 0.25f), ez = Clamp01((zw - std::fabs(z)) / 0.18f);
-                float n = 0.7f + 0.3f * Hash01(k, static_cast<uint64_t>((x + 5) * 9), static_cast<uint64_t>((z + 5) * 9));
-                return hmax * std::sqrt(ex * ez) * n;
-            };
-            HeightPatch(F, sx0, sx1, -0.58f, 0.58f, 6, 5, [&](float x, float z) { return ry + 0.004f + cushion(x, z, sx0, sx1, 0.58f, 0.11f); });
-            const float hx0 = s.xc + 0.1f, hx1 = s.xf - 0.25f;
-            HeightPatch(F, hx0, hx1, -0.62f, 0.62f, 5, 5, [&](float x, float z) {
-                return BodyTop(s, x) + 0.012f + cushion(x, z, hx0, hx1, 0.62f, 0.06f);
-            });
-        }
-        End();
-        ++cars_;
-        if (onLane) ++laneCars_;
-
-        if (wreck)
-        {
-            // One of its wheels lies flat on the asphalt beside it.
-            V3 wp = F.P({0.2f, 0, -(s.W + 0.55f)});
-            wp.y = 0;
-            if (Fits(wp, 0, 0.32f, 0.32f, 0.05f, true))
-            {
-                Frame Wf = At(wp, rng_.Range(0, 90));
-                Begin(name + "_loose_wheel", wp, 0, {0.3f, 0.1f, 0.3f}, 2u | (onLane ? 1u : 0u));
-                Frame Up = Wf.Child({0, 0.0f, 0}, 0, 0, 90); // wheel axis (local Z) turned to vertical
-                Wheel(Up, 0, 0.0f, -0.19f, -0.01f, 1.0f, true);
-                End();
-                Stamp(wp, 0, 0.32f, 0.32f, 0.1f);
-            }
-        }
+        // Linear albedo of period enamels (street.md C7/C8): reds, olive, beige, light blue, white (rarer: rust shows
+        // on it), the Volga's restrained black, grey, beige, blue and green.
+        static const V3 vaz[] = {{0.30f, 0.030f, 0.022f}, {0.085f, 0.10f, 0.045f}, {0.40f, 0.31f, 0.17f}, {0.17f, 0.28f, 0.38f},
+                                 {0.56f, 0.56f, 0.52f}, {0.50f, 0.15f, 0.025f}, {0.12f, 0.018f, 0.022f}, {0.55f, 0.40f, 0.05f}};
+        static const V3 mos[] = {{0.20f, 0.24f, 0.26f}, {0.38f, 0.33f, 0.22f}, {0.10f, 0.16f, 0.09f}, {0.52f, 0.43f, 0.12f},
+                                 {0.30f, 0.06f, 0.035f}};
+        static const V3 gaz[] = {{0.016f, 0.016f, 0.018f}, {0.40f, 0.34f, 0.24f}, {0.24f, 0.25f, 0.26f}, {0.14f, 0.24f, 0.33f},
+                                 {0.09f, 0.15f, 0.10f}};
+        if (m == CarModelId::Gaz24) return gaz[static_cast<size_t>(r.NextU64() % 5u)];
+        if (m == CarModelId::Moskvich412) return mos[static_cast<size_t>(r.NextU64() % 5u)];
+        return vaz[static_cast<size_t>(r.NextU64() % 8u)];
     }
 
     void Cars()
     {
         const int want = std::clamp(cfg_.Int("life", "cars", 7), 0, 12);
-        struct Slot { V3 c; float yaw; bool lane; int laneIdx; };
-        std::vector<Slot> slots;
+        Rng crng(HashU(seed_, 0xCA25u));
+        std::vector<CarSlot> slots;
         // Street track: the marked bays come first, nose-in, in order (site.parking).
-        std::vector<Slot> bays;
+        std::vector<CarSlot> bays;
         for (const ScenerySite::ParkingBay& pb : site_.parking)
-            bays.push_back({{pb.centre.x, GroundY(pb.centre.x, pb.centre.z), pb.centre.z},
-                            pb.yawDeg + rng_.Range(-3.0f, 3.0f), true, -1});
+            bays.push_back({{pb.centre.x, GroundY(pb.centre.x, pb.centre.z), pb.centre.z}, pb.yawDeg + crng.Range(-1.0f, 1.0f), true, -1,
+                            pb.halfLen, pb.halfWid});
         for (size_t li = 0; li < lanes_.size(); ++li)
         {
             const Lane& l = lanes_[li];
@@ -795,70 +536,107 @@ private:
             const float a0 = alongX ? l.area.x0 : l.area.z0, a1 = alongX ? l.area.x1 : l.area.z1;
             const float lo = alongX ? l.area.z0 : l.area.x0, hi = alongX ? l.area.z1 : l.area.x1;
             const float tb = alongX ? l.toBlock.z : l.toBlock.x;
-            // Parallel parking on the block side and on the far side of the lane.
             for (int side = 0; side < 2; ++side)
             {
-                float lat = (side == 0) == (tb > 0) ? hi - 0.35f - 0.85f : lo + 0.35f + 0.85f;
-                for (float a = a0 + 2.4f; a <= a1 - 2.4f; a += 0.5f)
+                const float lat = (side == 0) == (tb > 0) ? hi - 0.35f - 0.95f : lo + 0.35f + 0.95f;
+                for (float a = a0 + 2.6f; a <= a1 - 2.6f; a += 0.5f)
                 {
-                    V3 c = alongX ? V3{a, 0, lat} : V3{lat, 0, a};
+                    const V3 c = alongX ? V3{a, 0, lat} : V3{lat, 0, a};
                     float yaw = (alongX ? 0.0f : 90.0f) + (Hash01(seed_, static_cast<uint64_t>(a * 10 + 1000), static_cast<uint64_t>(side)) < 0.5f ? 0.0f : 180.0f);
-                    yaw += rng_.Range(-2.5f, 2.5f);
-                    slots.push_back({c, yaw, true, static_cast<int>(li)});
+                    yaw += crng.Range(-2.5f, 2.5f);
+                    slots.push_back({c, yaw, true, static_cast<int>(li), 0, 0});
                 }
             }
-            // Nose-in on the open asphalt just past the outer edge of the lane.
-            const float out = tb > 0 ? lo - 0.3f - 2.1f : hi + 0.3f + 2.1f;
+            const float out = tb > 0 ? lo - 0.3f - 2.5f : hi + 0.3f + 2.5f;
             for (float a = a0 + 2.0f; a <= a1 - 2.0f; a += 0.5f)
             {
-                V3 c = alongX ? V3{a, 0, out} : V3{out, 0, a};
-                float face = alongX ? (tb > 0 ? -90.0f : 90.0f) : (tb > 0 ? 0.0f : 180.0f);
-                slots.push_back({c, face + rng_.Range(-6.0f, 6.0f), false, static_cast<int>(li)});
+                const V3 c = alongX ? V3{a, 0, out} : V3{out, 0, a};
+                const float face = alongX ? (tb > 0 ? -90.0f : 90.0f) : (tb > 0 ? 0.0f : 180.0f);
+                slots.push_back({c, face + crng.Range(-6.0f, 6.0f), false, static_cast<int>(li), 0, 0});
             }
         }
-        // Deterministic shuffle, then greedy placement.
-        for (size_t i = slots.size(); i > 1; --i) std::swap(slots[i - 1], slots[static_cast<size_t>(rng_.NextU64() % i)]);
+        for (size_t i = slots.size(); i > 1; --i) std::swap(slots[i - 1], slots[static_cast<size_t>(crng.NextU64() % i)]);
         slots.insert(slots.begin(), bays.begin(), bays.end());
-        struct Placed { Slot s; float len; bool hatch; };
+        // Model mix of a 1970s courtyard: mostly Zhiguli, some Moskviches, one or two Volgas.
+        const CarModelId pool[] = {CarModelId::Vaz2101, CarModelId::Moskvich412, CarModelId::Vaz2101, CarModelId::Gaz24, CarModelId::Vaz2101,
+                                   CarModelId::Moskvich412, CarModelId::Vaz2101, CarModelId::Gaz24};
+        size_t next = static_cast<size_t>(HashU(seed_, 0xCA26u) % 8u);
+        struct Placed { CarSlot s; CarModelId model; };
         std::vector<Placed> placed;
-        for (const Slot& s : slots)
+        for (const CarSlot& s : slots)
         {
             if (static_cast<int>(placed.size()) >= want) break;
-            bool hatch = rng_.Chance(0.4f);
-            float len = hatch ? rng_.Range(3.6f, 3.8f) : rng_.Range(3.95f, 4.15f);
-            if (s.laneIdx < 0)
+            for (size_t tryK = 0; tryK < 8; ++tryK)
             {
-                // A marked bay is a street-plan hard area: only the occupancy grid can refuse it.
-                if (!FitsBay(s.c, s.yaw, 0.5f * len + 0.1f, 0.86f)) continue;
+                const CarModelId m = pool[(next + tryK) % 8u];
+                const CarReference& r = CarRef(m);
+                const float hl = 0.5f * r.length + 0.05f, hw = 0.5f * r.width + 0.08f;
+                bool ok = false;
+                if (s.laneIdx < 0)
+                {   // A marked bay: the car with 10 cm to spare at both ends and 15 cm at both sides, and the occupancy grid
+                    // free under it. The grid's 0.25 m cells mark the curb at the bay's head one cell into the bay, so the
+                    // grid is sampled to one cell short of the bay's ends (the length test above already keeps the car in).
+                    ok = r.length + 0.2f <= 2.0f * s.bayHalfLen && r.width + 0.3f <= 2.0f * s.bayHalfWid &&
+                         FitsBay(s.c, s.yaw, std::min(hl, s.bayHalfLen - 0.26f), hw);
+                }
+                else
+                    ok = Fits(s.c, s.yaw, hl, hw, 0.35f, true);
+                if (!ok) continue;
+                Stamp(s.c, s.yaw, hl, hw, 0.45f);
+                placed.push_back({s, m});
+                next = (next + tryK + 1) % 8u;
+                break;
             }
-            else if (!Fits(s.c, s.yaw, 0.5f * len + 0.1f, 0.86f, 0.35f, true))
-                continue;
-            // Keep space between neighbours so a person could walk between them.
-            Stamp(s.c, s.yaw, 0.5f * len + 0.1f, 0.86f, 0.45f);
-            placed.push_back({s, len, hatch});
         }
         // Specials by x: the westmost is the wreck on blocks, the eastmost is under a cover,
-        // the next one in is snowed in, the middle one sits abandoned on a flat.
+        // the next one in is snowed in, the middle one sits on a flat tyre.
         std::vector<size_t> order(placed.size());
         for (size_t i = 0; i < order.size(); ++i) order[i] = i;
         std::sort(order.begin(), order.end(), [&](size_t a, size_t b2) { return placed[a].s.c.x < placed[b2].s.c.x; });
-        std::vector<int> state(placed.size(), 0);
-        if (!order.empty()) state[order.front()] = 1;
-        if (order.size() >= 2) state[order.back()] = 2;
-        if (order.size() >= 3) state[order[order.size() - 2]] = 3;
-        if (order.size() >= 4) state[order[order.size() / 2 - 1]] = 4;
-        const Paint paints[] = {PAINT_WHITE, PAINT_BROWN, PAINT_GREY, PAINT_WHITE, PAINT_BROWN, PAINT_GREY, PAINT_BROWN, PAINT_WHITE};
+        std::vector<CarState> state(placed.size(), CarState::Parked);
+        if (!order.empty()) state[order.front()] = CarState::Wreck;
+        if (order.size() >= 2) state[order.back()] = CarState::Covered;
+        if (order.size() >= 3) state[order[order.size() - 2]] = CarState::SnowedIn;
+        if (order.size() >= 4) state[order[order.size() / 2 - 1]] = CarState::FlatTyre;
+        const GroundFn ground = [this](float x, float z) { return GroundY(x, z); };
         for (size_t n = 0; n < order.size(); ++n)
         {
-            size_t i = order[n];
-            CarSpec sp;
-            sp.hatch = placed[i].hatch;
-            sp.len = placed[i].len;
-            sp.state = state[i];
-            sp.paint = sp.state == 2 ? rng_.Uniform() : PaintSeed(rng_, paints[n % 8]);
+            const Placed& pl = placed[order[n]];
+            CarParams p;
+            p.model = pl.model;
+            p.state = state[order[n]];
+            p.paint = CarPaint(crng, p.model);
+            p.seed = (static_cast<float>(n) + 0.25f + 0.5f * crng.Uniform()) / static_cast<float>(std::max<size_t>(order.size(), 1));
+            p.age = p.state == CarState::Wreck ? 1.0f : crng.Range(0.25f, 0.75f);
+            // Single-stage melamine-alkyd enamel (C10): glossy when sound, chalking duller as it oxidises.
+            p.paintRough = LerpF(0.10f, 0.34f, p.age);
+            // A few nights' fall on a car left standing (3-9 cm); one in five was swept or driven today.
+            p.snowDepth = p.state == CarState::SnowedIn ? 0.17f : (crng.Chance(0.2f) ? 0.0f : crng.Range(0.03f, 0.09f));
+            p.flatWheel = static_cast<int>(crng.NextU64() % 4u);
+            p.replacedPanel = crng.Chance(0.35f) ? static_cast<int>(1 + crng.NextU64() % 6u) : -1;
+            p.clearGlass = cfg_.Int("street", "car_clear_glass", 0) != 0;
+            const CarReference& r = CarRef(p.model);
             char nm[32];
             std::snprintf(nm, sizeof(nm), "car_%zu", n);
-            BuildCar(nm, placed[i].s.c, placed[i].s.yaw, sp, placed[i].s.lane);
+            Begin(nm, pl.s.c, pl.s.yaw, {0.5f * r.length, 0.5f * r.height, 0.5f * r.width}, 2u | (pl.s.lane ? 1u : 0u));
+            const CarBuild cb = BuildCar(b_, p, pl.s.c, pl.s.yaw, ground);
+            End();
+            if (carBuilds_) carBuilds_->push_back(cb);
+            ++cars_;
+            if (pl.s.lane) ++laneCars_;
+            if (p.state == CarState::Wreck)
+            {
+                // One of its wheels lies flat on the ground beside it.
+                V3 wp = pl.s.c + cb.az * -(0.5f * r.width + 0.6f) + cb.ax * 0.2f;
+                wp.y = GroundY(wp.x, wp.z);
+                if (Fits(wp, 0, 0.34f, 0.34f, 0.05f, true) || FitsBay(wp, 0, 0.34f, 0.34f))
+                {
+                    Begin(std::string(nm) + "_loose_wheel", wp, 0, {r.tyreRadius, 0.5f * r.tyreWidth, r.tyreRadius}, 2u | (pl.s.lane ? 1u : 0u));
+                    BuildLooseWheel(b_, p.model, wp, crng.Range(0.0f, 90.0f), p.seed, ground);
+                    End();
+                    Stamp(wp, 0, 0.34f, 0.34f, 0.1f);
+                }
+            }
         }
     }
 
@@ -1624,9 +1402,9 @@ private:
 } // namespace
 
 void BuildCourtyardLife(const Config& cfg, const ScenerySite& site, MeshBuilder& b, SceneGeometry& scene,
-                        std::vector<CourtyardObject>* objects)
+                        std::vector<CourtyardObject>* objects, std::vector<CarBuild>* cars)
 {
-    Life life(cfg, site, b, scene, objects);
+    Life life(cfg, site, b, scene, objects, cars);
     life.Run();
 }
 
