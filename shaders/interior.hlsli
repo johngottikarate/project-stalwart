@@ -606,7 +606,7 @@ float3 ShadeGlass(PixelIn pin, float3 V, float sunShadow)
     // and the sun.
     Surface gs = DefaultSurface();
     gs.albedo = 0.0; gs.rough = lerp(0.05, 0.30, grime); gs.f0 = 0.04; gs.N = Nw; gs.occl = pin.ao;
-    float3 refl = ShadeLit(gs, pin.wpos, pin.Ng, V, sunShadow) * (1.0 - 0.35 * grime);
+    float3 refl = ShadeLit(gs, pin.wpos, pin.Ng, V, sunShadow) * (1.0 - 0.12 * grime);
 
     // Interior ray in room space (x along T, y along B, z into the room).
     float3 dirW = -V;
@@ -714,7 +714,7 @@ float3 ShadeGlass(PixelIn pin, float3 V, float sunShadow)
 
     float NoV = saturate(dot(Nw, V));
     float F = 0.04 + 0.96 * pow(1.0 - NoV, 5.0);
-    float3 dust = skyAmb * (0.012 + 0.03 * grime);   // forward scatter off the film
+    float3 dust = skyAmb * (0.012 + 0.03 * grime) * (1.0 + 3.0 * (1.0 - NoV) * (1.0 - NoV));   // forward scatter off the film, strongest at grazing
     return refl + (1.0 - F) * GLASS_TRANSMIT * interior + dust;
 }
 
