@@ -14,6 +14,8 @@
 //   budget      triangles per car <= 30000; total car triangles reported
 //   seeds       every car's vertex seed is distinct from the other cars'
 //   normals     unit normals, no NaN anywhere in the car ranges
+//   vehicle     every MAT_GLASS vertex of a car carries VF_VEHICLE (clear glass is on), and no car vertex
+//               carries a building window's flags
 //   spray       paint vertices decode to a valid panel id and road spray 0..1; on every driven car the lowest band
 //               (below 0.3 m) carries spray (>= 0.4 somewhere) and nothing above 1.0 m does (< 0.05)
 // Exit code = number of failed checks.
@@ -254,7 +256,11 @@ int main(int argc, char** argv)
     int windFails = 0, unusedFails = 0;
     std::string windD, unusedD;
     int dimFails = 0, contactFails = 0, clearFails = 0, gapFails = 0, closedFails = 0, bayFails = 0, budgetFails = 0, nanFails = 0, sprayFails = 0;
-    std::string dimD, contactD, clearD, gapD, closedD, bayD, budgetD, nanD, sprayD;
+    int vehFails = 0;
+    size_t glassVerts = 0;
+    std::string dimD, contactD, clearD, gapD, closedD, bayD, budgetD, nanD, sprayD, vehD;
+    constexpr uint32_t kWindowFlags = VF_FACADE | VF_GLASS_LIT | VF_CURTAIN | VF_STAIRWELL | VF_LOGGIA | VF_HERO |
+                                      VF_GLASS_ENCLOSURE | VF_INDOOR;
     size_t totalTris = 0;
     std::map<int, std::pair<double, int>> trisByModel;
     std::vector<std::set<float>> seeds(cars.size());
@@ -281,6 +287,12 @@ int main(int argc, char** argv)
         for (uint32_t i = cb.firstVertex; i < cb.firstVertex + cb.vertexCount; ++i)
         {
             const Vertex& v = V[i];
+            glassVerts += v.material == MAT_GLASS ? 1u : 0u;
+            if ((v.material == MAT_GLASS && !(v.flags & VF_VEHICLE)) || (v.flags & kWindowFlags))
+            {
+                if (vehFails < 1) vehD += " car" + std::to_string(ci) + " flags " + std::to_string(v.flags);
+                ++vehFails;
+            }
             if (v.material == MAT_PAINTED_METAL && v.panelSize.y > 0.5f)
             {
                 const float id = std::floor(v.panelSize.x + 1e-4f), spray = (v.panelSize.x - id) / 0.9f;
@@ -594,6 +606,12 @@ int main(int argc, char** argv)
     Report("seeds", seedFails, "");
     Report("normals", nanFails, nanD);
     Report("spray", sprayFails, sprayD);
+    if (glassVerts == 0)
+    {
+        ++vehFails;
+        vehD += " no MAT_GLASS on any car (is [street] car_clear_glass on?)";
+    }
+    Report("vehicle", vehFails, vehD);
     std::printf("\n");
     int failed = 0;
     for (const Result& r : g_results)

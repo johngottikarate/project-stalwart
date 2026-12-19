@@ -61,10 +61,9 @@ struct CarParams
     float snowDepth = 0.03f;       // settled snow on flat tops (m)
     int flatWheel = 0;             // CarState::FlatTyre: 0 front-left, 1 front-right, 2 rear-left, 3 rear-right
     int replacedPanel = -1;        // a panel resprayed in a slightly different shade (-1 none)
-    // Clear glass (MAT_GLASS + VF_REAL_INTERIOR: transparent, the seats and dash show through; lamp lenses over their
-    // reflectors). Off: dark glossy glazing and pale lenses ([street] car_clear_glass, default 0). Off until geomtest's
-    // glass_bitangent rule and layoutcheck's window points (both: every MAT_GLASS is a building window) learn to tell
-    // vehicle glass apart; see street.md "Parked cars".
+    // Clear glass (MAT_GLASS + VF_REAL_INTERIOR + VF_VEHICLE: transparent, the seats and dash show through; lamp lenses
+    // over their reflectors). Off: dark glossy glazing and pale lenses ([street] car_clear_glass, on in data/scene.cfg).
+    // VF_VEHICLE (on every car vertex) keeps geomtest's window rules and layoutcheck's window points off car glass.
     bool clearGlass = false;
 };
 

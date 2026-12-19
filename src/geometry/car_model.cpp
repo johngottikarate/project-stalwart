@@ -821,7 +821,7 @@ void FinishVertices(Ctx& c, uint32_t v0, uint32_t v1)
         if ((v.flags & kPending) == 0u) continue;
         const int cm = static_cast<int>((v.flags >> kCmShift) & 0x7Fu);
         v.flags &= (1u << kCmShift) - 1u;
-        v.flags |= VF_NO_SNOW;
+        v.flags |= VF_NO_SNOW | VF_VEHICLE;   // VF_VEHICLE: its glass is no building window (geomtest, layoutcheck)
         const V3 lp = c.F.Inv({v.pos.x, v.pos.y, v.pos.z});
         const V3 ln = c.F.InvD({v.normal.x, v.normal.y, v.normal.z});
         const auto& col = c.colours[static_cast<size_t>(cm)];
