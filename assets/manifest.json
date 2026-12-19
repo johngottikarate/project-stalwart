@@ -424,6 +424,262 @@
       "size": 5758957,
       "license": "CC0-1.0",
       "source": "https://polyhaven.com/a/rusty_corrugated_iron"
+    },
+    {
+      "path": "assets/third_party/polyhaven/wood_peeling_paint_weathered/wood_peeling_paint_weathered_diff_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/wood_peeling_paint_weathered/wood_peeling_paint_weathered_diff_2k.png",
+      "md5": "fe501b70169d864379be82c6eae3cff6",
+      "size": 6660581,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/wood_peeling_paint_weathered"
+    },
+    {
+      "path": "assets/third_party/polyhaven/wood_peeling_paint_weathered/wood_peeling_paint_weathered_nor_gl_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/wood_peeling_paint_weathered/wood_peeling_paint_weathered_nor_gl_2k.png",
+      "md5": "fdc655917d1d3a3eb88c4beac3262bcd",
+      "size": 8131478,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/wood_peeling_paint_weathered"
+    },
+    {
+      "path": "assets/third_party/polyhaven/wood_peeling_paint_weathered/wood_peeling_paint_weathered_arm_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/wood_peeling_paint_weathered/wood_peeling_paint_weathered_arm_2k.png",
+      "md5": "7b2874b52b379124a012e4968dd1bd1c",
+      "size": 2910597,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/wood_peeling_paint_weathered"
+    },
+    {
+      "path": "assets/third_party/polyhaven/wood_peeling_paint_weathered/wood_peeling_paint_weathered_disp_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/wood_peeling_paint_weathered/wood_peeling_paint_weathered_disp_2k.png",
+      "md5": "ad3a930ff541aa8fe517d1ebe46d04ab",
+      "size": 4775061,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/wood_peeling_paint_weathered"
+    },
+    {
+      "path": "assets/third_party/polyhaven/tarred_gravel/tarred_gravel_diff_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/tarred_gravel/tarred_gravel_diff_2k.png",
+      "md5": "824d9ae98153f18ee8c48c8fe8a27976",
+      "size": 22168921,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/tarred_gravel"
+    },
+    {
+      "path": "assets/third_party/polyhaven/tarred_gravel/tarred_gravel_nor_gl_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/tarred_gravel/tarred_gravel_nor_gl_2k.png",
+      "md5": "1d22b2899da01923d8d96c79edbd913c",
+      "size": 22561871,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/tarred_gravel"
+    },
+    {
+      "path": "assets/third_party/polyhaven/tarred_gravel/tarred_gravel_arm_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/tarred_gravel/tarred_gravel_arm_2k.png",
+      "md5": "bfd3f92ca9c3eca89d8ced736278e25b",
+      "size": 18342624,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/tarred_gravel"
+    },
+    {
+      "path": "assets/third_party/polyhaven/tarred_gravel/tarred_gravel_disp_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/tarred_gravel/tarred_gravel_disp_2k.png",
+      "md5": "5ef0a946879521fe7dc7a8eb1ed61263",
+      "size": 6541655,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/tarred_gravel"
+    },
+    {
+      "path": "assets/third_party/polyhaven/concrete_floor_worn_001/concrete_floor_worn_001_diff_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/concrete_floor_worn_001/concrete_floor_worn_001_diff_2k.png",
+      "md5": "3b574c02215a64268ba7152b62525542",
+      "size": 20982246,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/concrete_floor_worn_001"
+    },
+    {
+      "path": "assets/third_party/polyhaven/concrete_floor_worn_001/concrete_floor_worn_001_nor_gl_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/concrete_floor_worn_001/concrete_floor_worn_001_nor_gl_2k.png",
+      "md5": "7516e0878d101554ce5869dc2b281519",
+      "size": 22874866,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/concrete_floor_worn_001"
+    },
+    {
+      "path": "assets/third_party/polyhaven/concrete_floor_worn_001/concrete_floor_worn_001_arm_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/concrete_floor_worn_001/concrete_floor_worn_001_arm_2k.png",
+      "md5": "ad4e6ee02a45cc7606695ea6e6a27c59",
+      "size": 17319988,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/concrete_floor_worn_001"
+    },
+    {
+      "path": "assets/third_party/polyhaven/concrete_floor_worn_001/concrete_floor_worn_001_disp_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/concrete_floor_worn_001/concrete_floor_worn_001_disp_2k.png",
+      "md5": "944f6bdc45f4d36f5a9ec7904c5421d5",
+      "size": 9906565,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/concrete_floor_worn_001"
+    },
+    {
+      "path": "assets/third_party/polyhaven/dirt/dirt_diff_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/dirt/dirt_diff_2k.png",
+      "md5": "e9dcab81dc501ab2ee3238783af014e7",
+      "size": 22041709,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/dirt"
+    },
+    {
+      "path": "assets/third_party/polyhaven/dirt/dirt_nor_gl_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/dirt/dirt_nor_gl_2k.png",
+      "md5": "532cc425ffeef26eca43ef638ef4fb9c",
+      "size": 23484882,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/dirt"
+    },
+    {
+      "path": "assets/third_party/polyhaven/dirt/dirt_arm_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/dirt/dirt_arm_2k.png",
+      "md5": "fb77fd512bf0e12ec7fd9627fdbed5fb",
+      "size": 16069882,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/dirt"
+    },
+    {
+      "path": "assets/third_party/polyhaven/dirt/dirt_disp_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/dirt/dirt_disp_2k.png",
+      "md5": "416e5cc676af47da6c1561d8f9bcf778",
+      "size": 6576954,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/dirt"
+    },
+    {
+      "path": "assets/third_party/polyhaven/plywood/plywood_diff_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/plywood/plywood_diff_2k.png",
+      "md5": "47b30d3d53aea08c49f1f9c8ed3b1638",
+      "size": 9121668,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/plywood"
+    },
+    {
+      "path": "assets/third_party/polyhaven/plywood/plywood_nor_gl_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/plywood/plywood_nor_gl_2k.png",
+      "md5": "5afc1a545d31a280d914250ee069d7c6",
+      "size": 6462656,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/plywood"
+    },
+    {
+      "path": "assets/third_party/polyhaven/plywood/plywood_arm_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/plywood/plywood_arm_2k.png",
+      "md5": "c72f19726b5cceef8d0aa7a7bd412a2e",
+      "size": 7487562,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/plywood"
+    },
+    {
+      "path": "assets/third_party/polyhaven/plywood/plywood_disp_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/plywood/plywood_disp_2k.png",
+      "md5": "84a53fd401db5a829e7921019db2cde5",
+      "size": 7101572,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/plywood"
+    },
+    {
+      "path": "assets/third_party/polyhaven/weathered_pvc_tank/weathered_pvc_tank_diff_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/weathered_pvc_tank/weathered_pvc_tank_diff_2k.png",
+      "md5": "a0e89cadda919ad592d4f730aa70e2c6",
+      "size": 21165019,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/weathered_pvc_tank"
+    },
+    {
+      "path": "assets/third_party/polyhaven/weathered_pvc_tank/weathered_pvc_tank_nor_gl_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/weathered_pvc_tank/weathered_pvc_tank_nor_gl_2k.png",
+      "md5": "e357e147dbe682b2a5cfd3a66d3c2198",
+      "size": 20671904,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/weathered_pvc_tank"
+    },
+    {
+      "path": "assets/third_party/polyhaven/weathered_pvc_tank/weathered_pvc_tank_arm_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/weathered_pvc_tank/weathered_pvc_tank_arm_2k.png",
+      "md5": "7abb70c2043bdec78e9258cf558aced7",
+      "size": 12211768,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/weathered_pvc_tank"
+    },
+    {
+      "path": "assets/third_party/polyhaven/weathered_pvc_tank/weathered_pvc_tank_disp_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/weathered_pvc_tank/weathered_pvc_tank_disp_2k.png",
+      "md5": "2620e7e5691539a0f805a8998923943c",
+      "size": 6250748,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/weathered_pvc_tank"
+    },
+    {
+      "path": "assets/third_party/polyhaven/cotton_jersey/cotton_jersey_diff_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/cotton_jersey/cotton_jersey_diff_2k.png",
+      "md5": "c423d3614901685c3eb9a73b5b1e6a71",
+      "size": 22809359,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/cotton_jersey"
+    },
+    {
+      "path": "assets/third_party/polyhaven/cotton_jersey/cotton_jersey_nor_gl_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/cotton_jersey/cotton_jersey_nor_gl_2k.png",
+      "md5": "ca8a966851d8e258fd18e16207dda50f",
+      "size": 22097465,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/cotton_jersey"
+    },
+    {
+      "path": "assets/third_party/polyhaven/cotton_jersey/cotton_jersey_arm_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/cotton_jersey/cotton_jersey_arm_2k.png",
+      "md5": "8974c14fed9b46ca97dcc7aa95ec3c29",
+      "size": 21821638,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/cotton_jersey"
+    },
+    {
+      "path": "assets/third_party/polyhaven/cotton_jersey/cotton_jersey_disp_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/cotton_jersey/cotton_jersey_disp_2k.png",
+      "md5": "f8eed820e1b6ec1f312bfd57ac417424",
+      "size": 7856739,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/cotton_jersey"
+    },
+    {
+      "path": "assets/third_party/polyhaven/preconcrete_wall_001/preconcrete_wall_001_diff_4k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/4k/preconcrete_wall_001/preconcrete_wall_001_diff_4k.png",
+      "md5": "44ba3fb6b24ddad829f0e5e1ad2c7dee",
+      "size": 89925749,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/preconcrete_wall_001"
+    },
+    {
+      "path": "assets/third_party/polyhaven/preconcrete_wall_001/preconcrete_wall_001_nor_gl_4k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/4k/preconcrete_wall_001/preconcrete_wall_001_nor_gl_4k.png",
+      "md5": "7c5fffc9fa56bf40e666a79bafec0ec7",
+      "size": 89672787,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/preconcrete_wall_001"
+    },
+    {
+      "path": "assets/third_party/polyhaven/preconcrete_wall_001/preconcrete_wall_001_arm_4k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/4k/preconcrete_wall_001/preconcrete_wall_001_arm_4k.png",
+      "md5": "156342d251bc96fc66efbf46e6bf62c2",
+      "size": 67290838,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/preconcrete_wall_001"
+    },
+    {
+      "path": "assets/third_party/polyhaven/preconcrete_wall_001/preconcrete_wall_001_disp_4k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/4k/preconcrete_wall_001/preconcrete_wall_001_disp_4k.png",
+      "md5": "f89c10800a0e58f660548af09ac97424",
+      "size": 34308681,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/preconcrete_wall_001"
     }
   ]
 }

@@ -62,6 +62,15 @@ New ideas go into the next milestone, not into this one, unless the owner asks f
 - [ ] Each change shown close up from two angles, the 1600×900 and 4K budgets of Milestone 1 still met, `run_tests` green.
 - [ ] Each change passes the look gate (`docs/WORKFLOW.md`, added 2026-12-19 after the owner rejected the first snow banks): a side-by-side sheet of render against reference photo, judged by someone other than its builder, shape and scan built together, and a stop after five render rounds that do not converge.
 
+- [ ] Every visible building part to the same standard (owner, 2026-12-19: "the window panels and everything on the building need to have the same quality. These are gaps that are just going unnoticed."). Inventory: `review/qa/building_inventory.md` from `tools/review/texqa.py` (qa/texqa c48a3e9): 60 parts, 15 meet, 35 below, 10 no scan. The 8 scans it asked for plus the 4k `preconcrete_wall_001` were downloaded with the owner's yes (`assets/third_party/polyhaven/CREDITS.md`); they are on disk but not yet in `data/scene.cfg`.
+
+**State at the hand-over to claude-1 (2026-12-19 5:01 AM CT).** Nothing below is on main yet. The full list, with folders and what each needs, is in `handoff/live/TASK-coordinator.md` "Current step".
+- Cars (street): `street/car-models` 00788e1 + dda300f (`../stalwart-cars`): modelled VAZ-2101, Moskvich-412, GAZ-24, rust scan, road spray, clear glass behind a switch. Before landing: a vehicle-glass flag in the contract (geomtest and layoutcheck treat any MAT_GLASS as a building window), then `car_clear_glass = 1`; sets 6 and 10 required at load.
+- Walls (shading, codex): `shading/panel-walls` sent back, scope widened to every concrete and metal part of the building.
+- Snow (shading, claude-3): redo on `shading/snow` with the scans; the first attempt (`street/snow-banks` e1d77b6) was rejected.
+- QA inventory: `qa/texqa` c48a3e9, reviewed, ready to land (`[qa]` PR).
+- Next: assign the frames, sashes, doors, glass, roof and the borrowed MAT_FRAME objects to tracks using the new scans, each through the look gate.
+
 Further parts of the overhaul are agreed with the owner before they start.
 
 ## Start here next session — gothic lighting pass
