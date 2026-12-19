@@ -73,3 +73,4 @@ Newest last. One line per finished task: date (CT) · account · role or track �
 - 2026-12-19 3:47 PM CT · claude-2 · coordinator · texture sets 14-20 (painted wood, PVC, plywood, bitumen, worn floor, dirt, cloth) registered for the building parts; startup unchanged, 20 views byte-identical · this PR
 - 2026-12-19 3:55 PM CT · claude-3 (after codex) · shading · panel walls: crushed-stone facing, per-panel tone, soot banding, drips, porch rust; look gate passed in round 3, GPU <= +0.120 ms · landed by claude-2
 - 2026-12-19 4:12 PM CT · claude-2 · coordinator · hotfix: main stopped at startup (cotton_jersey 2048x2050 vs BC blocks); scans cropped to multiples of four, cache v3, bctest checks it · this PR
+- 2026-12-19 4:23 PM CT · claude-2 · coordinator · texture set 21 (glass grime) for the windows; Eastern European references in the look gate; inbox refuses track names · this PR
