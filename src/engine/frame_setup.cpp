@@ -44,12 +44,18 @@ EngineSettings ReadEngineSettings(const Config& cfg)
     s.snow = cfg.Num("weather", "snow", 0.0f);
     s.wetness = cfg.Num("weather", "wetness", 0.0f);
 
-    for (int i = 0; i < TEXSET_COUNT; ++i)
+    // set0, set1, ... up to TEXSET_MAX; the first missing key ends the list. The first TEXSET_COUNT are required.
+    for (uint32_t i = 0; i < TEXSET_MAX; ++i)
     {
-        std::string key = "set" + std::to_string(i);
-        if (!cfg.Has("textures", key)) Fail("data/scene.cfg: [textures] " + key + " is missing");
+        const std::string key = "set" + std::to_string(i);
+        if (!cfg.Has("textures", key)) break;
         s.texSetPrefixes.push_back(cfg.Str("textures", key));
     }
+    if (s.texSetPrefixes.size() < TEXSET_COUNT)
+        Fail("data/scene.cfg: [textures] set" + std::to_string(s.texSetPrefixes.size()) + " is missing (set0..set" +
+             std::to_string(TEXSET_COUNT - 1) + " are required)");
+    if (cfg.Has("textures", "set" + std::to_string(TEXSET_MAX)))
+        Log("warning: [textures] lists more than TEXSET_MAX = %u sets; set%u and later are ignored", TEXSET_MAX, TEXSET_MAX);
     if (s.skyFile.empty()) Fail("data/scene.cfg: [sky] file is missing");
     s.living = cfg.Num("lights", "living", s.living);
     s.street = cfg.Num("lights", "street", s.street);
@@ -74,7 +80,7 @@ void ApplyD3dDebugArg(EngineSettings& s, const std::string& value)
 }
 
 
-std::vector<MaterialGPU> ParseMaterials(const Config& cfg)
+std::vector<MaterialGPU> ParseMaterials(const Config& cfg, size_t texSetCount)
 {
     std::vector<MaterialGPU> out;
     for (const std::string& sec : cfg.SectionsWithPrefix("material."))
@@ -89,9 +95,9 @@ std::vector<MaterialGPU> ParseMaterials(const Config& cfg)
         m.metalness = cfg.Num(sec, "metal", 0.0f);
         m.emissive = cfg.Vec3(sec, "emissive", {0, 0, 0});
         m.kind = static_cast<uint>(std::max(0, cfg.Int(sec, "kind", 0)));
-        if (m.texSet >= TEXSET_COUNT)
+        if (m.texSet >= static_cast<int>(texSetCount))
         {
-            Log("warning: [%s] tex = %d is out of range; using flat tint", sec.c_str(), m.texSet);
+            Log("warning: [%s] tex = %d is out of range (%zu sets loaded); using flat tint", sec.c_str(), m.texSet, texSetCount);
             m.texSet = -1;
         }
         out.push_back(m);

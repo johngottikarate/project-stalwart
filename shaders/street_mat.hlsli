@@ -55,8 +55,7 @@ float3 StreetSubmergedAsphalt(float2 xz)
     float3 alb = m.tint;
     if (m.texSet >= 0)
     {
-        Texture2D<float4> tAlb = ResourceDescriptorHeap[NonUniformResourceIndex(SLOT_TEXSET_BASE + 3u * uint(m.texSet))];
-        alb *= tAlb.Sample(sWrap, float2(xz.x, -xz.y) / max(m.tileMeters, 0.01)).rgb;
+        alb *= TexSetAlbedo(uint(m.texSet), float2(xz.x, -xz.y) / max(m.tileMeters, 0.01));
     }
     float mv = Fbm(xz * 0.045 + 7.0, 3);
     alb *= lerp(0.8, 1.12, mv) * lerp(1.0, 0.85, Reveal(0.3 + 0.5 * VNoise(xz * 0.3), 0.3) * 0.6);

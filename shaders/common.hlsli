@@ -14,6 +14,8 @@ SamplerState           sWrap   : register(s0); // linear wrap, anisotropic
 SamplerState           sClamp  : register(s1); // linear clamp
 SamplerComparisonState sShadow : register(s2); // LESS_EQUAL compare, clamp
 
+#include "texsets.hlsli"  // the scanned texture sets (texset_shared.h): TexSetAlbedo, TexSetNormalMap, ...
+
 static const float PI     = 3.14159265;
 static const float TWO_PI = 6.28318531;
 

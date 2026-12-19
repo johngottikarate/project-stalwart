@@ -4,6 +4,7 @@
 // Change it only through the coordinator: all four tracks depend on it.
 #ifndef STALWART_SHADER_SHARED_H
 #define STALWART_SHADER_SHARED_H
+#include "texset_shared.h"   // texture sets: slots 32..159 (TexSetSlot), maps, set ids, ScanUv, HeightBlend
 
 #ifdef __cplusplus
 #include <DirectXMath.h>
@@ -33,12 +34,9 @@ using uint4 = DirectX::XMUINT4;
 #define SLOT_SKY           5   // Texture2D<float4>  (equirect HDR sky, full mip chain)
 #define SLOT_SCENE_DEPTH   6   // Texture2D<float>   (main depth, read by post)
 #define SLOT_LAMP_SHADOW   7   // Texture2DArray<float> (6 faces: depth around the light with shadowSlot = 1)
-#define SLOT_TEXSET_BASE   8   // texture set s uses slots BASE + 3*s + {0 albedo(sRGB), 1 normal(GL), 2 arm}
-#define TEXSET_COUNT       4
-#define TEXSET_PRECAST     0   // precast_concrete_wall   1.59 m tile
-#define TEXSET_CONCRETE    1   // concrete_wall_008       2.71 m tile
-#define TEXSET_RUST        2   // rusty_metal_02          1.00 m tile
-#define TEXSET_ASPHALT     3   // asphalt_02              3.00 m tile
+// Slots 8..19: reserved, unused (the first four texture sets until 2026-12-18; they keep the null SRV).
+// Texture sets: slots SLOT_TEXSET_BASE (32) .. SLOT_TEXSET_END (160), set s map k at TexSetSlot(s, k). Set ids, maps
+// and the per-object scan variation are in texset_shared.h.
 #define SLOT_BLOOM_QUARTER 20  // Texture2D<float4>  bright part of the HDR frame at 1/4 size (bloom.hlsl pass 4)
 #define SLOT_BLOOM_SIXTEENTH 21 // Texture2D<float4> the same at 1/16 size (bloom.hlsl pass 5)
 #define SLOT_LAMP_SHADOW_DATA 22 // StructuredBuffer<LampShadowGPU>, one element
@@ -49,7 +47,8 @@ using uint4 = DirectX::XMUINT4;
 #define SLOT_PPR_INDEX_UAV 24  // RWTexture2D<uint>  winner map, R32_UINT, ceil(w/2) x ceil(h/2) (ppr_shared.h keys)
 #define SLOT_PPR_INDEX_SRV 25  // Texture2D<uint>    the same map, read by the resolve after the projection's UAV barrier
 #define SLOT_SCENE_HDR_UAV 26  // RWTexture2D<float4> SceneHDR as a typed UAV (RGBA16_FLOAT) for the in-place resolve
-#define SLOT_COUNT         32
+// 27..31: free.
+#define SLOT_COUNT         SLOT_TEXSET_END   // 160: the fixed slots, then TEXSET_MAX sets x TEXSET_MAPS maps
 
 // Static samplers (declared in the root signature):
 //   s0 linear wrap, anisotropic x16      s1 linear clamp
@@ -252,6 +251,7 @@ static_assert(offsetof(FrameConstants, ppr) == FRAME_CONSTANTS_PPR_OFFSET, "Fram
 static_assert(offsetof(FrameConstants, ppr) + offsetof(PprFrame, resolveBounds) == 400, "ppr.resolveBounds offset");
 static_assert(offsetof(FrameConstants, ppr) + offsetof(PprFrame, pprGrid) == 416, "ppr.pprGrid offset");
 static_assert(SLOT_SCENE_HDR_UAV < SLOT_COUNT, "descriptor heap too small for the reserved slots");
+static_assert(SLOT_SCENE_HDR_UAV < SLOT_TEXSET_BASE, "the fixed slots sit below the texture sets");
 } // namespace sw
 #endif
 

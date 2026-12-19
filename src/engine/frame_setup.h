@@ -37,7 +37,7 @@ struct EngineSettings
     // [weather] (read only)
     float snow = 0.0f, wetness = 0.0f;
     // [textures]
-    std::vector<std::string> texSetPrefixes;  // TEXSET_COUNT entries
+    std::vector<std::string> texSetPrefixes;  // set0.. in order: TEXSET_COUNT to TEXSET_MAX entries
     // [lights] levels of the switched channels (LIGHT_CHANNEL_LIVING, _STREET, _STAIRWELL); --switch overrides them.
     // The hero channel follows the Director's hero window (FrameConstants.lightSwitch.x).
     float living = 1.0f, street = 1.0f, stairwell = 1.0f, heroSwitch = -1.0f;
@@ -66,7 +66,7 @@ void ApplyPprArg(EngineSettings& s, const std::string& value);
 void ApplyD3dDebugArg(EngineSettings& s, const std::string& value);
 
 // [material.*] sections in file order -> MaterialGPU table (MAT_* order).
-std::vector<MaterialGPU> ParseMaterials(const Config& cfg);
+std::vector<MaterialGPU> ParseMaterials(const Config& cfg, size_t texSetCount);
 
 // Inspection views for close-up captures: a fixed camera that replaces the Director's, and optionally
 // forces the hero window on or off. From --camera or a [view.<name>] section (--view name).

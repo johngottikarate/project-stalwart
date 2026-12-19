@@ -153,17 +153,14 @@ float4 PSMain(VSOut i) : SV_Target
     bool textured = m.texSet >= 0;
     if (textured)
     {
-        uint base = SLOT_TEXSET_BASE + 3u * uint(m.texSet);
-        Texture2D<float4> tAlb = ResourceDescriptorHeap[NonUniformResourceIndex(base + 0u)];
-        Texture2D<float4> tNrm = ResourceDescriptorHeap[NonUniformResourceIndex(base + 1u)];
-        Texture2D<float4> tArm = ResourceDescriptorHeap[NonUniformResourceIndex(base + 2u)];
+        uint set = uint(m.texSet);   // texsets.hlsli: slots TexSetSlot(set, TEXMAP_*)
         float2 tuv = float2(i.uv.x, -i.uv.y) / max(m.tileMeters, 0.01);
         // each precast slab gets its own crop of the scan (cast separately, breaks tiling)
         if ((i.flags & VF_FACADE) != 0u && i.material == MAT_PANEL)
             tuv += float2(HashF(i.seed + 0.13), HashF(i.seed + 0.17));
-        texAlb = tAlb.Sample(sWrap, tuv).rgb;
-        tn = tNrm.Sample(sWrap, tuv).xyz * 2.0 - 1.0;   // OpenGL: +green = +bitangent (up)
-        arm = tArm.Sample(sWrap, tuv).rgb;
+        texAlb = TexSetAlbedo(set, tuv);
+        tn = TexSetNormalMap(set, tuv);   // OpenGL: +green = +bitangent (up)
+        arm = TexSetArm(set, tuv);
     }
 
     float3 nts = normalize(lerp(float3(0, 0, 1), tn, m.normalStrength));

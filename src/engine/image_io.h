@@ -22,9 +22,11 @@ enum class TexEncoding
 {
     Srgb,    // albedo: R8G8B8A8_UNORM_SRGB, mips filtered in linear light
     Linear,  // normal / ARM data: R8G8B8A8_UNORM, mips filtered on stored values
+    Height,  // height / displacement: R16_UNORM from the first channel (8-bit sources scaled by 257), mips on values
 };
 
-// PNG (8- or 16-bit, RGB or RGBA) -> RGBA8 with a full box-filtered mip chain.
+// PNG (8- or 16-bit; gray, gray + alpha, RGB or RGBA) -> RGBA8 (Srgb, Linear) or R16 (Height) with a full
+// box-filtered mip chain. 16-bit colour is rounded to 8 bits, not truncated; albedo stays sRGB-encoded.
 TextureData LoadPngTexture(const std::wstring& path, TexEncoding encoding);
 
 // Radiance RGBE (.hdr, flat or new-style RLE scanlines) -> R16G16B16A16_FLOAT with full mips.

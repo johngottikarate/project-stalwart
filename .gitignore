@@ -7,6 +7,8 @@
 *.obj
 *.exe
 stalwart.log
+# Decoded-texture cache next to the exe (src/engine/tex_cache.h); rebuilt on demand
+texcache/
 
 # Third-party CC0 assets are downloaded by tools/fetch_assets.py, not stored in git.
 # CREDITS.md stays tracked.
