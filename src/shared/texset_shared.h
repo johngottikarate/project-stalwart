@@ -24,10 +24,10 @@
 #define SLOT_TEXSET_BASE   32u   // set s, map k: SLOT_TEXSET_BASE + TEXSET_MAPS * s + k (TexSetSlot)
 #define TEXSET_MAX         32u   // the most sets [textures] may list (set0 .. set31)
 #define TEXSET_MAPS        4u
-#define TEXMAP_ALBEDO      0u    // R8G8B8A8_UNORM_SRGB, from <set>_diff_2k.png
+#define TEXMAP_ALBEDO      0u    // BC7_UNORM_SRGB (R8G8B8A8_UNORM_SRGB where BC7 misses 38.5 dB), from <set>_diff_2k.png
 #define TEXSET_STEREOGRAPHIC_NORMALS 1 // paired BC5 encoder and shader projection
 #define TEXMAP_NORMAL      1u    // BC5_UNORM stereographic normal, from <set>_nor_gl_2k.png
-#define TEXMAP_ARM         2u    // R8G8B8A8_UNORM, from <set>_arm_2k.png: r ambient occlusion, g roughness, b metal
+#define TEXMAP_ARM         2u    // BC7_UNORM (R8G8B8A8_UNORM where roughness misses 40 dB), from <set>_arm_2k.png: r ambient occlusion, g roughness, b metal
 #define TEXMAP_HEIGHT      3u    // BC4_UNORM from <set>_disp_2k.png; R16 flat 0.5 placeholder if absent
 #define SLOT_TEXSET_END    (SLOT_TEXSET_BASE + TEXSET_MAPS * TEXSET_MAX)   // 160: shader_shared.h SLOT_COUNT
 
