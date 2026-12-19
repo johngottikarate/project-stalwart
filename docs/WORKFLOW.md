@@ -8,7 +8,7 @@ Stalwart is built by several AI accounts in turn (Claude Code, Codex and others)
 2. **Take the coordinator role.** The session the owner talks to coordinates. It owns the contract: `src/shared/shader_shared.h`, `src/interfaces.h`, `src/config.*`, `CMakeLists.txt`, `scene_build.cpp`, the shader hooks, and the CI and process files. It also owns integration, performance, the full-scene verification and `HANDOFF.md`.
 3. **Settle the contract first.** Before delegating, add the shared types, flags, entry points and config sections the tracks need, build, and commit. Tracks then work in parallel without touching each other's files.
 4. **Delegate by track.** Give each piece of independent work to a subagent with a brief (template below). Each subagent owns the files `docs/tracks.json` assigns to its track and has one concrete completion check. Typical split: two build tracks plus one independent review track that builds validators and reviews the others.
-5. **Integrate and verify.** Read each track's report, test output and captures yourself before accepting them. Build with the integration settings, run every registered test and look at the renders. Review for ingenuity too, not just correctness ("How we build" below): a track whose answers are thin, or whose work only fits one camera angle, is not done.
+5. **Integrate and verify.** Read each track's report, test output and captures yourself before accepting them. Build with the integration settings, run every registered test and look at the renders. Review for ingenuity too, not just correctness ("How we build" below): a track whose answers are thin, or whose work only fits one camera angle, is not done. Visual work needs its side-by-side sheet ("The look gate" below): look at it yourself before the owner does.
 6. **Before stopping, and well before usage runs out,** update `HANDOFF.md`: what changed, subagent assignments and their state, measurements, verification actually done, open problems and the exact restart point (commands, files, next step). Commit it.
 
 ## How we build: ingenuity as a habit
@@ -43,6 +43,19 @@ A script can check for evidence but not judge quality, so **the qa track grades 
 
 The coordinator sends form-filling sections back before merging. Grades are about the work, not the prose: an honest "nothing yet" can be adequate, while a polished but unproven claim is form-filling.
 
+## The look gate: real or not, side by side
+
+Added 2026-12-19 after the snow banks (`street/snow-banks` e1d77b6) took about 200,000 tokens and 15 render rounds and came back with glossy faceted "clods", a box-shaped chip and a plastic cut face. Every rule was followed (references cited, close-ups from two angles, tests green), yet nobody asked the one question that matters. These rules ask it.
+
+1. **Side by side, before anything is reported.** Every visual change ends with a comparison sheet in `review/<track>/sidebyside/`: for each reference photo the report cites, the closest matching render (same subject, similar distance and angle, similar light) beside it, and the render from `main` beside that. The question is one sentence: *would someone who knows the real thing take the render for a photo of it?* Write the answer per pair, with what gives the render away ("the clods have mirror highlights; real ones are matte"). "It is better than before" is not the question.
+2. **Someone else judges.** The agent that built it does not pass its own work. The coordinator (or the qa track, when one is running) looks at the sheet before the work reaches the owner, and the coordinator looks again before showing the owner. A builder's "looks good" counts for nothing; its honest list of what still gives it away counts for a lot.
+3. **Shape and surface together.** Do not split a material into a geometry-only phase and a texture phase. Realism comes mostly from the scan (albedo, normal, roughness, height); geometry built without it invents detail by hand (drawn lines, faceted rocks, boxy notches) that the scan then has to fight. If the scan is blocked on a contract, the geometry work waits too, or stays rough and unreported. When a scan cannot carry it, say so and ask; do not model a substitute.
+4. **No hand-made detail where nature makes it.** Small-scale detail (clods, cracks, grit, stains, chips) comes from a scan, a simulation of how it forms, or noise shaped by a measured cause, never from a primitive placed and shaded by hand (an icosahedron, a rectangle, a straight line). If the shape a primitive gives would look wrong in the reference photo at the review distance, it is the wrong tool.
+5. **The five-round stop.** A render round is one change, one capture, one look. After five rounds on the same problem without converging (the sheet still shows the same giveaway), stop. Commit nothing new; report what fails, what you tried and why it did not work, and what you would try with more information or a different approach. Ten more rounds of the same idea is not persistence; it is spend. Rounds are counted in the task note (`Rounds: n`).
+6. **Report the giveaways.** The report lists what still looks wrong, nearest first. An empty list needs the sheet to prove it.
+
+The coordinator does not push visual work without a sheet, and sends back work whose sheet shows a giveaway the report does not name.
+
 ## When usage runs out mid-task
 
 Any session can stop without warning. The next AI resumes from the `handoff/` folder (`handoff/README.md`), not from memory.
@@ -76,6 +89,9 @@ after each step with --agent <name> --track <track>.
 Build: cmd //c "tools\\build.cmd build-<track>". Captures: stalwart.exe --view/--camera ... --out review/<track>/...
 Completion check: tools/<track>test.cpp (registered in tools/tests.cfg) checks <list>. Existing tests stay green.
 Measure: per-pass CPU/GPU ms before and after.
+Look gate (visual work, docs/WORKFLOW.md "The look gate"): shape and scan together; review/<track>/sidebyside/
+with each cited reference photo beside the matching render and main's; per pair, would it pass for a photo,
+and what gives it away. Stop and report after 5 render rounds on one problem without converging (Rounds: n).
 Rules: references first, original work only, no downloads, installs or git state changes, standard-library Python.
 Deliverable: docs/agent-reports/<track>.md (sources, what was built, verification, timings, gaps,
 contract requests, exact restart point, and ## Ingenuity answering reuse / shortcut / how did they)
