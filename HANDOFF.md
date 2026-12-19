@@ -30,12 +30,12 @@ New ideas go into the next milestone, not into this one, unless the owner asks f
 
 | View | Signed off |
 |---|---|
-| Director shots 0–4 (`tools/review/captures.py shots`) | |
-| `hero_closeup`, `qa_hero_from_ground` | |
-| `interior_kitchen_window`, `interior_kitchen_stove`, `interior_kitchen_sill` | |
-| `interior_living`, `interior_living_stenka`, `interior_living_armchair` | |
-| `street_porch`, `entrance_approach`, `street_overview` | |
-| `qa_gothic_chandelier`, `qa_gothic_streetlamp`, `qa_gothic_facade_halo` | |
+| Director shots 0–4 (`tools/review/captures.py shots`) | 2026-12-18, owner (with Milestone 1) |
+| `hero_closeup`, `qa_hero_from_ground` | 2026-12-18, owner (with Milestone 1) |
+| `interior_kitchen_window`, `interior_kitchen_stove`, `interior_kitchen_sill` | 2026-12-18, owner (with Milestone 1) |
+| `interior_living`, `interior_living_stenka`, `interior_living_armchair` | 2026-12-18, owner (with Milestone 1) |
+| `street_porch`, `entrance_approach`, `street_overview` | 2026-12-18, owner (with Milestone 1) |
+| `qa_gothic_chandelier`, `qa_gothic_streetlamp`, `qa_gothic_facade_halo` | 2026-12-18, owner (with Milestone 1) |
 
 **3. Automatic gates**
 - [x] `run_tests` green in CI, including `meshcheck`, `layoutcheck` and `interiortest` with zero findings. CI build-test passed on every PR #35–#48 (2026-12-18); locally on ee70b49 20/20, meshcheck 0 failing, layoutcheck 0 failing, interiortest 261/261.
@@ -46,6 +46,22 @@ New ideas go into the next milestone, not into this one, unless the owner asks f
 - [x] RTX 5070, every review camera: GPU at most 4 ms at 1600×900 and 12 ms at 3840×2160. Measured 2026-12-17 22:15 CT: all within 4 ms at 1600×900; at 4K three interior views were over (living 15.2, kitchen stove 14.2, armchair 13.4 ms). Fixed by #24 (merged 2026-12-18 10:03 CT, fb74d29; `docs/agent-reports/perf.md`, "Phase 2"), picture byte-identical. Re-timed on `main` 10:04–10:17 CT, median of 5 at 4K: living 4.32, kitchen stove 4.95, armchair 4.28, kitchen window 4.36 ms; outdoor views got faster too (canopy top 7.14 → 5.98 ms). Ticked 2026-12-18 (claude-2, coordinator).
 - **Xbox moved out of Milestone 1 (owner, 2026-12-17): PC only for now.** ID@Xbox needs a registered business, a business domain and email for Partner Center's employment check, and the owner chose not to take on those costs yet. The owner's console is an Xbox Series X; Series S remains the design budget if Xbox returns.
 - [x] The controller tested in a windowed run: move, look, shots, pause, hero and age. Owner, 2026-12-18 (about 6:20 PM CT): "i played earlier and my controller worked".
+
+## Milestone 2, the scene overhaul (started 2026-12-18)
+
+**Milestone 1 is done.** Owner, 2026-12-18 about 7:00 PM CT: "okay i want to say this is milestone 1 complete. I think we worked hard and did great on the lighting, puddles, and many other things. I think i want the beginning of milestone 2 to be a complete scene overhaul." The views were signed off together with it, from the final pack rendered on main 629505c (`review/owner-signoff-2026-12-18-final/`).
+
+**Part 1: everything to the asphalt's standard** (owner, 2026-12-18: the building walls, the cars and the snow "are all very subpar textures. The texture of the concrete on the ground is very realistic. We need everything to be to that quality."; plan approved with "Yes, start"). The asphalt is a Poly Haven photo scan (colour, normal, roughness) at about 1.5 mm per pixel; the walls use one scan repeated once per panel under procedural stains, and the cars and snow use no scan at all. Done when:
+- [ ] Every surface the walk can reach shows scanned detail in colour, normal and roughness at 1.5 mm per pixel or finer, measured by `tools/review/texqa.py` (qa).
+- [ ] No visible repeat: each panel, car and snow bank takes its own crop and orientation of its scan (`ScanUv` from the vertex seed).
+- [ ] No procedural blotches: dirt, rust and snow follow causes (drips from sills and window corners, rust on sills, arches and door bottoms, snow where it settles), with height-based blending.
+- [ ] Panel walls (codex, shading): scanned precast panels, per-panel variation, sealed joints, causal weathering.
+- [ ] Snow (claude-3: street for the bank shapes, shading for `shaders/snow.hlsli`): snow scans, no grid-shaped patches, plough-bank shapes, crystal sparkle.
+- [ ] Cars (claude-2 subagent, street): bodies modelled from cited dimensions (panel gaps, chrome, rubber, glass), then scanned paint under a clear coat with rust and chips where cars rust.
+- [ ] Texture contract (coordinator): up to 32 scan sets with a height map each, a decoded-texture cache so startup stays fast, 10 new CC0 sets (`assets/third_party/polyhaven/CREDITS.md`).
+- [ ] Each change shown close up from two angles, the 1600×900 and 4K budgets of Milestone 1 still met, `run_tests` green.
+
+Further parts of the overhaul are agreed with the owner before they start.
 
 ## Start here next session — gothic lighting pass
 
