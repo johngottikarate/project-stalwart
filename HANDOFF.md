@@ -71,7 +71,7 @@ New ideas go into the next milestone, not into this one, unless the owner asks f
 - QA inventory: `qa/texqa` c48a3e9, reviewed, ready to land (`[qa]` PR).
 - Next: assign the frames, sashes, doors, glass, roof and the borrowed MAT_FRAME objects to tracks using the new scans, each through the look gate.
 
-**Steering (2026-12-19):** the owner made steering and reassigning agents the coordinator's job. It goes through the inbox (`tools/handoff/inbox.py`, `docs/WORKFLOW.md` 6a), so claude-3 and Codex get corrections without the owner pasting them.
+**Steering (2026-12-19):** the owner made steering and reassigning agents the coordinator's job. It goes through the inbox (`tools/handoff/inbox.py`, `docs/WORKFLOW.md` 6a), so claude-3 and Codex get corrections without the owner pasting them. An agent that has sent a round runs `inbox.py wait` and wakes on the reply, and the coordinator waits on its own inbox the same way, so nobody relays "done" (verified: the selftest, and an end-to-end wait on the coordinator inbox that returned when a message landed and timed out with exit 2 when none did).
 
 Further parts of the overhaul are agreed with the owner before they start.
 

@@ -68,3 +68,4 @@ Newest last. One line per finished task: date (CT) · account · role or track �
 - 2026-12-19 4:57 AM CT · claude-2 · qa (subagent) · building texture inventory: 60 parts, 15 meet the asphalt standard, 35 below, 10 no scan · `qa/texqa` c48a3e9, `review/qa/building_inventory.md`
 - 2026-12-19 5:01 AM CT · claude-2 · coordinator · 8 CC0 scans for the building plus the 4k panel scan downloaded with the owner's yes, in the manifest and credits; hand-over to claude-1 · this PR
 - 2026-12-19 2:38 PM CT · claude-2 · coordinator · the coordinator inbox (`tools/handoff/inbox.py`): steer claude-3 and Codex without the owner pasting prompts; delivered by checkpoint.py and the Claude Code hooks · this PR
+- 2026-12-19 3:18 PM CT · claude-2 · coordinator · `inbox.py wait`: an agent waiting for judgement wakes on the reply, and the coordinator on a round, with no one relaying "done" · this PR
