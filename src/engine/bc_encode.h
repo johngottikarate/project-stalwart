@@ -79,6 +79,20 @@ inline void EncodeBc4(const std::array<int, 16>& src, uint8_t* dst)
 {
     const auto [minIt, maxIt] = std::minmax_element(src.begin(), src.end());
     const int lo = *minIt, hi = *maxIt;
+    if (hi-lo <= 7)
+    {
+        // Endpoints seven codes apart produce every integer between them.
+        const int a = std::max(7,hi), b = a-7;
+        uint64_t bits = static_cast<uint64_t>(a | (b << 8));
+        for (size_t i=0;i<src.size();++i)
+        {
+            const int j = a-src[i];
+            const int index = j == 0 ? 0 : (j == 7 ? 1 : j+1);
+            bits |= static_cast<uint64_t>(index) << (16+3*i);
+        }
+        for (unsigned i=0;i<8;++i) dst[i]=static_cast<uint8_t>(bits>>(i*8));
+        return;
+    }
     ScalarBlock best;
     for (int mode = 0; mode < 2; ++mode)
     {

@@ -1,6 +1,7 @@
 // tex_cache.cpp - the decoded-texture cache (tex_cache.h).
 #include "tex_cache.h"
 #include "bc_encode.h"
+#include "bc7_encode.h"
 #include <cstdio>
 #include <cstring>
 #include <system_error>
@@ -85,57 +86,86 @@ TexCacheKey MakeTexCacheKey(const fs::path& cacheDir, const fs::path& source, ui
     return k;
 }
 
-TextureData EncodeScanTexture(const TextureData& source, DXGI_FORMAT output)
+TextureData PrepareScanTexture(const TextureData& source, DXGI_FORMAT output)
 {
     TextureData encoded;
     encoded.format = output;
     encoded.width = source.width;
     encoded.height = source.height;
-    const uint32_t block = encoded.BlockBytes();
     const bool height = output == DXGI_FORMAT_BC4_UNORM;
-    const bool normal = output == DXGI_FORMAT_BC5_UNORM;
-    if ((!height && !normal) || source.bytesPerPixel != (height ? 2u : 4u) ||
+    if (!encoded.BlockBytes() || source.bytesPerPixel != (height ? 2u : 4u) ||
         source.width == 0 || source.height == 0 || source.mips.empty() || source.mips.size() > 16)
-        Fail("EncodeScanTexture: incompatible source or block format");
+        Fail("PrepareScanTexture: incompatible source or block format");
 
     encoded.mips.resize(source.mips.size());
     for (size_t level = 0; level < source.mips.size(); ++level)
     {
-        const uint32_t w = source.MipWidth(level), h = source.MipHeight(level);
-        const auto& scan = source.mips[level];
-        if (scan.size() != source.MipBytes(level)) Fail("EncodeScanTexture: incomplete mip");
-        auto& mip = encoded.mips[level];
-        mip.resize(encoded.MipBytes(level));
-        for (uint32_t by = 0; by < encoded.MipRows(level); ++by)
-            for (uint32_t bx = 0; bx < (w + 3) / 4; ++bx)
+        if (source.mips[level].size() != source.MipBytes(level)) Fail("PrepareScanTexture: incomplete mip");
+        encoded.mips[level].resize(encoded.MipBytes(level));
+    }
+    return encoded;
+}
+
+void EncodeScanRows(const TextureData& source, TextureData& encoded, size_t level, uint32_t first, uint32_t last)
+{
+    const uint32_t w = source.MipWidth(level), h = source.MipHeight(level);
+    const auto* scan = source.mips[level].data();
+    auto* mip = encoded.mips[level].data();
+    const size_t pitch = encoded.MipPitch(level);
+    const uint32_t block = encoded.BlockBytes();
+    const bool height = encoded.format == DXGI_FORMAT_BC4_UNORM;
+    const bool normal = encoded.format == DXGI_FORMAT_BC5_UNORM;
+    const bool arm = encoded.format == DXGI_FORMAT_BC7_UNORM;
+
+    for (uint32_t by = first; by < last; ++by)
+        for (uint32_t bx = 0; bx < (w + 3) / 4; ++bx)
+        {
+            uint8_t* dst = mip + size_t(by) * pitch + size_t(bx) * block;
+            const auto pixel = [&](uint32_t row, uint32_t col) {
+                const size_t pos = size_t(std::min(by * 4 + row, h - 1)) * w + std::min(bx * 4 + col, w - 1);
+                return scan + pos * source.bytesPerPixel;
+            };
+            if (!height && !normal)
             {
-                std::array<int, 16> x{}, y{};
+                bc::Samples rgb;
                 for (uint32_t row = 0; row < 4; ++row)
                     for (uint32_t col = 0; col < 4; ++col)
                     {
-                        const size_t i = row * 4 + col;
-                        const size_t pixel = size_t(std::min(by * 4 + row, h - 1)) * w + std::min(bx * 4 + col, w - 1);
-                        const uint8_t* p = scan.data() + pixel * source.bytesPerPixel;
-                        if (height)
-                            x[i] = (int(p[0]) + (int(p[1]) << 8) + 128) / 257;
-                        else
-                        {
-                            // Stereographic projection preserves tangent-plane precision
-                            // and the direction of the original filtered normal texel.
-                            const float nx = 2.0f * p[0] - 255.0f;
-                            const float ny = 2.0f * p[1] - 255.0f;
-                            const float nz = 2.0f * p[2] - 255.0f;
-                            const float length = std::sqrt(nx * nx + ny * ny + nz * nz);
-                            const float denominator = length + std::max(nz, 0.0f);
-                            x[i] = static_cast<int>(std::lround(127.5f + nx * 127.5f / denominator));
-                            y[i] = static_cast<int>(std::lround(127.5f + ny * 127.5f / denominator));
-                        }
+                        const uint8_t* p = pixel(row,col);
+                        rgb[row*4+col] = {p[0],p[1],p[2]};
                     }
-                uint8_t* dst = mip.data() + size_t(by) * encoded.MipPitch(level) + size_t(bx) * block;
-                bc::EncodeBc4(x, dst);
-                if (normal) bc::EncodeBc4(y, dst + 8);
+                bc::EncodeBc7(rgb,dst,arm);
+                continue;
             }
-    }
+            std::array<int, 16> x{}, y{};
+            for (uint32_t row = 0; row < 4; ++row)
+                for (uint32_t col = 0; col < 4; ++col)
+                {
+                    const uint8_t* p = pixel(row,col);
+                    const size_t i = row*4+col;
+                    if (height)
+                        x[i] = (int(p[0]) + (int(p[1]) << 8) + 128) / 257;
+                    else
+                    {
+                        const float nx = 2.0f * p[0] - 255.0f;
+                        const float ny = 2.0f * p[1] - 255.0f;
+                        const float nz = 2.0f * p[2] - 255.0f;
+                        const float length = std::sqrt(nx*nx + ny*ny + nz*nz);
+                        const float scale = 127.5f / (length + std::max(nz,0.0f));
+                        x[i] = int(128.0f + nx*scale);
+                        y[i] = int(128.0f + ny*scale);
+                    }
+                }
+            bc::EncodeBc4(x,dst);
+            if (normal) bc::EncodeBc4(y,dst+8);
+        }
+}
+
+TextureData EncodeScanTexture(const TextureData& source, DXGI_FORMAT output)
+{
+    TextureData encoded = PrepareScanTexture(source,output);
+    for (size_t level = 0; level < source.mips.size(); ++level)
+        EncodeScanRows(source,encoded,level,0,encoded.MipRows(level));
     return encoded;
 }
 

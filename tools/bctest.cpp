@@ -1,6 +1,7 @@
 // bctest.cpp - CPU format, cache and scan-quality checks.
 #include "config.h"
 #include "engine/tex_cache.h"
+#include "engine/bc7_encode.h" // published masks and anchor positions
 #include "shared/texset_shared.h"
 
 #include <algorithm>
@@ -26,6 +27,86 @@ void Check(bool ok, const char* label)
         ++failures;
         std::printf("FAIL: %s\n", label);
     }
+}
+
+std::array<int,3> DecodeColor(const uint8_t* data, unsigned pixel)
+{
+    auto read = [data](unsigned offset, unsigned count) {
+        unsigned value = 0;
+        for (unsigned i=0; i<count; ++i)
+            value |= ((data[(offset+i)/8] >> ((offset+i)%8)) & 1u) << i;
+        return value;
+    };
+    std::array<int,3> color{};
+    if (read(0,7) == 64)
+    {
+        const unsigned index = pixel == 0 ? read(65,3) : read(64+4*pixel,4);
+        constexpr unsigned w[] = {0,4,9,13,17,21,26,30,34,38,43,47,51,55,60,64};
+        for (unsigned c=0;c<3;++c)
+        {
+            const unsigned a = 2*read(7+14*c,7)+read(63,1);
+            const unsigned b = 2*read(14+14*c,7)+read(64,1);
+            color[c] = int(((64-w[index])*a+w[index]*b+32)/64);
+        }
+        return color;
+    }
+    const bool mode1 = read(0,2) == 2;
+    if (!mode1 && read(0,4) != 8) return {-256,-256,-256};
+    const unsigned partition=mode1?read(2,6):read(4,6);
+    const unsigned group=(bc::kPartitions[partition]>>pixel)&1u;
+    const unsigned anchor=bc::kAnchors[partition];
+    const unsigned bits=mode1?3u:2u;
+    const unsigned start=mode1?82u:98u;
+    const unsigned index=read(start+bits*pixel-(pixel>0?1u:0u)-(pixel>anchor?1u:0u),
+                              bits-(pixel==0||pixel==anchor?1u:0u));
+    constexpr unsigned w2[] = {0,21,43,64}, w3[] = {0,9,18,27,37,46,55,64};
+    const unsigned w=mode1?w3[index]:w2[index];
+    for (unsigned c=0;c<3;++c)
+    {
+        const unsigned q=mode1?6u:7u;
+        const unsigned at=(mode1?8u:10u)+4*q*c+2*q*group;
+        unsigned a=2*read(at,q)+read(mode1?80u+group:94u+2*group,1);
+        unsigned b=2*read(at+q,q)+read(mode1?80u+group:95u+2*group,1);
+        if (mode1)
+        {
+            a=(a<<1)|(a>>6);
+            b=(b<<1)|(b>>6);
+        }
+        color[c]=int(((64-w)*a+w*b+32)/64);
+    }
+    return color;
+}
+
+void CheckColors()
+{
+    for (const auto format : {DXGI_FORMAT_BC7_UNORM_SRGB,DXGI_FORMAT_BC7_UNORM})
+        for (int pattern=0;pattern<3;++pattern)
+        {
+            TextureData raw;
+            raw.format=DXGI_FORMAT_R8G8B8A8_UNORM;
+            raw.width=raw.height=4;
+            raw.bytesPerPixel=4;
+            raw.mips.resize(1);
+            raw.mips[0].resize(64);
+            for (int i=0;i<16;++i)
+            {
+                const int t=pattern==0?129:(pattern==1?(i%4>=2?240:16):16+i*14);
+                raw.mips[0][i*4]=static_cast<uint8_t>(t);
+                raw.mips[0][i*4+1]=static_cast<uint8_t>(240-t/2);
+                raw.mips[0][i*4+2]=static_cast<uint8_t>(31+t/2);
+                raw.mips[0][i*4+3]=0;
+            }
+            const auto bc=EncodeScanTexture(raw,format);
+            Check(bc.format==format && bc.mips[0].size()==16,"BC7 format and block length");
+            int error=0;
+            for (unsigned i=0;i<16;++i)
+            {
+                const auto color=DecodeColor(bc.mips[0].data(),i);
+                for (unsigned c=0;c<3;++c)
+                    error=std::max(error,std::abs(color[c]-raw.mips[0][i*4+c]));
+            }
+            Check(error<=(pattern==2?12:3),"BC7 opaque flat, two-color and gradient blocks");
+        }
 }
 
 double DecodeScalar(const uint8_t* data, unsigned texel)
@@ -181,6 +262,8 @@ Error Measure(const TextureData& source, const TextureData& encoded, bool full)
 {
     Error error;
     const bool height = encoded.format == DXGI_FORMAT_BC4_UNORM;
+    const bool normal = encoded.format == DXGI_FORMAT_BC5_UNORM;
+    const bool arm = encoded.format == DXGI_FORMAT_BC7_UNORM;
     for (size_t m = 0; m < source.mips.size(); ++m)
     {
         const uint32_t w = source.MipWidth(m), h = source.MipHeight(m);
@@ -197,7 +280,7 @@ Error Measure(const TextureData& source, const TextureData& encoded, bool full)
                     error.sum += d * d;
                     ++error.count;
                 }
-                else
+                else if (normal)
                 {
                     const double a = 2.0 * DecodeScalar(block, i) / 255.0 - 1.0;
                     const double b = 2.0 * DecodeScalar(block + 8, i) / 255.0 - 1.0;
@@ -207,6 +290,17 @@ Error Measure(const TextureData& source, const TextureData& encoded, bool full)
                     const double dot = actual[0] * original[0] + actual[1] * original[1] + actual[2] * original[2];
                     error.sum += std::acos(std::clamp(dot, -1.0, 1.0)) * (180.0 / 3.14159265358979323846);
                     ++error.count;
+                }
+                else
+                {
+                    const auto color=DecodeColor(block,i);
+                    for (unsigned c=0;c<3;++c)
+                    {
+                        if (arm && c!=1) continue;
+                        const int delta=int(p[c])-color[c];
+                        error.sum += delta*delta;
+                        ++error.count;
+                    }
                 }
             }
     }
@@ -242,11 +336,14 @@ void CheckRealTiles(const fs::path& root, const fs::path& assets, bool full, boo
             std::puts("scan assets unavailable; pass --asset-root to enforce the real-tile checks");
             return;
         }
-        for (bool height : {false, true})
+        constexpr const char* suffix[] = {"_diff_2k.png","_nor_gl_2k.png","_arm_2k.png","_disp_2k.png"};
+        constexpr DXGI_FORMAT formats[] = {DXGI_FORMAT_BC7_UNORM_SRGB,DXGI_FORMAT_BC5_UNORM,DXGI_FORMAT_BC7_UNORM,DXGI_FORMAT_BC4_UNORM};
+        constexpr TexEncoding enc[] = {TexEncoding::Srgb,TexEncoding::Linear,TexEncoding::Linear,TexEncoding::Height};
+        for (unsigned map=0;map<TEXSET_MAPS;++map)
         {
-            const fs::path path = assets / (prefix + (height ? "_disp_2k.png" : "_nor_gl_2k.png"));
-            if (height && !fs::exists(path)) continue;
-            auto source = LoadPngTexture(path.wstring(), height ? TexEncoding::Height : TexEncoding::Linear);
+            const fs::path path = assets / (prefix + suffix[map]);
+            if (map==TEXMAP_HEIGHT && !fs::exists(path)) continue;
+            auto source = LoadPngTexture(path.wstring(),enc[map]);
             if (!full)
             {
                 // Four separated 128-square windows keep routine CI and local checks quick.
@@ -271,10 +368,10 @@ void CheckRealTiles(const fs::path& root, const fs::path& assets, bool full, boo
                 }
                 source = std::move(cut);
             }
-            const auto result = EncodeScanTexture(source, height ? DXGI_FORMAT_BC4_UNORM : DXGI_FORMAT_BC5_UNORM);
+            const auto result = EncodeScanTexture(source,formats[map]);
             const Error error = Measure(source, result, full);
             const double average = error.sum / static_cast<double>(error.count);
-            if (!height)
+            if (map==TEXMAP_NORMAL)
             {
                 std::printf("set %u normal %.3f deg\n", set, average);
                 normalTotal.sum += error.sum;
@@ -283,8 +380,9 @@ void CheckRealTiles(const fs::path& root, const fs::path& assets, bool full, boo
             else
             {
                 const double psnr = 10.0 * std::log10(255.0 * 255.0 / average);
-                std::printf("set %u height %.3f dB\n", set, psnr);
-                Check(psnr >= 40.0, "height scan PSNR >= 40 dB");
+                const char* label = map==TEXMAP_ALBEDO ? "albedo" : (map==TEXMAP_ARM ? "roughness" : "height");
+                std::printf("set %u %s %.3f dB\n",set,label,psnr);
+                Check(psnr >= (map==TEXMAP_ALBEDO ? 38.5 : 40.0),"scan PSNR floor");
             }
         }
     }
@@ -322,6 +420,7 @@ int main(int argc, char** argv)
         }
         const auto root = ProjectRoot();
         CheckSynthetic();
+        CheckColors();
         CheckOddSizeCrop();
         CheckCache();
         CheckRealTiles(root, assets.empty() ? root : assets, full, !assets.empty(), onlySet);
