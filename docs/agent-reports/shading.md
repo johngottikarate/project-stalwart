@@ -302,11 +302,73 @@ surface together. Only the Mound heightfield and its plough section are kept (`s
 TexSetAlbedo/NormalMap/Arm/Height, `snow.hlsli`, `snowtest`, slush skirt, glints. 5 look rounds; giveaways listed above;
 wrap needs the contract.
 
+## Panel walls send-back, rounds 1-3 (2026-12-19, claude-3, taking over Codex's 6 commits)
+
+Look gate passed in round 3 (claude-2, 3:38 PM CT). Sheets are in
+`review/shading/sidebyside/panel-walls/claude-r1..r3/`: photo | render | main 69ef2e2, 8 views.
+
+**Reference:** `review/shading/refphotos/ramenskoye_1-464.jpg` (Artyom Svetlov, CC BY 4.0,
+https://commons.wikimedia.org/wiki/File:Ramenskoye_Mikhalevich_street_27_2024-12_1735656817.JPG). What it showed:
+- the 1-464 face is a fine crushed-stone facing, beige-grey;
+- each panel has its own tone;
+- the joints are dirty, and there is dark runoff under the slabs and sills.
+
+**Root cause of the polka dots:** set 8 (`preconcrete_wall_001`) is a scan of painted concrete. Its paint flakes were
+the uniform pits, and they repeated on every panel. Set 8 now only calibrates the mean.
+
+**What changed (`weathering.hlsli`):**
+- **Face.** Set 9 `concrete_wall_006` is the cast skin, with its own pinholes and a few voids. Over it is a facing of
+  asphalt_02 stones at 1.4 m (4-8 mm stones), luminance only, revealed by HeightBlend where the skin wore away: per
+  panel, and more at the panel's foot. The facing is in the colour and in the normal, with the slopes added.
+  - Each scan is divided by its own 1x1 mip, so the means are exact with no constants.
+  - Both crops are offset per panel from its seed.
+- **Tone.** A per-panel tone of 0.74-1.16 and a grey<->ochre shift, as constants after the fetch, so the patchwork
+  is the same at every distance and mip level.
+- **Soot film.** Not gated by the age reveal: 20-34 % by panel exposure, heavier toward the ground, plus a band
+  below each horizontal joint, settling in the facing's hollows first.
+- **Dirt and drips.** Dirt along the joints, and one drip per window whose place, width, length and strength come
+  from the window's seed.
+- **Porch metal.** The scan's paint is red oxide, so chroma cannot find rust. Rust is where the scan is dark AND the
+  drip line, the fascia's lower edge or the post feet are exposed. Elsewhere the paint keeps main's blue/green.
+- **`FacadeNormalGrad`.** Rebuilds z from xy, ready for BC5 normals (#66).
+- **Hook** (separate `[coordinator] hook` commit): the `[material.panel]` albedo target is 0.40/0.38/0.33.
+
+**Measured:**
+- GPU at 1600x900 against main 69ef2e2 (perfab, 3 interleaved runs, medians), all under the +0.3 ms budget:
+
+  | View | Change (ms) |
+  |---|---|
+  | wall_2m | +0.105 |
+  | wall_10m | +0.120 |
+  | wall_30m | +0.103 |
+  | street_overview | +0.022 |
+  | entrance_approach | +0.066 |
+  | wall_plinth | +0.044 |
+
+  Data: `review/shading/sidebyside/panel-walls/timing-claude-r3-1600x900.json`.
+- BuildScene: no geometry changes. geomtest gives 12.28-12.60 s vs main's 11.95-12.50 s (3 interleaved runs on a
+  loaded machine); the difference is load.
+- run_tests 23/23.
+
+**Giveaways that remain (nearest first):**
+1. At 30 m the face is lighter and greyer than the photo's sunlit grey-brown. Part of this is the photo's low sun
+   against our overcast dusk.
+2. The panel patchwork is subtle at 30 m.
+3. One panel's crop shows set 9's single crack.
+4. The window drips are soft-edged.
+5. The rust on the porch post feet is not visible in the review frame.
+6. Since the gate, the normal read rebuilds z from xy (BC5-ready). Not re-rendered; the difference is at most a
+   rounding-level change in the normal's z.
+
+**Task log:** 2026-12-19 claude-3 (shading): panel walls taken over from Codex (6 commits kept). Crushed-stone
+facing from sets 9 + 3, per-panel tone, soot film with floor banding, joint dirt, seeded drips, porch rust from the
+scan. Look gate passed in round 3 of 5. GPU at most +0.120 ms.
+
 ## Ingenuity
 
-- **Reuse:** the `albedo` / `albedo_range` keys in `data/scene.cfg` are a measured, cited base colour per material that any system can read instead of a scan-relative tint: the light bake (`light_bake.cpp` reads `tint` as bounce albedo today, contract request 5), the coming physics sandbox (dust, debris colour), and `tools/albedotest` already reads them. One value, `g.age`, still drives all six weathering effects in `weathering.hlsli` through reveal thresholds, and the closed-form fog integral in `sky_fog.hlsli` serves both the scene and sky passes. In the wall follow-up, `PanelMap` carries sill and slab limits and `FacadeMetalSet` routes the same vertex data in the shader and in the focused CPU test. Snow (2026-12-19): the slush ring is one value, a linear distance ramp in the ground's `extra.y`. The shader shapes it per pixel, and the same HeightBlend against each surface's own height map serves banks, skirts, ledges and the canopy.
-- **Shortcut:** avoided hand-tuning tints by eye per view, which breaks the moment a scan is swapped: the tint is now derived from the scan's measured linear mean and `albedotest` fails on any drift. Taken on purpose: one bark material for birch and linden alike (the shader cannot tell the species apart yet, contract request 6), a 60 degree field-of-view estimate for the bark's pixel footprint, and interior-mapped windows instead of geometry, which break at grazing angles up close. Unanchored noise streaks break where an opening has no ledge above it, and a stamped scan makes a second grid across the face. The new deposits run only below a physical source. Snow glints are a hashed facet per 2.5 mm cell, not a microfacet glint model. Where it breaks: under grazing light the sparkles are uniform in size, and the scan's own sparkle is not used. The wrap term is not wired, so a bank's shadow side is as dark as concrete.
-- **How did they:** the procedural birch bark keeps the configured albedo exactly at every distance, because each pattern layer has a known mean (lenticels 0.9595 in closed form, scars 0.9683 by a 600k-sample Monte Carlo of the shader's formula) and fades to it below a pixel; `albedotest` proves the data side (7 materials within 2 % of target, a planted texture swap fails at 18.2 %), and the bark costs +0.05 ms of scene pass in Director shot 0 (1.94 to 1.99 ms, two interleaved 5-run A/Bs of the same exe, 1600 x 900, RTX 5070) and nothing measurable elsewhere. `albedotest` also checks 1,393 neighbouring bays, both scan means, the 8% panel-tone range, the runoff bounds, and coverage of all four building metal scans. The snow ramp is linear beside a straight bank, so a 6 m ground triangle carries it exactly and only cells that need it are refined. This removed 70k ground triangles from the first version, and streettest §12 checks that no ramp lies past the reach.
+- **Reuse:** the `albedo` / `albedo_range` keys in `data/scene.cfg` are a measured, cited base colour per material that any system can read instead of a scan-relative tint: the light bake (`light_bake.cpp` reads `tint` as bounce albedo today, contract request 5), the coming physics sandbox (dust, debris colour), and `tools/albedotest` already reads them. One value, `g.age`, still drives all six weathering effects in `weathering.hlsli` through reveal thresholds, and the closed-form fog integral in `sky_fog.hlsli` serves both the scene and sky passes. In the wall follow-up, `PanelMap` carries sill and slab limits and `FacadeMetalSet` routes the same vertex data in the shader and in the focused CPU test. Snow (2026-12-19): the slush ring is one value, a linear distance ramp in the ground's `extra.y`. The shader shapes it per pixel, and the same HeightBlend against each surface's own height map serves banks, skirts, ledges and the canopy. Panel walls (claude-3): the road's asphalt scan is reused as the panels' crushed-stone facing (4-8 mm stones at 1.4 m, luminance only), and every scan calibrates itself from its own 1x1 mip, so no mean constant can drift when a scan is swapped.
+- **Shortcut:** avoided hand-tuning tints by eye per view, which breaks the moment a scan is swapped: the tint is now derived from the scan's measured linear mean and `albedotest` fails on any drift. Taken on purpose: one bark material for birch and linden alike (the shader cannot tell the species apart yet, contract request 6), a 60 degree field-of-view estimate for the bark's pixel footprint, and interior-mapped windows instead of geometry, which break at grazing angles up close. Unanchored noise streaks break where an opening has no ledge above it, and a stamped scan makes a second grid across the face. The new deposits run only below a physical source. Snow glints are a hashed facet per 2.5 mm cell, not a microfacet glint model. Where it breaks: under grazing light the sparkles are uniform in size, and the scan's own sparkle is not used. The wrap term is not wired, so a bank's shadow side is as dark as concrete. The facing is the road's stone used at a different scale, not a scan of a real 1-464 facing. Where it breaks: closer than about 0.5 m the stones keep asphalt's rounded, bitumen-dark shapes instead of crushed granite's angular chips.
+- **How did they:** the procedural birch bark keeps the configured albedo exactly at every distance, because each pattern layer has a known mean (lenticels 0.9595 in closed form, scars 0.9683 by a 600k-sample Monte Carlo of the shader's formula) and fades to it below a pixel; `albedotest` proves the data side (7 materials within 2 % of target, a planted texture swap fails at 18.2 %), and the bark costs +0.05 ms of scene pass in Director shot 0 (1.94 to 1.99 ms, two interleaved 5-run A/Bs of the same exe, 1600 x 900, RTX 5070) and nothing measurable elsewhere. `albedotest` also checks 1,393 neighbouring bays, both scan means, the 8% panel-tone range, the runoff bounds, and coverage of all four building metal scans. The snow ramp is linear beside a straight bank, so a 6 m ground triangle carries it exactly and only cells that need it are refined. This removed 70k ground triangles from the first version, and streettest §12 checks that no ramp lies past the reach. The painted-concrete scan (set 8) was found to be the cause of the polka dots, not the noise: its paint flakes repeat. The per-panel tone and soot are constants after the texture fetch, so the patchwork is identical from 2 m to 30 m and through every mip level, as the look gate requires (rounds 1-3; at most +0.120 ms).
 
 ## References
 
