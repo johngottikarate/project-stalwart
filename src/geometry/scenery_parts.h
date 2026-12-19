@@ -84,7 +84,8 @@ struct CourtyardObject
     uint32_t firstIndex = 0, indexCount = 0;
     uint32_t flags = 0; // 1 = drive lane, 2 = movable, 4 = wall-mounted
 };
+struct CarBuild;
 void BuildCourtyardLife(const Config& cfg, const ScenerySite& site, MeshBuilder& b, SceneGeometry& scene,
-                        std::vector<CourtyardObject>* objects = nullptr);
+                        std::vector<CourtyardObject>* objects = nullptr, std::vector<CarBuild>* cars = nullptr);
 
 } // namespace sw::geo

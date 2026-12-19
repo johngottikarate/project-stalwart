@@ -10,7 +10,13 @@
 //     and the plough), with faint melt-and-refreeze layers and a lumpy crust;
 //   1 trodden path: compacted, brownish, polished where feet land;
 //   2 standing water in a settled dip: a 2 % water coat (MaterialSpecular) over the dip's own wet asphalt, ripple;
-//   3 icicles: clear ice, bluish where thick.
+//   3 icicles: clear ice, bluish where thick;
+//   4 snow settled on a parked car (car_model.cpp): a few nights' fall, cleaner than the street's banks, a fine
+//     wind-packed crust. Hook for the snow track's rework (shaders/snow.hlsli): replace this branch when it lands.
+// Car paint (car_model.cpp sets panelSize.y = 1): no random chips or streaks. Rust comes only where cars rust
+// (panelPos.x = exposure: sills, arch lips, door bottoms, valances, screen corners) scaled by age (panelPos.y),
+// with blistered paint around it; a fine orange-peel ripple and road film low down. panelSize.x = panel id
+// (car_model.h CarPanel; -1 for wheels and plates). Phase B replaces the base with a scanned clear-coat set.
 #ifndef STALWART_STREET_MAT_HLSLI
 #define STALWART_STREET_MAT_HLSLI
 #include "weathering.hlsli"
@@ -21,8 +27,51 @@ static const float3 STREET_SOOT       = float3(0.07, 0.065, 0.06);
 static const float3 STREET_RUST       = float3(0.19, 0.085, 0.04);
 static const float3 STREET_GRIME      = float3(0.07, 0.062, 0.055);
 
+void ShadeCarPaint(PixelIn pin, inout float3 albedo, inout float rough, inout float metal, inout float3 N)
+{
+    float3 p = pin.wpos;
+    float exposure = saturate(pin.panelPos.x);
+    float age = saturate(pin.panelPos.y);
+    float panel = pin.panelSize.x;
+    metal = 0.0;
+    // Fading differs a little from panel to panel (a replaced wing, a resprayed door).
+    albedo *= lerp(0.94, 1.05, HashF(panel * 7.13 + pin.seed * 31.0));
+    // Rust: exposure x age, broken up by two octaves of noise so it creeps in from the edges and seams.
+    float n = Fbm(p.xz * 9.0 + p.y * 11.0 + pin.seed * 23.0, 3);
+    float creep = exposure * (0.35 + 0.9 * age) + 0.35 * (n - 0.5);
+    float rust = smoothstep(0.55, 0.62, creep);
+    float blister = smoothstep(0.40, 0.55, creep) * (1.0 - rust);   // paint lifting over rust underneath
+    float3 rc = STREET_RUST * lerp(0.65, 1.3, VNoise(p.xz * 60.0 + p.y * 70.0));
+    albedo = lerp(albedo, albedo * 0.82 + rc * 0.12, blister * 0.6);
+    albedo = lerp(albedo, rc, rust);
+    // Runs of rust water from the exposed seams down the panel below them.
+    float run = smoothstep(0.62, 0.9, VNoise(float2((p.x + p.z) * 22.0, p.y * 1.5))) * smoothstep(0.3, 0.55, creep) * 0.35;
+    albedo = lerp(albedo, rc * 0.9, run * (1.0 - rust));
+    rough = lerp(rough, 0.9, max(rust, run * 0.6));
+    rough = lerp(rough, rough + 0.12, blister);
+    // Road film: spray from the wheels, heaviest along the sills and the rear valance.
+    float h = pin.extra.x;
+    float film = (1.0 - smoothstep(0.08, 0.55, h)) * lerp(0.35, 0.7, age) * lerp(0.7, 1.0, VNoise(p.xz * 3.0));
+    albedo = lerp(albedo, STREET_GRIME, film);
+    rough = lerp(rough, 0.85, film);
+    // Orange peel on the enamel: a fine ripple a few millimetres across, and the blisters' relief.
+    float e = 0.002;
+    float2 q = float2(dot(p, pin.T), dot(p, pin.B));
+    float op = VNoise(q * 260.0);
+    float2 d = float2(VNoise((q + float2(e, 0)) * 260.0), VNoise((q + float2(0, e)) * 260.0)) - op;
+    N = BumpNormal(N, pin.T, pin.B, d / e, 0.00025 * (1.0 - rust));
+    float2 db = float2(Fbm((p.xz + float2(e, 0)) * 9.0 + p.y * 11.0 + pin.seed * 23.0, 3),
+                       Fbm((p.xz + float2(0, e)) * 9.0 + p.y * 11.0 + pin.seed * 23.0, 3)) - n;
+    N = BumpNormal(N, pin.T, pin.B, db / e, 0.002 * max(blister, rust));
+}
+
 void ShadePaintedMetal(PixelIn pin, inout float3 albedo, inout float rough, inout float metal, inout float3 N)
 {
+    if (pin.panelSize.y > 0.5)
+    {
+        ShadeCarPaint(pin, albedo, rough, metal, N);
+        return;
+    }
     float3 p = pin.wpos;
     float2 q = float2(p.x + p.z, p.y);                     // along the part and up (posts, rails, boxes)
     // Chips: patchy noise, more of them with age.
@@ -84,6 +133,18 @@ void ShadeSnowKind(PixelIn pin, inout float3 albedo, inout float rough, inout fl
     {   // icicle
         albedo = float3(0.34, 0.38, 0.42);
         rough = 0.07;
+        return;
+    }
+    if (kind == 4)
+    {   // snow on a parked car: clean, wind-packed, a little soot from the chimneys; fine crystal relief
+        float3 p = pin.wpos;
+        float n = Fbm(p.xz * 5.0 + pin.seed * 11.0, 3);
+        albedo = STREET_SNOW_CLEAN * 1.12 * lerp(0.93, 1.03, n);
+        albedo = lerp(albedo, STREET_SOOT, 0.06 * smoothstep(0.5, 0.8, Fbm(p.xz * 1.3 + 4.0, 2)));
+        rough = 0.82;
+        float e = 0.01;
+        float2 d = float2(Fbm((p.xz + float2(e, 0)) * 5.0 + pin.seed * 11.0, 3), Fbm((p.xz + float2(0, e)) * 5.0 + pin.seed * 11.0, 3)) - n;
+        N = BumpNormal(N, pin.T, pin.B, d / e, 0.008);
         return;
     }
     if (kind == 1)

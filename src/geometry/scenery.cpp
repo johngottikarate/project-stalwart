@@ -1101,7 +1101,8 @@ ScenerySite ComputeSite(const Config& cfg, const std::vector<BlockInfo>& blocks)
     return site;
 }
 
-void BuildScenery(const Config& cfg, const std::vector<BlockInfo>& blocks, MeshBuilder& b, SceneGeometry& scene)
+void BuildScenery(const Config& cfg, const std::vector<BlockInfo>& blocks, MeshBuilder& b, SceneGeometry& scene,
+                  std::vector<CarBuild>* cars)
 {
     b.xf = Xform{};
     b.panel = nullptr;
@@ -1156,7 +1157,7 @@ void BuildScenery(const Config& cfg, const std::vector<BlockInfo>& blocks, MeshB
     b.maxCell = 0.75f;
     BuildProps(cfg, site, b, scene);
     resetBuilder();
-    BuildCourtyardLife(cfg, site, b, scene);
+    BuildCourtyardLife(cfg, site, b, scene, nullptr, cars);
 
     // extra.x = height above ground; the ground sits at y = 0.
     for (size_t i = v0; i < scene.mesh.vertices.size(); ++i)
