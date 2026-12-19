@@ -33,6 +33,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import importlib.util
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -295,6 +296,32 @@ def heartbeat(agent, track, account="", *, heartbeat_only=False):
         pass
 
 
+def deliver_inbox(hook, account):
+    """Show this account's unread coordinator messages (tools/handoff/inbox.py). In a Claude Code hook the output is the
+    hook's JSON (the Stop hook holds the session open once to read them); run by hand (Codex) it is plain text."""
+    try:
+        spec = importlib.util.spec_from_file_location("stalwart_inbox", pathlib.Path(__file__).with_name("inbox.py"))
+        inbox = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(inbox)
+        if hook is not None:
+            # Only the Stop hook: it is synchronous, so its output reaches the model. The PostToolUse checkpoint hook
+            # runs async (its output may be dropped), and a message filed as read there would be lost.
+            out = inbox.deliver_for_hook(hook, account) if hook.get("hook_event_name") == "Stop" else ""
+        else:
+            agent = inbox.resolve_agent(account)
+            out = inbox.take(inbox.shared_root(), agent) if agent else ""
+        if out:
+            inbox.utf8_stdout()
+            print(out, flush=True)
+    except Exception as e:  # never let the inbox break a checkpoint
+        try:
+            LIVE.mkdir(parents=True, exist_ok=True)
+            with open(LIVE / "checkpoint.log", "a", encoding="utf-8") as f:
+                f.write(f"{datetime.datetime.now().isoformat(timespec='seconds')} inbox {type(e).__name__}: {e}\n")
+        except OSError:
+            pass
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--agent", default=os.environ.get("STALWART_AGENT", "manual"))
@@ -322,6 +349,7 @@ def main():
             hook = {}
 
     heartbeat(a.agent, a.track, a.account)
+    deliver_inbox(hook if a.hook else None, a.account)
     gdir = git_dir()
     stamp_file = gdir / "stalwart-checkpoint.stamp"
     if a.min_interval > 0 and stamp_file.exists() and time.time() - stamp_file.stat().st_mtime < a.min_interval:

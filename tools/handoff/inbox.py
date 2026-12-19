@@ -1,0 +1,270 @@
+"""inbox.py - the coordinator's inbox: short messages to one agent, shown to it by the hooks it already runs.
+
+Why (owner, 2026-12-19): the coordinator steers and reassigns the other agents ("its up to you to decide if an ai is
+hallucinating or going off task ... feel free to reassign jobs or steer them in the right direction", then "okay this
+should be the coordinaters job"). claude-3 and Codex run in the owner's own terminals, out of reach of the
+coordinator's session, so until now every correction was a prompt the owner had to paste. This is the channel.
+
+    python -I tools/handoff/inbox.py send --to claude-3 --from claude-2 "Stop round 6; the giveaway is the skirt edge."
+    python -I tools/handoff/inbox.py read --agent codex        print unread messages and file them as read
+    python -I tools/handoff/inbox.py status                    unread count per agent (the coordinator's board)
+    python -I tools/handoff/inbox.py --selftest                CI: the inbox's own checks
+
+Messages live in the shared checkout (the main worktree, found through git's common directory, so an agent working in
+../stalwart-<topic> reaches the same inbox): handoff/live/inbox/<agent>/<time>-<sender>.md, moved to read/ once shown.
+Agents: claude-1, claude-2, claude-3, codex, and "coordinator" (whichever session coordinates reads that one).
+
+How a message reaches its agent, without anyone pasting:
+  * checkpoint.py prints unread messages for its --account (Codex runs it after every step, AGENTS.md rule 8).
+  * In Claude Code, checkpoint.py's Stop hook turns unread messages into a "continue" with the message as the reason,
+    so the agent reads it before it goes idle; this works in sessions that are already running.
+  * New Claude Code sessions also get them on SessionStart, UserPromptSubmit and after each tool call
+    (`inbox.py hook`, .claude/settings.json). A Claude session learns its account from STALWART_ACCOUNT or from its
+    account folder (CLAUDE_CONFIG_DIR = ~/.claude-stalwart-<n>, set by the desktop launchers).
+
+A message is steering from the coordinator, never an approval: it cannot grant what only the owner grants (downloads,
+installs, deletions, GitHub settings, xbox changes), and every delivered message says so.
+"""
+
+import argparse
+import datetime
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+
+AGENTS = ("claude-1", "claude-2", "claude-3", "codex", "coordinator")
+SENDERS = AGENTS + ("owner",)
+FOOTER = ("(Coordinator steering through handoff/live/inbox, as the owner allowed on 2026-12-19. It cannot grant "
+          "owner-only approvals: downloads, installs, deletions, GitHub settings, xbox changes. If it conflicts with the "
+          "owner's own words, the owner wins: ask them.)")
+
+
+def now_ct():
+    """Local clock (the owner's PC runs on US Central), 12-hour, labelled CT."""
+    return datetime.datetime.now().strftime("%I:%M %p").lstrip("0") + " CT"
+
+
+def shared_root(start=None):
+    """The main worktree: the parent of git's common directory, so every worktree shares one inbox."""
+    here = pathlib.Path(start or pathlib.Path(__file__).resolve().parent)
+    try:
+        r = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=here,
+                           capture_output=True, text=True, timeout=10)
+        if r.returncode == 0 and r.stdout.strip():
+            return pathlib.Path(r.stdout.strip()).parent
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return pathlib.Path(__file__).resolve().parents[2]
+
+
+def box(root, agent):
+    return pathlib.Path(root) / "handoff" / "live" / "inbox" / agent
+
+
+def resolve_agent(explicit=""):
+    """The account this process speaks for: explicit, then STALWART_ACCOUNT, then the Claude account folder."""
+    for v in (explicit, os.environ.get("STALWART_ACCOUNT", "")):
+        v = (v or "").strip().lower()
+        if v in AGENTS:
+            return v
+    m = re.search(r"\.claude-stalwart-(\d+)$", os.environ.get("CLAUDE_CONFIG_DIR", "").rstrip("\\/"))
+    if m and f"claude-{m.group(1)}" in AGENTS:
+        return f"claude-{m.group(1)}"
+    return ""
+
+
+def send(root, to, sender, text):
+    if to not in AGENTS:
+        raise SystemExit(f"inbox: unknown agent {to!r} (one of {', '.join(AGENTS)})")
+    if sender not in SENDERS:
+        raise SystemExit(f"inbox: unknown sender {sender!r} (one of {', '.join(SENDERS)})")
+    text = text.strip()
+    if not text:
+        raise SystemExit("inbox: empty message")
+    d = box(root, to)
+    d.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    path = d / f"{stamp}-{sender}.md"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(f"from: {sender}\nto: {to}\nsent: {now_ct()} {datetime.date.today().isoformat()}\n\n{text}\n",
+                   encoding="utf-8", newline="\n")
+    tmp.replace(path)   # atomic: a reader never sees half a message
+    return path
+
+
+def unread(root, agent):
+    d = box(root, agent)
+    return sorted(p for p in d.glob("*.md")) if d.is_dir() else []
+
+
+def take(root, agent, peek=False):
+    """Unread messages, oldest first, as one text; filed under read/ unless peek."""
+    msgs = unread(root, agent)
+    if not msgs:
+        return ""
+    parts = []
+    for p in msgs:
+        try:
+            raw = p.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        head, _, body = raw.partition("\n\n")
+        fields = dict(line.split(": ", 1) for line in head.splitlines() if ": " in line)
+        parts.append(f"Message from {fields.get('from', '?')} to {agent}, sent {fields.get('sent', '?')}:\n{body.strip()}")
+        if not peek:
+            read_dir = p.parent / "read"
+            read_dir.mkdir(exist_ok=True)
+            try:
+                p.replace(read_dir / p.name)
+            except OSError:
+                pass
+    if not parts:
+        return ""
+    n = len(parts)
+    return (f"INBOX: {n} new message{'s' if n > 1 else ''} for {agent}. Read and act on "
+            f"{'them' if n > 1 else 'it'} now, then carry on.\n\n" + "\n\n".join(parts) + "\n\n" + FOOTER)
+
+
+def hook_output(event, text, stop_hook_active=False):
+    """What a Claude Code hook prints for this event so the text reaches the model (empty: print nothing)."""
+    if not text:
+        return ""
+    if event == "Stop":
+        # Hold the session open once to read the message. Messages are filed as read when shown, so this cannot loop.
+        return json.dumps({"decision": "block", "reason": text})
+    if event in ("PostToolUse", "UserPromptSubmit", "SessionStart"):
+        return json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}})
+    return ""
+
+
+def deliver_for_hook(hook, account="", root=None):
+    """Used by checkpoint.py --hook and `inbox.py hook`: the hook's stdout for this event, or ''."""
+    agent = resolve_agent(account)
+    event = (hook or {}).get("hook_event_name", "")
+    if not agent or event not in ("Stop", "PostToolUse", "UserPromptSubmit", "SessionStart"):
+        return ""
+    root = root or shared_root()
+    if not unread(root, agent):
+        return ""
+    return hook_output(event, take(root, agent), bool((hook or {}).get("stop_hook_active")))
+
+
+def status(root):
+    lines = []
+    for a in AGENTS:
+        n = len(unread(root, a))
+        lines.append(f"  {a:12} {n} unread")
+    return "inbox (handoff/live/inbox):\n" + "\n".join(lines)
+
+
+def selftest():
+    fails = []
+
+    def check(name, ok):
+        if not ok:
+            fails.append(name)
+
+    with tempfile.TemporaryDirectory() as t:
+        root = pathlib.Path(t)
+        check("empty inbox has nothing", take(root, "claude-3") == "" and unread(root, "claude-3") == [])
+        p1 = send(root, "claude-3", "claude-2", "First: stop round 6.")
+        p2 = send(root, "claude-3", "owner", "Second: the owner's word.")
+        send(root, "codex", "claude-2", "For codex only.")
+        check("two unread for claude-3", len(unread(root, "claude-3")) == 2)
+        check("files are atomic .md", p1.suffix == ".md" and not list(p1.parent.glob("*.tmp")))
+        peek = take(root, "claude-3", peek=True)
+        check("peek leaves them unread", len(unread(root, "claude-3")) == 2 and "First" in peek)
+        text = take(root, "claude-3")
+        check("oldest first", text.find("First") < text.find("Second"))
+        check("footer names the limits", "cannot grant" in text and "owner wins" in text)
+        check("filed as read", unread(root, "claude-3") == [] and len(list((p2.parent / "read").glob("*.md"))) == 2)
+        check("other agents untouched", len(unread(root, "codex")) == 1)
+        # hook output shapes
+        send(root, "claude-3", "claude-2", "Hook message.")
+        os.environ.pop("STALWART_ACCOUNT", None)
+        saved = os.environ.get("CLAUDE_CONFIG_DIR")
+        os.environ["CLAUDE_CONFIG_DIR"] = str(pathlib.Path.home() / ".claude-stalwart-3")
+        check("account from the launcher folder", resolve_agent() == "claude-3")
+        out = deliver_for_hook({"hook_event_name": "Stop"}, root=root)
+        check("Stop blocks once with the message", json.loads(out).get("decision") == "block" and "Hook message" in out)
+        check("Stop again: nothing (no loop)", deliver_for_hook({"hook_event_name": "Stop", "stop_hook_active": True}, root=root) == "")
+        send(root, "claude-3", "claude-2", "Tool message.")
+        out = json.loads(deliver_for_hook({"hook_event_name": "PostToolUse"}, root=root))
+        check("PostToolUse adds context", "Tool message" in out["hookSpecificOutput"]["additionalContext"])
+        check("unknown event prints nothing", hook_output("Notification", "x") == "")
+        if saved is None:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        else:
+            os.environ["CLAUDE_CONFIG_DIR"] = saved
+        check("explicit account wins", resolve_agent("codex") == "codex")
+        for bad in (("nobody", "claude-2", "x"), ("codex", "stranger", "x"), ("codex", "claude-2", "  ")):
+            try:
+                send(root, *bad)
+                check(f"rejects {bad}", False)
+            except SystemExit:
+                pass
+    print(f"inbox selftest: {'pass' if not fails else 'FAIL: ' + '; '.join(fails)}")
+    return 1 if fails else 0
+
+
+def utf8_stdout():
+    """Windows consoles and hook pipes default to cp1252; a message with a dash or a Cyrillic name must still print."""
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
+
+def main():
+    utf8_stdout()
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--root", default="", help="the shared checkout (default: found through git)")
+    sub = ap.add_subparsers(dest="cmd")
+    s = sub.add_parser("send")
+    s.add_argument("--to", required=True)
+    s.add_argument("--from", dest="sender", default="", help="sender (default: this session's account)")
+    s.add_argument("text", nargs="*", help="the message; read from stdin when omitted")
+    r = sub.add_parser("read")
+    r.add_argument("--agent", default="")
+    r.add_argument("--peek", action="store_true", help="show without filing as read")
+    sub.add_parser("status")
+    h = sub.add_parser("hook", help="Claude Code hook: reads the hook JSON on stdin, prints what reaches the model")
+    h.add_argument("--account", default="")
+    a = ap.parse_args()
+
+    if a.selftest:
+        return selftest()
+    root = pathlib.Path(a.root) if a.root else shared_root()
+    if a.cmd == "send":
+        sender = a.sender or resolve_agent() or "coordinator"
+        text = " ".join(a.text) if a.text else sys.stdin.read()
+        path = send(root, a.to.lower(), sender.lower(), text)
+        print(f"inbox: sent to {a.to} ({path.relative_to(root).as_posix()})")
+    elif a.cmd == "read":
+        agent = resolve_agent(a.agent)
+        if not agent:
+            raise SystemExit("inbox: say which agent (--agent claude-3) or set STALWART_ACCOUNT")
+        print(take(root, agent, a.peek) or f"inbox: nothing new for {agent}")
+    elif a.cmd == "status":
+        print(status(root))
+    elif a.cmd == "hook":
+        try:
+            hook = json.loads(sys.stdin.read() or "{}")
+            out = deliver_for_hook(hook, a.account, root)
+            if out:
+                print(out)
+        except Exception:   # a hook must never break the session
+            pass
+        return 0
+    else:
+        ap.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

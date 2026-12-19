@@ -71,6 +71,8 @@ New ideas go into the next milestone, not into this one, unless the owner asks f
 - QA inventory: `qa/texqa` c48a3e9, reviewed, ready to land (`[qa]` PR).
 - Next: assign the frames, sashes, doors, glass, roof and the borrowed MAT_FRAME objects to tracks using the new scans, each through the look gate.
 
+**Steering (2026-12-19):** the owner made steering and reassigning agents the coordinator's job. It goes through the inbox (`tools/handoff/inbox.py`, `docs/WORKFLOW.md` 6a), so claude-3 and Codex get corrections without the owner pasting them.
+
 Further parts of the overhaul are agreed with the owner before they start.
 
 ## Start here next session — gothic lighting pass

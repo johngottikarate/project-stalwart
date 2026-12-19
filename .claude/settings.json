@@ -12,6 +12,17 @@
             "timeout": 60
           }
         ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "bash",
+            "command": "python -I \"$CLAUDE_PROJECT_DIR/tools/handoff/inbox.py\" hook",
+            "timeout": 15
+          }
+        ]
       }
     ],
     "Stop": [
@@ -46,6 +57,24 @@
             "shell": "bash",
             "command": "python -I \"$CLAUDE_PROJECT_DIR/tools/handoff/resume.py\" --brief",
             "timeout": 30
+          },
+          {
+            "type": "command",
+            "shell": "bash",
+            "command": "python -I \"$CLAUDE_PROJECT_DIR/tools/handoff/inbox.py\" hook",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "bash",
+            "command": "python -I \"$CLAUDE_PROJECT_DIR/tools/handoff/inbox.py\" hook",
+            "timeout": 15
           }
         ]
       }
