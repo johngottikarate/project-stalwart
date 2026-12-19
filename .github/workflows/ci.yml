@@ -1,6 +1,7 @@
 # CI for Stalwart. The rules are in docs/WORKFLOW.md; both jobs run the same scripts agents run locally.
 #   policy      (Linux, seconds): track ownership, report updated, test registry, commit credit, file sizes
-#   build-test  (Windows): MSVC /W4 build with zero warnings, shaders through DXC, every registered test tool
+#   build-test  (Windows): MSVC /W4 build with zero warnings, shaders through DXC, every registered test tool,
+#               among them assetcheck: startup's file checks replayed from assets/manifest.json (no assets here)
 # GPU work (render captures, determinism hashes, CPU/GPU pass timings) cannot run on hosted runners;
 # it runs on the owner's PC and is recorded in the track report and HANDOFF.md.
 name: ci

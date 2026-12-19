@@ -103,7 +103,7 @@ TextureData LoadPngTexture(const std::wstring& path, TexEncoding encoding)
     SW_CHECK(decoder->GetFrame(0, &frame));
     UINT w = 0, h = 0;
     SW_CHECK(frame->GetSize(&w, &h));
-    if (w == 0 || h == 0 || w > 16384 || h > 16384) Fail("bad image size in " + Narrow(path));
+    if (w == 0 || h == 0 || w > kMaxImageExtent || h > kMaxImageExtent) Fail("bad image size in " + Narrow(path));
 
     WICPixelFormatGUID srcFormat{};
     SW_CHECK(frame->GetPixelFormat(&srcFormat));
@@ -131,8 +131,8 @@ TextureData LoadPngTexture(const std::wstring& path, TexEncoding encoding)
     // Block compression needs mip 0 in whole 4x4 blocks, and every map of a scan set must keep the same size so its
     // maps stay aligned. A scan whose size is not a multiple of four (Poly Haven's cotton_jersey is 2048x2050) loses
     // its last 1-3 rows and columns here, for every map alike: 0.1 % of the tile, a quarter of a millimetre there.
-    if (w >= 4) w &= ~3u;
-    if (h >= 4) h &= ~3u;
+    w = ScanLoadExtent(w);
+    h = ScanLoadExtent(h);
     const WICRect crop{0, 0, static_cast<INT>(w), static_cast<INT>(h)};
     const size_t pixels = static_cast<size_t>(w) * h;
     std::vector<uint16_t> src16(pixels * 4);

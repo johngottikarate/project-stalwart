@@ -47,6 +47,12 @@ foreach(tool ${SW_TOOLS})
     target_sources(bctest PRIVATE src/engine/tex_cache.cpp src/engine/image_io.cpp src/engine/log.cpp)
     target_link_libraries(bctest PRIVATE windowscodecs ole32)
   endif()
+  if(tname STREQUAL "assetcheck")
+    # Startup's own code: the [textures]/[sky] reader, the loader and the scan encoder.
+    target_sources(assetcheck PRIVATE src/engine/frame_setup.cpp src/engine/d3d_debug.cpp src/engine/tex_cache.cpp
+                   src/engine/image_io.cpp src/engine/log.cpp)
+    target_link_libraries(assetcheck PRIVATE d3d12 dxgi dxguid windowscodecs ole32)
+  endif()
 endforeach()
 
 # ---------------- Shaders (DXC from the Windows SDK) ----------------
