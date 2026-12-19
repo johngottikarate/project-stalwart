@@ -225,7 +225,8 @@ inline void OrientColor(ColorFit& fit, unsigned anchor, unsigned indexBits)
     for (int& i : fit.index) i = (1 << indexBits) - 1 - i;
 }
 
-inline void EncodeBc7(const Samples& src, uint8_t* dst, bool arm)
+inline unsigned EncodeBc7(const Samples& src, uint8_t* dst, bool arm,
+                          unsigned columns = 4, unsigned rows = 4)
 {
     const int gWeight = arm ? 12 : 1;
     const ColorLine whole = InitialColorLine(src,0xffffu,gWeight);
@@ -303,6 +304,27 @@ inline void EncodeBc7(const Samples& src, uint8_t* dst, bool arm)
             }
         }
     }
+    // Measure the selected palette using exactly BC7's integer interpolation.
+    // Count real texels only, and only roughness for ARM.
+    unsigned squaredError = 0;
+    if (!arm && columns == 4 && rows == 4)
+        squaredError = static_cast<unsigned>(bestError);
+    else
+        for (unsigned y = 0; y < rows; ++y)
+            for (unsigned x = 0; x < columns; ++x)
+            {
+                const unsigned i = 4*y+x;
+                const auto& fit = partition == 64 ? single : pair[(kPartitions[partition] >> i) & 1u];
+                const auto& mode = partition == 64 ? kMode6 : choice;
+                const int weight = mode.weights[fit.index[i]];
+                for (unsigned c = arm ? 1u : 0u; c < (arm ? 2u : 3u); ++c)
+                {
+                    const int decoded = ((64-weight)*fit.a[c]+weight*fit.b[c]+32) >> 6;
+                    const int error = src[i][c]-decoded;
+                    squaredError += static_cast<unsigned>(error*error);
+                }
+            }
+
     std::fill_n(dst,16,uint8_t{});
     BitWriter bits{dst};
     if (partition == 64)
@@ -318,7 +340,7 @@ inline void EncodeBc7(const Samples& src, uint8_t* dst, bool arm)
         bits.Put(127,7);
         bits.Put(3,2);
         for (size_t i=0;i<16;++i) bits.Put(static_cast<unsigned>(single.index[i]),i==0?3:4);
-        return;
+        return squaredError;
     }
 
     const bool mode1 = choice.indexBits == 3;
@@ -343,6 +365,7 @@ inline void EncodeBc7(const Samples& src, uint8_t* dst, bool arm)
         const unsigned k = (kPartitions[partition] >> i) & 1;
         bits.Put(static_cast<unsigned>(pair[k].index[i]),choice.indexBits - (i==anchor[k] ? 1u : 0u));
     }
+    return squaredError;
 }
 
 } // namespace sw::bc

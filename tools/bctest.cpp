@@ -109,6 +109,44 @@ void CheckColors()
         }
 }
 
+void CheckColorFallback()
+{
+    for (const bool noisy : {false,true})
+    {
+        TextureData source;
+        source.format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        source.width = source.height = 4;
+        source.bytesPerPixel = 4;
+        source.mips.resize(1, std::vector<uint8_t>(64, 255));
+        uint32_t state = 12345;
+        for (unsigned i = 0; i < 16; ++i)
+            for (unsigned c = 0; c < 3; ++c)
+            {
+                state = 1664525u*state + 1013904223u;
+                source.mips[0][4*i+c] = noisy ? static_cast<uint8_t>(state >> 24) : uint8_t{128};
+            }
+        auto encoded = PrepareScanTexture(source, DXGI_FORMAT_BC7_UNORM_SRGB);
+        const uint64_t measured = EncodeScanRows(source,encoded,0,0,1);
+        uint64_t decodedError = 0;
+        for (unsigned i = 0; i < 16; ++i)
+        {
+            const auto rgb = DecodeColor(encoded.mips[0].data(),i);
+            for (unsigned c = 0; c < 3; ++c)
+            {
+                const int error = rgb[c]-source.mips[0][4*i+c];
+                decodedError += static_cast<unsigned>(error*error);
+            }
+        }
+        Check(measured == decodedError, "BC7 quality accounting agrees with packed-block decoder");
+        const auto original = source.mips;
+        const double psnr = ApplyScanColorFloor(source,encoded,measured);
+        Check(noisy ? psnr < 38.5 && encoded.format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
+                         encoded.mips == original
+                    : psnr >= 38.5 && encoded.format == DXGI_FORMAT_BC7_UNORM_SRGB,
+              "noisy image keeps RGBA8, smooth image keeps BC7");
+    }
+}
+
 double DecodeScalar(const uint8_t* data, unsigned texel)
 {
     uint64_t indices = 0;
@@ -236,6 +274,13 @@ void CheckCache()
     TextureData restored;
     Check(ReadTexCache(key, restored) && restored.format == original.format && restored.mips == original.mips,
           "cache round trip preserves every block");
+    const auto colorKey = MakeTexCacheKey(temp.root, source, 0, DXGI_FORMAT_BC7_UNORM_SRGB);
+    temp.files.push_back(colorKey.file);
+    auto fallback = SampleBlock(DXGI_FORMAT_BC7_UNORM_SRGB, 2);
+    fallback.format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    Check(WriteTexCache(colorKey, fallback) && ReadTexCache(colorKey, restored) &&
+          restored.format == fallback.format && restored.mips == fallback.mips,
+          "BC7 request reuses the cached RGBA8 fallback");
     std::ofstream(source, std::ios::binary | std::ios::trunc) << "ABCE";
     fs::last_write_time(source, stamp);
     const auto changed = MakeTexCacheKey(temp.root, source, 1, DXGI_FORMAT_BC5_UNORM);
@@ -368,7 +413,13 @@ void CheckRealTiles(const fs::path& root, const fs::path& assets, bool full, boo
                 }
                 source = std::move(cut);
             }
-            const auto result = EncodeScanTexture(source,formats[map]);
+            auto result = PrepareScanTexture(source,formats[map]);
+            uint64_t baseError = 0;
+            for (size_t mip = 0; mip < result.mips.size(); ++mip)
+            {
+                const uint64_t error = EncodeScanRows(source,result,mip,0,result.MipRows(mip));
+                if (mip == 0) baseError = error;
+            }
             const Error error = Measure(source, result, full);
             const double average = error.sum / static_cast<double>(error.count);
             if (map==TEXMAP_NORMAL)
@@ -382,7 +433,18 @@ void CheckRealTiles(const fs::path& root, const fs::path& assets, bool full, boo
                 const double psnr = 10.0 * std::log10(255.0 * 255.0 / average);
                 const char* label = map==TEXMAP_ALBEDO ? "albedo" : (map==TEXMAP_ARM ? "roughness" : "height");
                 std::printf("set %u %s %.3f dB\n",set,label,psnr);
-                Check(psnr >= (map==TEXMAP_ALBEDO ? 38.5 : 40.0),"scan PSNR floor");
+                if (map == TEXMAP_HEIGHT)
+                    Check(psnr >= 40.0,"height PSNR floor");
+                else
+                {
+                    const DXGI_FORMAT sourceFormat = source.format;
+                    const double candidate = ApplyScanColorFloor(source,result,baseError);
+                    const double floor = map == TEXMAP_ALBEDO ? 38.5 : 40.0;
+                    const bool kept = result.format != formats[map];
+                    Check(kept == (candidate < floor) && (!kept || result.format == sourceFormat),
+                          "scan colour honours mip-zero quality floor");
+                    if (kept) std::printf("  kept uncompressed (mip-zero %.3f dB)\n",candidate);
+                }
             }
         }
     }
@@ -421,6 +483,7 @@ int main(int argc, char** argv)
         const auto root = ProjectRoot();
         CheckSynthetic();
         CheckColors();
+        CheckColorFallback();
         CheckOddSizeCrop();
         CheckCache();
         CheckRealTiles(root, assets.empty() ? root : assets, full, !assets.empty(), onlySet);

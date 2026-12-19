@@ -323,6 +323,7 @@ private:
         TextureData source;
         TexCacheKey key;
         std::atomic<size_t> remaining{0};
+        std::atomic<uint64_t> squaredError{0};
         double start = 0.0;
     };
 
@@ -342,12 +343,21 @@ private:
             auto* const pending = pending_[task.image].get();
             if (!pending) continue; // task construction failed; Finish reports the decode error
             auto& result = results_[task.image];
-            EncodeScanRows(pending->source,result,task.mip,task.first,task.last);
+            const uint64_t error = EncodeScanRows(pending->source,result,task.mip,task.first,task.last);
+            if (error) pending->squaredError.fetch_add(error,std::memory_order_relaxed);
             if (pending->remaining.fetch_sub(1,std::memory_order_acq_rel) != 1) continue;
             // Every block is visible to this worker before publishing the cache.
-            pending->source = {};
             try
             {
+                if (result.format == DXGI_FORMAT_BC7_UNORM || result.format == DXGI_FORMAT_BC7_UNORM_SRGB)
+                {
+                    const double psnr = ApplyScanColorFloor(pending->source,result,
+                        pending->squaredError.load(std::memory_order_relaxed));
+                    if (result.BlockBytes() == 0)
+                        Log("  %s: kept uncompressed (%.2f dB)",
+                            Narrow(jobs_[task.image].path.filename().wstring()).c_str(),psnr);
+                }
+                pending->source = {};
                 const bool cached = WriteTexCache(pending->key,result);
                 Log("  %s: %ux%u, %zu mips, %s, %.0f ms",
                     Narrow(jobs_[task.image].path.filename().wstring()).c_str(),

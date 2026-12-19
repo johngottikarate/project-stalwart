@@ -2,8 +2,10 @@
 #include "tex_cache.h"
 #include "bc_encode.h"
 #include "bc7_encode.h"
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <system_error>
 
 namespace fs = std::filesystem;
@@ -13,6 +15,13 @@ namespace sw {
 namespace {
 
 constexpr uint32_t kMagic = 0x58545753;   // "SWTX"
+
+DXGI_FORMAT ScanColorFallback(DXGI_FORMAT format)
+{
+    if (format == DXGI_FORMAT_BC7_UNORM_SRGB) return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    if (format == DXGI_FORMAT_BC7_UNORM) return DXGI_FORMAT_R8G8B8A8_UNORM;
+    return DXGI_FORMAT_UNKNOWN;
+}
 
 uint64_t Fnv1a64(const std::string& s)
 {
@@ -106,7 +115,7 @@ TextureData PrepareScanTexture(const TextureData& source, DXGI_FORMAT output)
     return encoded;
 }
 
-void EncodeScanRows(const TextureData& source, TextureData& encoded, size_t level, uint32_t first, uint32_t last)
+uint64_t EncodeScanRows(const TextureData& source, TextureData& encoded, size_t level, uint32_t first, uint32_t last)
 {
     const uint32_t w = source.MipWidth(level), h = source.MipHeight(level);
     const auto* scan = source.mips[level].data();
@@ -116,6 +125,7 @@ void EncodeScanRows(const TextureData& source, TextureData& encoded, size_t leve
     const bool height = encoded.format == DXGI_FORMAT_BC4_UNORM;
     const bool normal = encoded.format == DXGI_FORMAT_BC5_UNORM;
     const bool arm = encoded.format == DXGI_FORMAT_BC7_UNORM;
+    uint64_t squaredError = 0;
 
     for (uint32_t by = first; by < last; ++by)
         for (uint32_t bx = 0; bx < (w + 3) / 4; ++bx)
@@ -134,7 +144,8 @@ void EncodeScanRows(const TextureData& source, TextureData& encoded, size_t leve
                         const uint8_t* p = pixel(row,col);
                         rgb[row*4+col] = {p[0],p[1],p[2]};
                     }
-                bc::EncodeBc7(rgb,dst,arm);
+                const unsigned error = bc::EncodeBc7(rgb,dst,arm,std::min(4u,w-bx*4),std::min(4u,h-by*4));
+                if (level == 0) squaredError += error;
                 continue;
             }
             std::array<int, 16> x{}, y{};
@@ -159,6 +170,19 @@ void EncodeScanRows(const TextureData& source, TextureData& encoded, size_t leve
             bc::EncodeBc4(x,dst);
             if (normal) bc::EncodeBc4(y,dst+8);
         }
+    return squaredError;
+}
+
+double ApplyScanColorFloor(TextureData& source, TextureData& encoded, uint64_t squaredError)
+{
+    if (ScanColorFallback(encoded.format) == DXGI_FORMAT_UNKNOWN)
+        Fail("ApplyScanColorFloor: expected BC7 scan colour");
+    const bool arm = encoded.format == DXGI_FORMAT_BC7_UNORM;
+    const double samples = double(source.width)*source.height*(arm ? 1 : 3);
+    const double psnr = squaredError == 0 ? std::numeric_limits<double>::infinity() :
+        10.0*std::log10(255.0*255.0*samples/static_cast<double>(squaredError));
+    if (psnr < (arm ? 40.0 : 38.5)) encoded = std::move(source);
+    return psnr;
 }
 
 TextureData EncodeScanTexture(const TextureData& source, DXGI_FORMAT output)
@@ -186,7 +210,11 @@ bool ReadTexCache(const TexCacheKey& key, TextureData& tex)
         return false;
     t.format = static_cast<DXGI_FORMAT>(format);
     if ((t.BlockBytes() != 0) != (t.bytesPerPixel == 0)) return false;
-    if (key.expectedFormat != DXGI_FORMAT_UNKNOWN && t.format != key.expectedFormat) return false;
+    if (key.expectedFormat != DXGI_FORMAT_UNKNOWN && t.format != key.expectedFormat)
+    {
+        const DXGI_FORMAT fallback = ScanColorFallback(key.expectedFormat);
+        if (fallback == DXGI_FORMAT_UNKNOWN || t.format != fallback || t.bytesPerPixel != 4) return false;
+    }
     t.mips.resize(mipCount);
     for (uint32_t m = 0; m < mipCount; ++m)
     {
