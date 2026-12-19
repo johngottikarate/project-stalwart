@@ -35,7 +35,8 @@
 #define TEXSET_CONCRETE    1   // concrete_wall_008        2.71 m tile
 #define TEXSET_RUST        2   // rusty_metal_02           1.00 m tile
 #define TEXSET_ASPHALT     3   // asphalt_02               3.00 m tile
-// Milestone 2 sets (2026-12-18). No material uses them yet; each comes with a height map.
+// Milestone 2 sets (2026-12-18), each with a height map. Required at load since 2026-12-19 (TEXSET_COUNT): the cars'
+// paint reads set 10 and their road spray set 6, and a missing set would read the null SRV's 0, i.e. black paint.
 #define TEXSET_SNOW_02     4   // snow_02: fresh, wind-rippled snow
 #define TEXSET_SNOW_03     5   // snow_03: trodden, older snow
 #define TEXSET_ASPHALT_SNOW 6  // asphalt_snow: packed snow over asphalt, the road's edge and the yard in winter
@@ -46,7 +47,7 @@
 #define TEXSET_SHUTTER     11  // painted_metal_shutter: ribbed painted steel (garages, kiosks)
 #define TEXSET_METAL_PLATE 12  // metal_plate: worn steel plate (manholes, steps, bumpers)
 #define TEXSET_CORRUGATED  13  // rusty_corrugated_iron: rusted corrugated sheet (sheds, fences)
-#define TEXSET_COUNT       4   // the sets every build ships with (the four above 4 are optional at load time)
+#define TEXSET_COUNT       14  // the sets every build ships with: [textures] set0..set13 are all required at load
 
 // ScanUvFrame flags: which variations a surface may take.
 #define SCAN_ROTATE  1u   // quarter turns. Leave off for scans with a direction (rain streaks, formwork boards).

@@ -1258,13 +1258,13 @@ private:
     // ---- site
     void SiteDistances()
     {
-        // Window points: glazing of flats (not stairwells), deduplicated on a 0.5 m grid.
+        // Window points: glazing of flats (not stairwells, not interiors, not cars), deduplicated on a 0.5 m grid.
         std::vector<V> windows;
         {
             std::map<std::array<int, 3>, bool> seen;
             for (size_t t = 0; t < bvh_.Size(); ++t)
             {
-                if (bvh_.material[t] != MAT_GLASS || (bvh_.flags[t] & VF_STAIRWELL) || (bvh_.flags[t] & VF_INDOOR)) continue;
+                if (bvh_.material[t] != MAT_GLASS || (bvh_.flags[t] & (VF_STAIRWELL | VF_INDOOR | VF_VEHICLE))) continue;
                 V c = (bvh_.a[t] + bvh_.b[t] + bvh_.c[t]) * (1.0f / 3.0f);
                 std::array<int, 3> key{static_cast<int>(std::floor(c.x * 2)), static_cast<int>(std::floor(c.y * 2)),
                                        static_cast<int>(std::floor(c.z * 2))};

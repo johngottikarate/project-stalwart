@@ -98,7 +98,11 @@ struct FlagName
 };
 const FlagName kFlags[] = {{VF_FACADE, "VF_FACADE"},   {VF_GLASS_LIT, "VF_GLASS_LIT"}, {VF_CURTAIN, "VF_CURTAIN"},
                            {VF_STAIRWELL, "VF_STAIRWELL"}, {VF_LOGGIA, "VF_LOGGIA"}, {VF_HERO, "VF_HERO"},
-                           {VF_NO_SNOW, "VF_NO_SNOW"}, {VF_GLASS_ENCLOSURE, "VF_GLASS_ENCLOSURE"}};
+                           {VF_NO_SNOW, "VF_NO_SNOW"}, {VF_GLASS_ENCLOSURE, "VF_GLASS_ENCLOSURE"},
+                           {VF_VEHICLE, "VF_VEHICLE"}};
+// Flags that only a building window carries: vehicle glass must have none of them.
+constexpr uint32_t kWindowFlags = VF_FACADE | VF_GLASS_LIT | VF_CURTAIN | VF_STAIRWELL | VF_LOGGIA | VF_HERO |
+                                  VF_GLASS_ENCLOSURE | VF_INDOOR;   // VF_REAL_INTERIOR is allowed: clear car glass
 
 std::string Fmt(const char* fmt, ...)
 {
@@ -240,7 +244,7 @@ Expect ExpectFromConfig(const Config& cfg)
 }
 
 // ------------------------------------------------------------------------------------------------
-// Glass panes = connected components of MAT_GLASS triangles (shared vertex indices)
+// Glass panes = connected components of building MAT_GLASS triangles (shared vertex indices; vehicle glass is not a pane)
 // ------------------------------------------------------------------------------------------------
 struct Pane
 {
@@ -266,7 +270,7 @@ std::vector<Pane> FindPanes(const Mesh& m)
     };
     auto valid = [&](size_t t) {
         return m.indices[t] < nv && m.indices[t + 1] < nv && m.indices[t + 2] < nv &&
-               m.vertices[m.indices[t]].material == MAT_GLASS;
+               m.vertices[m.indices[t]].material == MAT_GLASS && !(m.vertices[m.indices[t]].flags & VF_VEHICLE);
     };
     const size_t triEnd = m.indices.size() - m.indices.size() % 3;
     for (size_t t = 0; t < triEnd; t += 3)
@@ -483,6 +487,13 @@ void Validate(const SceneGeometry& g, const Expect& e, Report& r)
             const float4& w = v.windowRect;
             if (w.x == 0 && w.y == 0 && w.z == 0 && w.w == 0)
                 r.Fail("glass_window_rect", "vertex %zu windowRect is zero at %s", i, FmtP(v.pos).c_str());
+            if (v.flags & VF_VEHICLE)
+            {   // car glass: curved, raked, any bitangent; it must not also claim to be a window
+                if (v.flags & kWindowFlags)
+                    r.Fail("vehicle_glass", "vertex %zu has VF_VEHICLE and window flags 0x%x at %s", i, v.flags & kWindowFlags,
+                           FmtP(v.pos).c_str());
+                continue;
+            }
             if (b.y < 1.0f - tolUnit)
                 r.Fail("glass_bitangent", "vertex %zu bitangent %s is not +Y at %s", i, FmtP(v.bitangent).c_str(), FmtP(v.pos).c_str());
             if (v.flags & VF_HERO)
@@ -1100,7 +1111,7 @@ bool WriteObj(const fs::path& path, const SceneGeometry& g)
 
 // ------------------------------------------------------------------------------------------------
 // Synthetic scene for --selftest: two facade panels with a window each (hero pane, lit pane), a
-// sealant joint, window reveals and a ground grid. Built by hand, independent of the geometry track.
+// sealant joint, window reveals, a ground grid and a raked car windscreen (VF_VEHICLE glass). Built by hand, independent of the geometry track.
 // ------------------------------------------------------------------------------------------------
 struct PanelInfo
 {
@@ -1202,6 +1213,12 @@ public:
         s.WindowPanel(0.0f, seam, VF_GLASS_LIT | VF_CURTAIN);
         s.Rect({-seam * 0.5f, 0, 0.015f}, {seam * 0.5f, 2.8f, 0.015f}, {0, 0, -1}, MAT_SEALANT, 0, nullptr, 0.5f);
         s.Rect({-5, 0, -5}, {5, 0, 5}, {0, 1, 0}, MAT_ASPHALT, 0, nullptr, 1.0f);
+        // A windscreen raked 53 degrees back from upright, in front of the building: vehicle glass, whose bitangent is
+        // not +Y. The window rules must skip it (and catch it again once the flag is gone, see the mutations).
+        const size_t car0 = s.g.mesh.vertices.size();
+        s.Grid({-1.0f, 0.9f, -3.0f}, {1.2f, 0, 0}, {0, 0.36f, 0.48f}, {0, 0.8f, -0.6f}, MAT_GLASS, VF_VEHICLE | VF_NO_SNOW,
+               nullptr, 2, 1);
+        for (size_t i = car0; i < s.g.mesh.vertices.size(); ++i) s.g.mesh.vertices[i].windowRect = {0.02f, 0.02f, 0.02f, 0.05f};
         PointLight l0{}, l1{};
         l0.pos = {0, 3, -2};
         l0.range = 6;
@@ -1360,11 +1377,18 @@ int SelfTest(bool preview, const fs::path& outDir)
          }},
         {"glass_window_rect", "glass without a windowRect", [](SceneGeometry& g) {
              for (Vertex& v : g.mesh.vertices)
-                 if (v.material == MAT_GLASS) { v.windowRect = {0, 0, 0, 0}; break; }
+                 if (v.material == MAT_GLASS && !(v.flags & VF_VEHICLE)) { v.windowRect = {0, 0, 0, 0}; break; }
          }},
         {"glass_bitangent", "glass bitangent -Y", [](SceneGeometry& g) {
              for (Vertex& v : g.mesh.vertices)
-                 if (v.material == MAT_GLASS) { v.bitangent = {0, -1, 0}; break; }
+                 if (v.material == MAT_GLASS && !(v.flags & VF_VEHICLE)) { v.bitangent = {0, -1, 0}; break; }
+         }},
+        {"glass_bitangent", "raked car glass without VF_VEHICLE", [](SceneGeometry& g) {
+             for (Vertex& v : g.mesh.vertices) v.flags &= ~VF_VEHICLE;
+         }},
+        {"vehicle_glass", "VF_VEHICLE on the hero window", [](SceneGeometry& g) {
+             for (Vertex& v : g.mesh.vertices)
+                 if (v.flags & VF_HERO) v.flags |= VF_VEHICLE;
          }},
         {"hero_window", "no VF_HERO", [](SceneGeometry& g) {
              for (Vertex& v : g.mesh.vertices) v.flags &= ~VF_HERO;
