@@ -19,8 +19,13 @@ Texture2D<float> TexSetHeightMap(uint set)
 }
 
 float3 TexSetAlbedo(uint set, float2 uv) { return TexSetMap(set, TEXMAP_ALBEDO).Sample(sWrap, uv).rgb; }
-// Tangent-space normal, unpacked to -1..1 (OpenGL: +y = +bitangent). Not normalised: callers lerp by strength first.
-float3 TexSetNormalMap(uint set, float2 uv) { return TexSetMap(set, TEXMAP_NORMAL).Sample(sWrap, uv).xyz * 2.0 - 1.0; }
+// Recover a unit tangent-space normal from the BC5 stereographic coordinates (+green = +bitangent).
+float3 TexSetNormalMap(uint set, float2 uv)
+{
+    float2 xy = TexSetMap(set, TEXMAP_NORMAL).Sample(sWrap, uv).rg * 2.0 - 1.0;
+    float r2 = dot(xy, xy);
+    return float3(2.0 * xy, 1.0 - r2) / (1.0 + r2);
+}
 float3 TexSetArm(uint set, float2 uv) { return TexSetMap(set, TEXMAP_ARM).Sample(sWrap, uv).rgb; }
 // 0..1, 0.5 where the set ships no height map (a 1x1 mid-grey texel).
 float TexSetHeight(uint set, float2 uv) { return TexSetHeightMap(set).Sample(sWrap, uv); }

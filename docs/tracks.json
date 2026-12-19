@@ -26,6 +26,7 @@
         "src/engine/*",
         "tools/rendertest.py",
         "tools/padtest.cpp",
+        "tools/bctest.cpp",
         "tools/pprframetest.cpp",
         "shaders/reflect_plane.hlsl"
       ],
@@ -40,6 +41,7 @@
         ],
         "tools/tests.cfg": [
           "test.padtest",
+          "test.bctest",
           "test.pprframetest"
         ]
       },
