@@ -101,6 +101,31 @@ void CheckSynthetic()
         }
 }
 
+// A scan whose size is not a multiple of four (Poly Haven's cotton_jersey maps are 2048x2050) must still encode: the
+// loader crops it to whole blocks, keeping the top-left pixels, so every map of a set stays aligned.
+void CheckOddSizeCrop()
+{
+    const fs::path path = fs::temp_directory_path() /
+        (L"stalwart-bctest-odd-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".png");
+    const uint32_t w = 10, h = 7;
+    std::vector<uint8_t> rgba(size_t(w) * h * 4);
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x)
+        {
+            uint8_t* p = &rgba[(size_t(y) * w + x) * 4];
+            p[0] = uint8_t(20 * x); p[1] = uint8_t(30 * y); p[2] = 128; p[3] = 255;
+        }
+    SavePngRgb(path.wstring(), w, h, rgba.data(), size_t(w) * 4);
+    const TextureData t = LoadPngTexture(path.wstring(), TexEncoding::Linear);
+    Check(t.width == 8 && t.height == 4, "odd-size scan cropped to whole 4x4 blocks (10x7 -> 8x4)");
+    Check(!t.mips.empty() && t.mips[0].size() == size_t(8) * 4 * 4 && t.mips[0][(1 * 8 + 3) * 4 + 0] == 60 &&
+          t.mips[0][(1 * 8 + 3) * 4 + 1] == 30, "the crop keeps the top-left pixels in place");
+    const TextureData bc = EncodeScanTexture(t, DXGI_FORMAT_BC5_UNORM);
+    Check(bc.format == DXGI_FORMAT_BC5_UNORM && bc.width == 8, "the cropped scan encodes as BC5");
+    std::error_code ec;
+    fs::remove(path, ec);
+}
+
 void CheckCache()
 {
     struct TempFiles
@@ -297,6 +322,7 @@ int main(int argc, char** argv)
         }
         const auto root = ProjectRoot();
         CheckSynthetic();
+        CheckOddSizeCrop();
         CheckCache();
         CheckRealTiles(root, assets.empty() ? root : assets, full, !assets.empty(), onlySet);
     }
