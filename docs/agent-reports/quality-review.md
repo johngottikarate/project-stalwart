@@ -482,19 +482,144 @@ Findings for other tracks:
 Added QA cameras in `data/scene.cfg`: `view.qa_gothic_hero_pair`, `view.qa_gothic_halo_behind`, `view.qa_gothic_canopy_top`.
 Restart: GPU_BUSY absent, then the two commands at the top of this section (delete a PNG to re-render just that one).
 
+## 10. Building texture inventory (Milestone 2 part 1, `tools/review/texqa.py`, 2026-12-19)
+
+claude-2, qa subagent, branch `qa/texqa` from origin/main 82f843e. Owner, 2026-12-19: "the window panels and
+everything on the building need to have the same quality. These are gaps that are just going unnoticed." Milestone 2
+part 1 asks every surface the walk can reach for scanned colour, normal and roughness at 1.5 mm per texel or finer and
+no visible repeat, like the Poly Haven asphalt. Nobody had a list of which building parts meet that. This is the list.
+
+### 10.1 The tool
+
+```
+python -I tools/review/texqa.py [--assets DIR] [--out DIR]       inventory: review/qa/building_inventory.md + .json (0.1 s)
+python -I tools/review/texqa.py --render EXE                       + close-ups (GPU_BUSY gate), contact sheets (about 4 min)
+python -I tools/review/texqa.py --reanalyse | --selftest | --check-candidates
+```
+
+One row per building part a walker can see: 60 parts from `block_gen.cpp`, `facade_life.cpp`, the hero porch in
+`street_build.cpp` and the hero window board in `interior_parts.cpp`. The tool works out from the code what the code
+says: the `MAT_*` id (`shader_shared.h`), the set and tile (`[material.*]`, `[textures]`), the scan's pixels (PNG
+header), the builder's file:line (one anchor regex per part, so a moved builder fails the run with exit 1), the
+per-object uv variation (the seed crop in `scene.hlsl`, `ScanUv`/`ScanApply` once tracks use them) and which shader
+functions replace a scan's colour or roughness (it reads the `Shade*`/`Weather*` bodies that `scene.hlsl` calls on each
+material). The rest is written in its parts table with a reason: the real material, which scans are that material, the
+object's size and how close the walk gets. Physical scan sizes come from the Poly Haven API (`dimensions`).
+
+A part **meets** the standard when its material samples a scan of its real material, no shader replaces colour or
+roughness, a texel is 1.5 mm or finer, the scan is drawn within 25 % of its captured size, and one object is no larger
+than 1.05 repeats of the scan (rods and cables exempt). These are the asphalt's own properties (`asphalt_02`, 3.0 m on
+2048 px, 1.46 mm). "Meets" is the texture check only, not the look gate.
+
+Renders: 14 cameras, 12 of them close-ups 1.2-3 m from the parts (section 1 of `block.main`, the hero porch, the roof),
+plus a facade overview and the asphalt as reference, poses computed from `[block.main]` with block_gen's formulas, each rendered lit and with
+`--debug-view albedo` at 1600x900 from `review/perf/variants/qa-inventory/` (a build of 82f843e). Every measured part is
+boxed and numbered on its group's sheet: `review/qa/inventory/{walls,windows,loggias,entrance,porch,roof,life,reference}.png`.
+
+### 10.2 Result: 15 meet, 35 below, 10 no scan
+
+Of the 53 parts seen from the walk: 12 meet, 31 below, 10 no scan. Full table, reasons and the camera list:
+`review/qa/building_inventory.md`.
+
+| verdict | parts |
+|---|---|
+| meets (15) | panel edge returns, plinth vent grille and reveal, window reveal, outside sill, loggia parapet top and recess, drying rack, loggia down pipe, door handle, door reveal, entrance canopy slab, roof drain, vent stacks, antennas |
+| below (35) | panel face, sealant, plinth, parapet inner face, coping, window frame, sash, plywood pane, PVC windows, loggia front, loggia floor, balcony door, loggia glazing (block and facade-life), cladding, corrugated infill, crate, tower face, tower sides, tower cap, stairwell frames, entrance door, block and porch steps, porch canopy, porch felt, pram rails, roof, machine room and lid, dishes, AC units, flower boxes, flower soil, cables |
+| no scan (10) | glass (flats and stairwell), hero window board, canopy lamp, drip edge, porch posts, wall lamp bracket, intercom, icicles, laundry |
+
+What gives the building away, nearest and most visible first (sheets in brackets):
+
+1. **Every window frame is a rust scan under a paint table** (windows, loggias). `MAT_FRAME` samples `rusty_metal_02`;
+   `ShadeFrame` replaces the colour (three paint colours, the scan only as luma "grain") and the roughness, and draws
+   the peeling as Fbm blotches. Seven parts (frames, sashes, balcony doors, stairwell frames, both kinds of loggia
+   glazing, plywood panes) and every facade-life object that borrows `MAT_FRAME` (PVC windows, dishes, AC casings,
+   flower boxes, crates) share it.
+2. **The entrance doors are bare rusted steel** (entrance, porch): `MAT_RUST_METAL` = `rusty_metal_02`, a 1 m scan
+   repeated twice up each 2.1 m leaf. Soviet entrance doors are painted steel; `rusty_painted_metal` is already on disk
+   (set 10), so this needs no download.
+3. **The glass has no surface** (windows): `tex = -1`; in the daylight close-ups the panes read as black boards, with no
+   dust, rain spots or smears.
+4. **The hero porch's painted steel has no scan** (porch): drip edge, posts, lamp bracket and intercom are flat tints
+   with large procedural rust blobs (`ShadePaintedMetal`, Fbm chips).
+5. **Concrete has the right scans but repeats inside objects**: the panel is 3.0 m, the scan 2.71 m, so a 0.29 m
+   strip repeats on every panel; the plinth runs 15 m, the tower sides 27 m and the parapet 72 m in planar metres with
+   no seed; the sealant strips (26 m) use the concrete scan darkened to 5 %.
+6. **The two panel-sized scans on disk fail 1.5 mm at 2k** (finding for codex's panel work): `preconcrete_wall_001` is
+   a 4 m scan (1.95 mm per texel) and `concrete_panels` an 8 m scan (3.91 mm). A scan that covers a whole panel needs
+   the 4k `preconcrete_wall_001` (0.98 mm) or a large scan for shape blended with a small one for grain.
+7. **Horizontal tops are mostly snow in the captures** (roof, porch, entrance): the roof and canopy felt measure
+   albedo 192-199 against the walls' 160-182, although bitumen is far darker than concrete; treads and sills are dusted
+   too. Their look depends on claude-3's snow more than on their own scan. The roof uses road asphalt for bitumen roll
+   roofing and is not seen from the walk.
+8. **Laundry is one flat colour per object** (life): `life.hlsli` is still the coordinator's placeholder.
+
+Render numbers (local contrast, mean |L - 3x3 mean| / mean L in the albedo capture): asphalt 0.141, concrete scans
+0.011-0.020, the rust-scan door 0.040-0.044, painted metal without a scan 0.023-0.033 (procedural chips). The measure
+depends on the material, so it confirms what each patch shows rather than deciding a verdict.
+
+### 10.3 Scans to ask the owner for (checked 2026-12-19, nothing downloaded)
+
+Checked with `api.polyhaven.com/info|files/<id>` and `ambientcg.com/api/v2/full_json` (`texqa.py --check-candidates`:
+14 of 14 exist). Sizes are the 2k PNG maps (Poly Haven: diff, nor_gl, arm, disp) or ambientCG's 2K-PNG zip.
+
+| scan (CC0) | page | captured | mm/texel at 2k | size | for |
+|---|---|---|---|---|---|
+| `wood_peeling_paint_weathered` | https://polyhaven.com/a/wood_peeling_paint_weathered | 0.76 m | 0.37 | 22.5 MB | window frames, sashes, balcony doors, loggia glazing, crates, flower boxes |
+| `tarred_gravel` | https://polyhaven.com/a/tarred_gravel | 2.20 m | 1.07 | 69.6 MB | roof membrane, canopy felt (bitumen roll roofing with gravel) |
+| `concrete_floor_worn_001` | https://polyhaven.com/a/concrete_floor_worn_001 | 3.00 m | 1.46 | 71.1 MB | entrance and porch treads, loggia floors |
+| `dirt` | https://polyhaven.com/a/dirt | 2.00 m | 0.98 | 68.2 MB | flower-box soil; also the courtyard verge (`MAT_DIRT` uses the asphalt scan today) |
+| `plywood` | https://polyhaven.com/a/plywood | 0.50 m | 0.24 | 30.2 MB | boarded panes |
+| `weathered_pvc_tank` | https://polyhaven.com/a/weathered_pvc_tank | 0.98 m | 0.48 | 60.3 MB | PVC windows, AC casings, dishes (crop between its moulded bands) |
+| `cotton_jersey` | https://polyhaven.com/a/cotton_jersey | 0.26 m | 0.13 | 74.6 MB | laundry |
+| `SurfaceImperfections008` | https://ambientcg.com/view?id=SurfaceImperfections008 | not published | - | 39.1 MB | glass dirt and smear overlay (photo-based) |
+| **8 first choices** | | | | **435.6 MB** | |
+
+Alternatives, only if a first choice fails its look gate (288.8 MB): `weathered_peeling_timber` (66.1 MB),
+`weathered_plank_siding` (61.9), `green_metal_rust` (28.8), `blue_metal_plate` (49.3), `terry_cloth` (78.9),
+ambientCG `Carpet016` (65.7). Already on disk, no download: `rusty_painted_metal` (doors, porch painted steel),
+`metal_plate` (interim for galvanised flashing: no flat galvanised scan exists on Poly Haven or ambientCG),
+`painted_metal_shutter` and `rusty_corrugated_iron` (cladding, infill). Rejected: Poly Haven `bitumen` (a 20 m scan:
+9.8 mm per texel at 2k), ambientCG `PaintedWood*` (procedural, not scans). Joint mastic: no suitable CC0 scan found.
+
+Fixes that need no download, for the owning tracks: doors to set 10, cladding to sets 11/13 (geometry: the block and
+facade life); a per-bay seed plus `ScanUv` for the plinth, tower sides and parapet; the sealant its own material
+(shading); a scan as large as the panel (codex, panel walls).
+
+### 10.4 Limits
+
+- The verdict is mechanical; "meets" passes the five texture checks, not the look gate (no side-by-side was made).
+- Facade-life objects are placed by the C++ RNG, so they are shown in one overview (`life.png`) and not measured.
+- `nearest` (how close the walk gets) is set per part by hand from its lowest occurrence; the pixel sizes assume a 50
+  degree view.
+- Not registered in `tools/tests.cfg`: `run_tests.py` runs only `<name>.exe` and `check_pr.py` pairs each section with
+  a `tools/<name>.cpp`. `texqa.py --selftest` checks the verdict rules, the shader parser, the contrast measure and the
+  projection (pass).
+
+### 10.5 Restart point
+
+Worktree `../stalwart-texqa` (branch `qa/texqa`), build `build-texqa`, staged in the shared checkout at
+`review/perf/variants/qa-inventory/`. Regenerate: `python -I tools/review/texqa.py --assets ../stalwart/assets --out
+../stalwart/review/qa` (add `--render ../stalwart/review/perf/variants/qa-inventory/stalwart.exe` after a scene change;
+delete a capture to render it again). Task note `handoff/live/TASK-qa-inventory.md`.
+
+Task log for the coordinator: 2026-12-19 5:00 AM CT · claude-2 · qa · building texture inventory (60 parts: 15 meet,
+35 below, 10 no scan), 8 scans to ask for · `review/qa/building_inventory.md`, `tools/review/texqa.py`
+
 ## Ingenuity
 
 - **Reuse:** meshcheck's pieces and contacts are the seed of the physics joint graph (`meshcheck --contacts out.json`,
-  472 pieces and 899 contacts; schema in section 8.7). Gothic pass: `review/qa/gothic/qa_gothic.py` gives every
-  light switch, debug view and occluder camera a pixel diff with a bounding box. The bake and fog tracks can rerun
-  it as a regression check, and `view.qa_gothic_canopy_top` is the test view for the fog light-shadow follow-up.
-- **Shortcut:** I avoided eyeballing and AABB-only contact. Switches are judged by signed pixel diffs (any brightened
-  pixel fails), bloom by texel-grid gradient ratios and local maxima, and contact by true triangle distance. Where it
-  breaks: the 2-luma threshold hides leaks under about 1 % of display range, a 2 mm contact gap passes, and open edges
-  are sampled every 0.1 m, so a face covered only along its rim passes.
+  472 pieces and 899 contacts; schema in section 8.7), and `review/qa/gothic/qa_gothic.py` gives every light switch
+  and debug view a pixel diff. `tools/review/texqa.py` turns the scene's own code into a texture inventory every
+  Milestone 2 track can rerun: `building_inventory.json` lists per part the set, mm per texel, uv variation and
+  verdict, and its `Block` camera poses come from `[block.main]` with block_gen's formulas.
+- **Shortcut:** I avoided eyeballing and hand-kept lists. Switches are judged by signed pixel diffs, contact by true
+  triangle distance, and the inventory by anchors that fail the run when a builder moves. Where it breaks: the 2-luma
+  threshold hides leaks under about 1 % of display range, a 2 mm contact gap passes, texqa's real-material and
+  how-close-the-walk-gets fields are judgement written in its table, and its contrast measure depends on the material.
 - **How did they:** one fixed-time run proves 6/6 byte-identical frames, and switches compose exactly
-  (living and hero diffs sum with 0 brightened pixels). 4K costs +258 MiB with under 6 MiB drift over 72 resizes. The
-  `meshcheck` test finds floating parts in 0.3 s without rendering a frame.
+  (living and hero diffs sum with 0 brightened pixels). The `meshcheck` test finds floating parts in 0.3 s, and
+  `texqa.py` reads 60 parts' materials, scans and shader overrides from the code in 0.1 s and found that both
+  panel-sized scans on disk miss 1.5 mm per texel at 2k (1.95 and 3.91 mm).
 
 ## Ingenuity review
 
