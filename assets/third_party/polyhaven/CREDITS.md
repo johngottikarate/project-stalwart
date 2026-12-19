@@ -24,3 +24,21 @@ Milestone 2 sets (added 2026-12-18; authors from https://api.polyhaven.com/info/
 
 All ten are CC0 1.0. The files are 2048x2048 PNGs in mixed formats (8-bit RGB; 16-bit RGB or RGBA; height maps 16-bit
 gray, gray + alpha or RGB); `src/engine/image_io.cpp` reads every one of them.
+
+Added 2026-12-19 for the building inventory (`review/qa/building_inventory.md`, `docs/agent-reports/quality-review.md` section 10), 2k PNG maps `<id>_{diff,nor_gl,arm,disp}_2k.png`, all CC0 1.0:
+
+- Wood Peeling Paint Weathered (`wood_peeling_paint_weathered`) by Rob Tuytel (Processing), Dimitrios Savva (Photography) - https://polyhaven.com/a/wood_peeling_paint_weathered
+- Tarred Gravel (`tarred_gravel`) by Dimitrios Savva - https://polyhaven.com/a/tarred_gravel
+- Concrete Floor Worn 001 (`concrete_floor_worn_001`) by Dimitrios Savva (Photography), Rico Cilliers (Processing) - https://polyhaven.com/a/concrete_floor_worn_001
+- Dirt (`dirt`) by Charlotte Baglioni - https://polyhaven.com/a/dirt
+- Plywood (`plywood`) by Rob Tuytel - https://polyhaven.com/a/plywood
+- Weathered Pvc Tank (`weathered_pvc_tank`) by Amal Kumar - https://polyhaven.com/a/weathered_pvc_tank
+- Cotton Jersey (`cotton_jersey`) by colormass (Photography), Rico Cilliers (Processing) - https://polyhaven.com/a/cotton_jersey
+
+Also the 4k maps of Preconcrete Wall 001 (`preconcrete_wall_001_*_4k.png`, same authors as above): the only whole-panel scan at 1 mm per texel.
+
+From ambientCG (CC0 1.0), unpacked from `SurfaceImperfections008_2K-PNG.zip` (colour, OpenGL normal, opacity only; the archive's scene files are not kept):
+
+- Surface Imperfections 008 (`SurfaceImperfections008`), glass grime overlay - https://ambientcg.com/view?id=SurfaceImperfections008
+
+It is not in `assets/manifest.json` yet: `tools/fetch_assets.py` fetches single files, and ambientCG serves a zip. On a fresh checkout, download https://ambientcg.com/get?file=SurfaceImperfections008_2K-PNG.zip (39,130,889 bytes) and unpack `SurfaceImperfections008_2K-PNG_{Color,NormalGL,Opacity}.png` into `assets/third_party/ambientcg/SurfaceImperfections008/`.
