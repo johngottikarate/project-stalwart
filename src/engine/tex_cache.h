@@ -11,7 +11,7 @@
 namespace sw {
 
 // Bump when the decoders' output changes (image_io.cpp), so every cached file is rebuilt once.
-constexpr uint32_t kTexCacheVersion = 2;   // 2: gray height maps copied as stored
+constexpr uint32_t kTexCacheVersion = 3;   // 2: gray height maps copied as stored; 3: scans cropped to multiples of 4
 constexpr uint32_t kBcEncoderVersion = 1;
 
 struct TexCacheKey

@@ -128,6 +128,12 @@ TextureData LoadPngTexture(const std::wstring& path, TexEncoding encoding)
         source = conv;
     }
 
+    // Block compression needs mip 0 in whole 4x4 blocks, and every map of a scan set must keep the same size so its
+    // maps stay aligned. A scan whose size is not a multiple of four (Poly Haven's cotton_jersey is 2048x2050) loses
+    // its last 1-3 rows and columns here, for every map alike: 0.1 % of the tile, a quarter of a millimetre there.
+    if (w >= 4) w &= ~3u;
+    if (h >= 4) h &= ~3u;
+    const WICRect crop{0, 0, static_cast<INT>(w), static_cast<INT>(h)};
     const size_t pixels = static_cast<size_t>(w) * h;
     std::vector<uint16_t> src16(pixels * 4);
     // Gray PNGs are copied as stored: WIC's 16-bit gray -> 64bppRGBA converter changes the values (it is not a plain
@@ -136,7 +142,7 @@ TextureData LoadPngTexture(const std::wstring& path, TexEncoding encoding)
     if (gray16 || gray8)
     {
         std::vector<uint8_t> raw(pixels * (gray16 ? 2 : 1));
-        SW_CHECK(frame->CopyPixels(nullptr, w * (gray16 ? 2 : 1), static_cast<UINT>(raw.size()), raw.data()));
+        SW_CHECK(frame->CopyPixels(&crop, w * (gray16 ? 2 : 1), static_cast<UINT>(raw.size()), raw.data()));
         for (size_t i = 0; i < pixels; ++i)
         {
             uint16_t v = 0;
@@ -148,12 +154,12 @@ TextureData LoadPngTexture(const std::wstring& path, TexEncoding encoding)
     }
     else if (wide)
     {
-        SW_CHECK(source->CopyPixels(nullptr, w * 8, static_cast<UINT>(pixels * 8), reinterpret_cast<BYTE*>(src16.data())));
+        SW_CHECK(source->CopyPixels(&crop, w * 8, static_cast<UINT>(pixels * 8), reinterpret_cast<BYTE*>(src16.data())));
     }
     else
     {
         std::vector<uint8_t> src8(pixels * 4);
-        SW_CHECK(source->CopyPixels(nullptr, w * 4, static_cast<UINT>(pixels * 4), src8.data()));
+        SW_CHECK(source->CopyPixels(&crop, w * 4, static_cast<UINT>(pixels * 4), src8.data()));
         for (size_t i = 0; i < src8.size(); ++i) src16[i] = static_cast<uint16_t>(src8[i] * 257u);
     }
 
