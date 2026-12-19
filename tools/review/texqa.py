@@ -40,6 +40,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import swreview as sr  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import gpu_lock  # noqa: E402  the one GPU lock (re-entrant for the process tree holding it)
+
 ROOT = sr.ROOT
 STANDARD_MM = 1.5          # mm per texel: asphalt_02 at tile 3.0 m on a 2048 px scan is 1.465
 SCALE_TOLERANCE = 0.25     # a scan drawn more than 25 % larger or smaller than it was captured reads as the wrong size
@@ -574,39 +577,8 @@ def verdict(r: dict) -> None:
 
 
 # ------------------------------------------------------------------------------------------------ renders
-GAMES = {"cs2.exe", "csgo.exe", "valorant-win64-shipping.exe", "fortniteclient-win64-shipping.exe"}
-
-
-def gpu_wait(marker: Path, token: str, max_min: float = 45.0) -> None:
-    """handoff/live/GPU_BUSY: wait while someone holds it or a game runs; then take it for one batch."""
-    t0 = time.time()
-    while True:
-        tasks = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout.lower()
-        game = [g for g in GAMES if f'"{g}"' in tasks]
-        if not marker.exists() and not game:
-            try:
-                with marker.open("x", encoding="utf-8") as f:
-                    f.write(token)
-                return
-            except FileExistsError:
-                pass
-        if time.time() - t0 > max_min * 60:
-            held = marker.read_text(encoding="utf-8", errors="replace").strip() if marker.exists() else "none"
-            raise SystemExit(f"texqa: waited {max_min:g} min for the GPU (GPU_BUSY: {held}; games: {game})")
-        print("texqa: waiting for the GPU", flush=True)
-        time.sleep(15)
-
-
-def gpu_release(marker: Path, token: str) -> None:
-    if marker.exists() and marker.read_text(encoding="utf-8") == token:
-        marker.unlink()
-
-
 def render_all(exe: Path, cams: list[dict], gate_root: Path, force: bool = False) -> None:
-    marker = gate_root / "handoff" / "live" / "GPU_BUSY"
-    token = f"claude-2 qa-inventory texqa {os.getpid()}\n"
-    gpu_wait(marker, token)
-    try:
+    with gpu_lock.hold(gpu_lock.marker_path(gate_root), "qa texqa renders", max_wait_min=45.0):
         for c in cams:
             cam = sr.Camera(c["eye"], c["target"], c["fov"])
             for view in ("final", "albedo"):
@@ -616,8 +588,6 @@ def render_all(exe: Path, cams: list[dict], gate_root: Path, force: bool = False
                 args = ["--camera", cam.arg()] + (["--debug-view", "albedo"] if view == "albedo" else [])
                 sr.render(exe, out, args, RENDER_W, RENDER_H, warmup=5, timeout=240)
                 print(f"texqa: rendered {out.name}", flush=True)
-    finally:
-        gpu_release(marker, token)
 
 
 def lum(row, i):

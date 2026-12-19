@@ -1,0 +1,263 @@
+"""gpu_lock.py - the one GPU lock: handoff/live/GPU_BUSY, re-entrant for the process tree that holds it.
+
+    python -I tools/gpu_lock.py run --who "claude-3 snow" -- sh review/snow2/perf.sh     hold the GPU for one command
+    python -I tools/gpu_lock.py status                                                  who holds it, since when, alive?
+    python -I tools/gpu_lock.py --selftest                                              CI: the lock's own checks
+
+Why (2026-12-19): claude-3 wrapped a batch in its own shell lock that wrote GPU_BUSY, and the perfab.py inside it then
+waited 30 minutes on that same marker, timed nothing and exited STALLED. Every GPU tool had its own copy of the lock
+(perfab, lookdiff, f11_leak, rendertest, texqa, per-agent shell wrappers) and none could tell its own holder from
+someone else's.
+
+The rule now: whoever takes the marker also puts its exact text in the environment variable STALWART_GPU_TOKEN.
+Child processes inherit it, and every GPU tool treats a marker whose text equals its STALWART_GPU_TOKEN as already
+its own: it neither waits for it nor deletes it. So nesting cannot deadlock, and a marker is still only ever deleted
+by the process that wrote it. The token names the holder's pid, so `status` and a STALLED message can say when a
+marker was left by a process that no longer runs (it is never deleted for you: tell the owner or its writer).
+
+Module use (tracked tools):
+    import gpu_lock
+    with gpu_lock.hold(gpu_lock.marker_path(root), "texqa renders"):
+        ...render...
+Standard library only.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime
+from pathlib import Path
+
+TOKEN_ENV = "STALWART_GPU_TOKEN"
+GAMES = {"cs2.exe", "csgo.exe", "valorant-win64-shipping.exe", "fortniteclient-win64-shipping.exe"}
+
+
+def marker_path(root: Path | str) -> Path:
+    return Path(root) / "handoff" / "live" / "GPU_BUSY"
+
+
+def now_ct() -> str:
+    """Local clock (the owner's PC runs on US Central), 12-hour, labelled CT."""
+    return datetime.now().strftime("%I:%M %p").lstrip("0") + " CT"
+
+
+def read_marker(marker: Path) -> str | None:
+    try:
+        return marker.read_text(encoding="utf-8", errors="replace").strip()
+    except (FileNotFoundError, PermissionError, OSError):
+        return None
+
+
+def held_by_us(marker: Path) -> bool:
+    """True when the marker exists and is the one this process tree took (its text equals STALWART_GPU_TOKEN)."""
+    token = os.environ.get(TOKEN_ENV, "").strip()
+    return bool(token) and read_marker(marker) == token
+
+
+def holder_pid(text: str | None) -> int | None:
+    for part in (text or "").split():
+        if part.startswith("pid=") and part[4:].isdigit():
+            return int(part[4:])
+    return None
+
+
+def pid_alive(pid: int) -> bool:
+    if os.name == "nt":
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True)
+        return f'"{pid}"' in out.stdout
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def games_running() -> list[str]:
+    if os.name != "nt":
+        return []
+    out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout.lower()
+    return sorted(g for g in GAMES if f'"{g}"' in out)
+
+
+def describe(marker: Path) -> str:
+    text = read_marker(marker)
+    if text is None:
+        return "free"
+    pid = holder_pid(text)
+    alive = "" if pid is None else (" (holder running)" if pid_alive(pid) else " (holder pid is gone: stale, ask its writer)")
+    mine = " (ours: STALWART_GPU_TOKEN matches)" if held_by_us(marker) else ""
+    return f"held: {text}{alive}{mine}"
+
+
+def acquire(marker: Path, who: str, max_wait_min: float | None = None, poll_s: float = 10.0,
+            busy=games_running) -> str | None:
+    """Take the marker, or return None when this process tree already holds it. Waits while someone else holds it
+    (or `busy()` names a game); after max_wait_min (STALWART_GPU_MAX_WAIT_MIN, default 30) prints one STALLED line
+    naming the holder and exits 3, so a background run ends and its owner is notified."""
+    if max_wait_min is None:
+        max_wait_min = float(os.environ.get("STALWART_GPU_MAX_WAIT_MIN", "30"))
+    since = time.time()
+    while True:
+        if held_by_us(marker):
+            return None
+        blockers = busy()
+        if read_marker(marker) is None and not blockers:
+            token = f"{who} pid={os.getpid()} since {now_ct()}"
+            try:
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                with marker.open("x", encoding="utf-8") as f:
+                    f.write(token + "\n")
+                os.environ[TOKEN_ENV] = token
+                return token
+            except FileExistsError:
+                pass
+        if time.time() - since > max_wait_min * 60.0:
+            print(f"{now_ct()} STALLED: waited over {max_wait_min:g} min for the GPU ({who}); GPU_BUSY {describe(marker)}; "
+                  f"games: {blockers}. Exit 3; rerun the same command to resume.", flush=True)
+            sys.exit(3)
+        print(f"{now_ct()} waiting for the GPU ({who}): GPU_BUSY {describe(marker)}; games: {blockers}", flush=True)
+        time.sleep(poll_s)
+
+
+def release(marker: Path, token: str | None) -> None:
+    """Deletes the marker only if it still holds this token (None = re-entrant hold: nothing to release)."""
+    if not token:
+        return
+    if read_marker(marker) == token:
+        marker.unlink()
+    if os.environ.get(TOKEN_ENV) == token:
+        del os.environ[TOKEN_ENV]
+
+
+@contextlib.contextmanager
+def hold(marker: Path, who: str, **kw):
+    token = acquire(marker, who, **kw)
+    try:
+        yield token
+    finally:
+        release(marker, token)
+
+
+def cmd_run(root: Path, who: str, command: list[str], max_wait_min: float | None) -> int:
+    if not command:
+        sys.exit("gpu_lock run: give the command after --")
+    marker = marker_path(root)
+    with hold(marker, who, max_wait_min=max_wait_min):
+        return subprocess.run(command, cwd=root).returncode   # the child inherits STALWART_GPU_TOKEN
+
+
+# ------------------------------------------------------------------------------------------------ self-test
+def selftest() -> int:
+    fails = 0
+
+    def check(ok: bool, what: str) -> None:
+        nonlocal fails
+        print(f"  {'PASS' if ok else 'FAIL'}  {what}", flush=True)
+        fails += 0 if ok else 1
+
+    me = [sys.executable, "-I", os.path.abspath(__file__)]
+    no_games = lambda: []  # noqa: E731
+    os.environ.pop(TOKEN_ENV, None)
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        marker = marker_path(root)
+
+        # 1. a free GPU is taken, and the token is put in the environment
+        token = acquire(marker, "selftest", max_wait_min=0.01, poll_s=0.01, busy=no_games)
+        check(token is not None and read_marker(marker) == token, "free marker is taken with the holder's token")
+        check(os.environ.get(TOKEN_ENV) == token and f"pid={os.getpid()}" in token, "token in STALWART_GPU_TOKEN, names the pid")
+
+        # 2. a child that inherits the token does not wait for its parent's marker and does not delete it
+        child = subprocess.run(me + ["_child_acquire", str(root)], capture_output=True, text=True, timeout=60)
+        check(child.returncode == 0 and "reentrant" in child.stdout, "child of the holder goes straight through (re-entrant)")
+        check(read_marker(marker) == token, "the child left the parent's marker in place")
+
+        # 3. mutation: the same child without the token must stall (this is the 2026-12-19 deadlock)
+        env = {k: v for k, v in os.environ.items() if k != TOKEN_ENV}
+        env["STALWART_GPU_MAX_WAIT_MIN"] = "0.005"
+        child = subprocess.run(me + ["_child_acquire", str(root)], capture_output=True, text=True, timeout=60, env=env)
+        check(child.returncode == 3 and "STALLED" in child.stdout and "selftest pid=" in child.stdout,
+              "without the token the child stalls with exit 3 and names the holder")
+
+        # 4. release deletes only our own marker
+        release(marker, "someone else pid=1")
+        check(read_marker(marker) == token, "release with another token leaves the marker")
+        release(marker, token)
+        check(read_marker(marker) is None and TOKEN_ENV not in os.environ, "release with our token removes it and the env")
+
+        # 5. a foreign marker from a dead pid: reported as stale, never deleted
+        marker.write_text("claude-9 test pid=999999 since 1:00 AM CT\n", encoding="utf-8")
+        check("stale" in describe(marker), "status calls a marker from a dead pid stale")
+        try:
+            acquire(marker, "selftest", max_wait_min=0.002, poll_s=0.01, busy=no_games)
+            check(False, "acquire behind a foreign marker stalls")
+        except SystemExit as e:
+            check(e.code == 3, "acquire behind a foreign marker stalls with exit 3")
+        check(read_marker(marker) is not None, "the foreign marker was not deleted")
+        marker.unlink()
+
+        # 6. a game counts as busy
+        try:
+            acquire(marker, "selftest", max_wait_min=0.002, poll_s=0.01, busy=lambda: ["cs2.exe"])
+            check(False, "a running game blocks")
+        except SystemExit as e:
+            check(e.code == 3 and read_marker(marker) is None, "a running game blocks (exit 3, no marker taken)")
+
+        # 7. `run`: the command sees the marker as its own, nested tools go through, exit code passes, marker removed
+        script = root / "nested.py"
+        script.write_text(
+            "import os,sys,subprocess\n"
+            f"m=open(r'{marker}',encoding='utf-8').read().strip()\n"
+            "assert m==os.environ.get('STALWART_GPU_TOKEN'), 'token mismatch'\n"
+            f"r=subprocess.run([sys.executable,'-I',r'{os.path.abspath(__file__)}','_child_acquire',r'{root}'],capture_output=True,text=True)\n"
+            "print(r.stdout.strip()); sys.exit(7 if 'reentrant' in r.stdout else 1)\n", encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if k != TOKEN_ENV}
+        env["STALWART_GPU_MAX_WAIT_MIN"] = "0.01"
+        r = subprocess.run(me + ["run", "--root", str(root), "--who", "selftest-run", "--", sys.executable, "-I", str(script)],
+                           capture_output=True, text=True, timeout=60, env=env)
+        check(r.returncode == 7, f"run: nested tool goes through and the exit code passes (got {r.returncode})")
+        check(read_marker(marker) is None, "run: marker removed afterwards")
+
+    print(f"gpu_lock selftest: {'passed' if fails == 0 else 'FAILED'} ({fails} failing)")
+    return 1 if fails else 0
+
+
+def main() -> int:
+    if len(sys.argv) >= 3 and sys.argv[1] == "_child_acquire":   # selftest helper
+        marker = marker_path(sys.argv[2])
+        token = acquire(marker, "selftest-child", poll_s=0.01, busy=lambda: [])
+        print("reentrant" if token is None else "took")
+        release(marker, token)
+        return 0
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--selftest", action="store_true")
+    sub = ap.add_subparsers(dest="cmd")
+    r = sub.add_parser("run", help="hold the GPU while one command runs")
+    r.add_argument("--root", default=".", help="the shared checkout (holds handoff/live/GPU_BUSY)")
+    r.add_argument("--who", required=True, help='who and what, e.g. "claude-3 snow timing"')
+    r.add_argument("--max-wait", type=float, default=None, help="minutes before STALLED (default 30)")
+    r.add_argument("command", nargs=argparse.REMAINDER)
+    s = sub.add_parser("status")
+    s.add_argument("--root", default=".")
+    a = ap.parse_args()
+    if a.selftest:
+        return selftest()
+    if a.cmd == "run":
+        cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
+        return cmd_run(Path(a.root).resolve(), a.who, cmd, a.max_wait)
+    if a.cmd == "status":
+        print(describe(marker_path(Path(a.root).resolve())))
+        return 0
+    ap.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

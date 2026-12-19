@@ -31,6 +31,8 @@ jobs:
           fetch-depth: 0
       - name: Test the policy checker
         run: python3 -I tools/ci/check_pr_test.py
+      - name: Test the GPU lock
+        run: python3 -I tools/gpu_lock.py --selftest
       - name: Check the pull request rules
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
