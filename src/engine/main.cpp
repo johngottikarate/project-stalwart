@@ -18,12 +18,14 @@
 #include "input_pad.h"
 #include "platform.h"
 #include "renderer.h"
+#include "tex_cache.h"
 #include "window.h"
 #include <shellapi.h>
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <filesystem>
+#include <mutex>
 #include <thread>
 
 using namespace DirectX;
@@ -152,60 +154,113 @@ fs::path FindProjectRoot(const fs::path& start)
     Fail("could not find data/scene.cfg in " + Narrow(start.wstring()) + " or any parent folder");
 }
 
-// Loads the TEXSET_COUNT * 3 PNGs and the sky HDR on worker threads.
+// Loads every texture set's maps (texset_shared.h: albedo, normal, arm, height) and the sky HDR on worker threads.
+// Each image comes from the decoded-texture cache (<exe dir>/texcache, tex_cache.h) when it holds a copy for this exact
+// source, else it is decoded and its mip chain written there for the next run. A set without a height map gets a
+// 1x1 mid-grey one (0.5: the scan's mean plane), so every set has all TEXSET_MAPS maps.
 class AssetLoader
 {
 public:
-    void Start(const fs::path& root, const EngineSettings& s)
+    void Start(const fs::path& root, const fs::path& cacheDir, const EngineSettings& s)
     {
+        cacheDir_ = cacheDir;
         for (const auto& prefix : s.texSetPrefixes)
         {
             jobs_.push_back({root / Widen(prefix + "_diff_2k.png"), TexEncoding::Srgb, false});
             jobs_.push_back({root / Widen(prefix + "_nor_gl_2k.png"), TexEncoding::Linear, false});
             jobs_.push_back({root / Widen(prefix + "_arm_2k.png"), TexEncoding::Linear, false});
+            jobs_.push_back({root / Widen(prefix + "_disp_2k.png"), TexEncoding::Height, false, true});
         }
         jobs_.push_back({root / Widen(s.skyFile), TexEncoding::Linear, true});
         results_.resize(jobs_.size());
         errors_.resize(jobs_.size());
-        unsigned n = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
+        cached_.assign(jobs_.size(), 0);
+        unsigned n = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
         n = std::min<unsigned>(n, static_cast<unsigned>(jobs_.size()));
+        threads_ = n;
         t0_ = NowSeconds();
-        for (unsigned i = 0; i < n; ++i) threads_.emplace_back([this] { Work(); });
+        for (unsigned i = 0; i < n; ++i)
+            workers_.emplace_back([this] {
+                Work();
+                const double now = NowSeconds();
+                std::lock_guard<std::mutex> lock(doneMutex_);
+                done_ = std::max(done_, now);
+            });
     }
 
-    // Waits for every job; throws the first error. Returns texture sets and the sky.
+    // Waits for every job; throws the first error. Returns TEXSET_MAPS images per set (texset_shared.h order) and the sky.
     void Finish(std::vector<TextureData>& texSets, TextureData& sky)
     {
-        for (auto& t : threads_) t.join();
-        threads_.clear();
+        const double waitStart = NowSeconds();
+        for (auto& t : workers_) t.join();
+        workers_.clear();
         for (size_t i = 0; i < jobs_.size(); ++i)
             if (!errors_[i].empty()) Fail(errors_[i]);
+        size_t fromCache = 0, flat = 0;
+        uint64_t bytes = 0;
+        for (size_t i = 0; i < jobs_.size(); ++i)
+        {
+            fromCache += cached_[i] == 1;
+            flat += cached_[i] == 2;
+            for (const auto& m : results_[i].mips) bytes += m.size();
+        }
         sky = std::move(results_.back());
         results_.pop_back();
         texSets = std::move(results_);
-        Log("loaded %zu images on worker threads in %.0f ms", jobs_.size(), (NowSeconds() - t0_) * 1000.0);
+        // The workers run alongside BuildScene: "ready" is when the last image was in memory, "waited" how long the
+        // upload thread then still waited for them.
+        Log("loaded %zu images on %u worker threads, ready after %.0f ms (upload thread waited %.0f ms): %zu from the texture "
+            "cache, %zu decoded, %zu flat heights; %.1f MB of mips", jobs_.size() - flat, threads_, (done_ - t0_) * 1000.0,
+            std::max(0.0, done_ - waitStart) * 1000.0, fromCache, jobs_.size() - flat - fromCache, flat,
+            static_cast<double>(bytes) / 1048576.0);
     }
 
     ~AssetLoader()
     {
-        for (auto& t : threads_) if (t.joinable()) t.join();
+        for (auto& t : workers_) if (t.joinable()) t.join();
     }
 
 private:
-    struct Job { fs::path path; TexEncoding enc; bool hdr; };
+    struct Job { fs::path path; TexEncoding enc; bool hdr; bool optional = false; };
+
+    static TextureData FlatHeight()
+    {   // R16_UNORM 32768 = 0.50001: the scan's mean plane
+        TextureData t;
+        t.format = DXGI_FORMAT_R16_UNORM;
+        t.width = t.height = 1;
+        t.bytesPerPixel = 2;
+        t.mips = {{0x00, 0x80}};
+        return t;
+    }
+
     void Work()
     {
         for (;;)
         {
-            size_t i = next_.fetch_add(1);
+            const size_t i = next_.fetch_add(1);
             if (i >= jobs_.size()) return;
+            const Job& job = jobs_[i];
             try
             {
                 const double t = NowSeconds();
-                results_[i] = jobs_[i].hdr ? LoadRadianceHdr(jobs_[i].path.wstring())
-                                           : LoadPngTexture(jobs_[i].path.wstring(), jobs_[i].enc);
-                Log("  %s: %ux%u, %zu mips, %.0f ms", Narrow(jobs_[i].path.filename().wstring()).c_str(),
-                    results_[i].width, results_[i].height, results_[i].mips.size(), (NowSeconds() - t) * 1000.0);
+                std::error_code ec;
+                if (job.optional && !fs::exists(job.path, ec))
+                {
+                    results_[i] = FlatHeight();
+                    cached_[i] = 2;
+                    continue;
+                }
+                const TexCacheKey key = MakeTexCacheKey(cacheDir_, job.path, job.hdr ? 3u : static_cast<uint32_t>(job.enc));
+                const char* how = "cache";
+                if (ReadTexCache(key, results_[i]))
+                    cached_[i] = 1;
+                else
+                {
+                    results_[i] = job.hdr ? LoadRadianceHdr(job.path.wstring()) : LoadPngTexture(job.path.wstring(), job.enc);
+                    how = WriteTexCache(key, results_[i]) ? "decoded, cached" : "decoded (cache write failed)";
+                }
+                Log("  %s: %ux%u, %zu mips, %s, %.0f ms", Narrow(job.path.filename().wstring()).c_str(), results_[i].width,
+                    results_[i].height, results_[i].mips.size(), how, (NowSeconds() - t) * 1000.0);
             }
             catch (const std::exception& e)
             {
@@ -214,12 +269,17 @@ private:
         }
     }
 
+    fs::path cacheDir_;
     std::vector<Job> jobs_;
     std::vector<TextureData> results_;
     std::vector<std::string> errors_;
-    std::vector<std::thread> threads_;
+    std::vector<uint8_t> cached_;   // 1: read from the cache, 2: flat height (no file)
+    std::vector<std::thread> workers_;
     std::atomic<size_t> next_{0};
+    unsigned threads_ = 0;
     double t0_ = 0;
+    std::mutex doneMutex_;
+    double done_ = 0;   // when the last worker finished (NowSeconds)
 };
 
 void LogRenderTimings(const RenderTimings& timings)
@@ -270,10 +330,10 @@ int Run(const fs::path& exeDir)
     settings.debugLight = args.debugLight;
     if (settings.debugView != DEBUG_OFF || settings.debugLight >= 0)
         Log("debug view: %s, light %d", DebugViewName(settings.debugView), settings.debugLight);
-    const std::vector<MaterialGPU> materials = ParseMaterials(cfg);
+    const std::vector<MaterialGPU> materials = ParseMaterials(cfg, settings.texSetPrefixes.size());
 
     AssetLoader loader;
-    loader.Start(root, settings);
+    loader.Start(root, exeDir / "texcache", settings);
 
     const uint32_t width = args.width ? args.width : settings.width;
     const uint32_t height = args.height ? args.height : settings.height;
@@ -295,6 +355,24 @@ int Run(const fs::path& exeDir)
     rd.d3dDebug = settings.d3dDebug;
     Renderer renderer;
     renderer.Init(window.Handle(), rd);
+
+    // The textures go up while the scene is built: this thread waits for the loader's workers, then uploads (about
+    // 1 GB with 14 sets), and the main thread does not touch the renderer until it joins (only PprReady, Width and
+    // Height are read). Startup then costs max(BuildScene, load + upload) instead of their sum.
+    std::string textureError;
+    std::jthread textureUpload([&] {
+        try
+        {
+            std::vector<TextureData> texSets;
+            TextureData sky;
+            loader.Finish(texSets, sky);
+            renderer.UploadTextures(std::move(texSets), std::move(sky));
+        }
+        catch (const std::exception& e)
+        {
+            textureError = e.what();
+        }
+    });
 
     double t = NowSeconds();
     if (!args.dropCircuit.empty() && !args.shotMode) Fail("--drop-circuit requires a fixed-time capture");
@@ -329,12 +407,11 @@ int Run(const fs::path& exeDir)
     director.Load(cfg, scene);
     Log("Director: %d shots", director.ShotCount());
 
-    std::vector<TextureData> texSets;
-    TextureData sky;
-    loader.Finish(texSets, sky);
-    renderer.UploadScene(scene, materials, texSets, sky);
-    texSets.clear();
-    sky = {};
+    const double textureWait = NowSeconds();
+    textureUpload.join();
+    if (!textureError.empty()) Fail(textureError);
+    Log("textures ready: the main thread waited %.0f ms for them after the scene", (NowSeconds() - textureWait) * 1000.0);
+    renderer.UploadScene(scene, materials);
 
     XMFLOAT4X4 sunViewProj;
     XMStoreFloat4x4(&sunViewProj, FitSunViewProj(XMLoadFloat3(&settings.sunDir), scene.boundsMin, scene.boundsMax, settings.shadowMapSize));

@@ -130,7 +130,23 @@ TextureData LoadPngTexture(const std::wstring& path, TexEncoding encoding)
 
     const size_t pixels = static_cast<size_t>(w) * h;
     std::vector<uint16_t> src16(pixels * 4);
-    if (wide)
+    // Gray PNGs are copied as stored: WIC's 16-bit gray -> 64bppRGBA converter changes the values (it is not a plain
+    // channel copy; checked against a zlib decode of concrete_panels_disp_2k.png). Height keeps only channel 0.
+    const bool gray16 = srcFormat == GUID_WICPixelFormat16bppGray, gray8 = srcFormat == GUID_WICPixelFormat8bppGray;
+    if (gray16 || gray8)
+    {
+        std::vector<uint8_t> raw(pixels * (gray16 ? 2 : 1));
+        SW_CHECK(frame->CopyPixels(nullptr, w * (gray16 ? 2 : 1), static_cast<UINT>(raw.size()), raw.data()));
+        for (size_t i = 0; i < pixels; ++i)
+        {
+            uint16_t v = 0;
+            if (gray16) std::memcpy(&v, &raw[i * 2], 2);
+            else v = static_cast<uint16_t>(raw[i] * 257u);
+            src16[i * 4 + 0] = src16[i * 4 + 1] = src16[i * 4 + 2] = v;
+            src16[i * 4 + 3] = 65535;
+        }
+    }
+    else if (wide)
     {
         SW_CHECK(source->CopyPixels(nullptr, w * 8, static_cast<UINT>(pixels * 8), reinterpret_cast<BYTE*>(src16.data())));
     }
@@ -144,10 +160,46 @@ TextureData LoadPngTexture(const std::wstring& path, TexEncoding encoding)
     TextureData tex;
     tex.width = w;
     tex.height = h;
-    tex.bytesPerPixel = 4;
-    tex.format = encoding == TexEncoding::Srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
     const uint32_t levels = MipCount(w, h);
     tex.mips.resize(levels);
+    if (encoding == TexEncoding::Height)
+    {   // The first channel at 16 bits: gray PNGs replicate it into RGB, and gray + alpha keeps it in R.
+        tex.bytesPerPixel = 2;
+        tex.format = DXGI_FORMAT_R16_UNORM;
+        std::vector<float> cur(pixels);
+        tex.mips[0].resize(pixels * 2);
+        auto* out0 = reinterpret_cast<uint16_t*>(tex.mips[0].data());
+        for (size_t i = 0; i < pixels; ++i)
+        {
+            out0[i] = src16[i * 4];
+            cur[i] = static_cast<float>(src16[i * 4]);
+        }
+        uint32_t cw = w, ch = h;
+        for (uint32_t level = 1; level < levels; ++level)
+        {
+            const uint32_t nw = std::max(1u, cw / 2), nh = std::max(1u, ch / 2);
+            std::vector<float> next(static_cast<size_t>(nw) * nh);
+            for (uint32_t y = 0; y < nh; ++y)
+            {
+                const uint32_t y0 = std::min(2 * y, ch - 1), y1 = std::min(2 * y + 1, ch - 1);
+                for (uint32_t x = 0; x < nw; ++x)
+                {
+                    const uint32_t x0 = std::min(2 * x, cw - 1), x1 = std::min(2 * x + 1, cw - 1);
+                    next[static_cast<size_t>(y) * nw + x] = 0.25f * (cur[static_cast<size_t>(y0) * cw + x0] + cur[static_cast<size_t>(y0) * cw + x1] +
+                                                                     cur[static_cast<size_t>(y1) * cw + x0] + cur[static_cast<size_t>(y1) * cw + x1]);
+                }
+            }
+            cur.swap(next);
+            cw = nw;
+            ch = nh;
+            tex.mips[level].resize(cur.size() * 2);
+            auto* out = reinterpret_cast<uint16_t*>(tex.mips[level].data());
+            for (size_t i = 0; i < cur.size(); ++i) out[i] = static_cast<uint16_t>(std::clamp(cur[i], 0.0f, 65535.0f) + 0.5f);
+        }
+        return tex;
+    }
+    tex.bytesPerPixel = 4;
+    tex.format = encoding == TexEncoding::Srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
 
     // Mip 0: quantise the stored values directly (no linear round trip).
     tex.mips[0].resize(pixels * 4);

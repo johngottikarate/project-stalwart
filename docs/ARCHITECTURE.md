@@ -22,6 +22,24 @@ textures and the sky are CC0 photo scans from Poly Haven (`assets/third_party/po
 - `src/config.h/.cpp`: the INI reader for `data/scene.cfg`.
 - `CMakeLists.txt`: the build. Folders are globbed, and each `shaders/*.hlsl` is compiled with DXC to `build*/shaders/<name>.<vs|ps>.cso`, or, for compute entries, to `<name>.<Entry>CS.cso`.
 
+## Texture sets (contract, 2026-12-18; `docs/design/texsets.md`)
+
+- `src/shared/texset_shared.h` (C++ and HLSL, included by `shader_shared.h`): up to `TEXSET_MAX` = 32 scanned sets,
+  4 maps each: `TEXMAP_ALBEDO` (sRGB), `TEXMAP_NORMAL` (OpenGL), `TEXMAP_ARM`, `TEXMAP_HEIGHT` (R16, 0.5 where the scan
+  has none). Set s, map k sits at slot `TexSetSlot(s, k)` = 32 + 4 s + k; `SLOT_COUNT` = 160. Slots 8..19 (the old
+  sets) are reserved and unused. Ids: `TEXSET_PRECAST` 0, `CONCRETE` 1, `RUST` 2, `ASPHALT` 3, then the Milestone 2
+  scans 4..13 (`SNOW_02`, `SNOW_03`, `ASPHALT_SNOW`, `CONCRETE_PANELS`, `PRECONCRETE`, `CONCRETE_006`, `RUSTY_PAINT`,
+  `SHUTTER`, `METAL_PLATE`, `CORRUGATED`) in `[textures]` order.
+- Shaders sample through `shaders/texsets.hlsli` (`TexSetAlbedo`, `TexSetNormalMap`, `TexSetArm`, `TexSetHeight`,
+  `TexSetMap`), never through slot arithmetic of their own.
+- Per-object variation: `ScanUvFrame(Vertex.seed, SCAN_*)` gives one of 8 orientations and an offset; `ScanApply`
+  moves the uv and `ScanNormal` turns the normal-map sample to match. `SCAN_UPRIGHT` (no quarter turns) for scans
+  with a direction (streaks, formwork). `HeightBlend(hA, hB, mask, contrast)`: B's weight, exact at mask 0 and 1.
+- `[textures] setN` lists the sets; the first missing key ends the list, set0..set3 are required. The engine loads
+  `<set>_{diff,nor_gl,arm}_2k.png` and, if present, `<set>_disp_2k.png`, caches each decoded mip chain in
+  `<exe dir>/texcache/` (`src/engine/tex_cache.h`) and uploads the textures on a thread while `BuildScene` runs.
+- Checked by `tools/texsettest.cpp`.
+
 ## Tracks and file ownership
 
 | Track | Owns | Delivers |

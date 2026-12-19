@@ -1,0 +1,28 @@
+// texsets.hlsli - the one way shaders reach a scanned texture set (src/shared/texset_shared.h, docs/design/texsets.md).
+// Included by common.hlsli after the samplers. Coordinator-owned hook; the materials that sample scans own their uv.
+//
+//   TexSetAlbedo / TexSetNormalMap / TexSetArm / TexSetHeight   one map of set `set` at texture uv (wrap sampler)
+//   TexSetMap / TexSetHeightMap                                  the Texture2D itself, for SampleGrad / SampleLevel
+// uv is texture space: the surface's metres / tile, v down the image (scene.hlsl: float2(u, -v) / tileMeters). For
+// per-object variation pass ScanApply(ScanUvFrame(seed, SCAN_*), uv) and turn the normal with ScanNormal.
+#ifndef STALWART_TEXSETS_HLSLI
+#define STALWART_TEXSETS_HLSLI
+
+Texture2D<float4> TexSetMap(uint set, uint map)
+{
+    return ResourceDescriptorHeap[NonUniformResourceIndex(TexSetSlot(set, map))];
+}
+
+Texture2D<float> TexSetHeightMap(uint set)
+{
+    return ResourceDescriptorHeap[NonUniformResourceIndex(TexSetSlot(set, TEXMAP_HEIGHT))];
+}
+
+float3 TexSetAlbedo(uint set, float2 uv) { return TexSetMap(set, TEXMAP_ALBEDO).Sample(sWrap, uv).rgb; }
+// Tangent-space normal, unpacked to -1..1 (OpenGL: +y = +bitangent). Not normalised: callers lerp by strength first.
+float3 TexSetNormalMap(uint set, float2 uv) { return TexSetMap(set, TEXMAP_NORMAL).Sample(sWrap, uv).xyz * 2.0 - 1.0; }
+float3 TexSetArm(uint set, float2 uv) { return TexSetMap(set, TEXMAP_ARM).Sample(sWrap, uv).rgb; }
+// 0..1, 0.5 where the set ships no height map (a 1x1 mid-grey texel).
+float TexSetHeight(uint set, float2 uv) { return TexSetHeightMap(set).Sample(sWrap, uv); }
+
+#endif

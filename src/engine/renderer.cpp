@@ -615,8 +615,120 @@ D3D12_CPU_DESCRIPTOR_HANDLE Renderer::SrvCpu(uint32_t slot) const
 
 // --------------------------------------------------------------------------- static upload
 
-void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<MaterialGPU>& materials,
-                           const std::vector<TextureData>& texSets, const TextureData& sky)
+void Renderer::UploadTextures(std::vector<TextureData> texSets, TextureData sky)
+{
+    const double t0 = NowSeconds();
+    D3D12_HEAP_PROPERTIES def = HeapProps(D3D12_HEAP_TYPE_DEFAULT);
+    // Textures: TEXSET_MAPS per loaded set (texset_shared.h order), then the sky.
+    if (texSets.size() % TEXSET_MAPS != 0 || texSets.size() > static_cast<size_t>(TEXSET_MAX) * TEXSET_MAPS)
+        Fail("UploadTextures: " + std::to_string(texSets.size()) + " texture-set images is not a whole number of sets");
+    std::vector<TextureData*> texData;
+    for (auto& t : texSets) texData.push_back(&t);
+    texData.push_back(&sky);
+    textures_.clear();
+    textures_.resize(texSets.size());
+
+    // One resource per image and its copy footprints. Resident size from the device, summed for the log.
+    struct TexLayout { std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> fp; std::vector<UINT> rows; std::vector<UINT64> rowBytes; uint64_t bytes; };
+    std::vector<TexLayout> layouts(texData.size());
+    uint64_t texVram = 0, skyVram = 0, largest = 0;
+    for (size_t i = 0; i < texData.size(); ++i)
+    {
+        const TextureData& t = *texData[i];
+        if (t.mips.empty()) Fail("texture " + std::to_string(i) + " has no data");
+        D3D12_RESOURCE_DESC td = Tex2DDesc(t.format, t.width, t.height, static_cast<uint16_t>(t.mips.size()), D3D12_RESOURCE_FLAG_NONE);
+        ComPtr<ID3D12Resource>& res = i < texSets.size() ? textures_[i] : sky_;
+        SW_CHECK(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&res)));
+        (i < texSets.size() ? texVram : skyVram) += device_->GetResourceAllocationInfo(0, 1, &td).SizeInBytes;
+        TexLayout& L = layouts[i];
+        const UINT n = static_cast<UINT>(t.mips.size());
+        L.fp.resize(n);
+        L.rows.resize(n);
+        L.rowBytes.resize(n);
+        device_->GetCopyableFootprints(&td, 0, n, 0, L.fp.data(), L.rows.data(), L.rowBytes.data(), &L.bytes);
+        largest = std::max(largest, L.bytes);
+    }
+
+    // One staging buffer, refilled batch by batch. With 14 sets the images are about 1 GB; staging them all at once
+    // would double the peak memory. Each image's CPU copy is freed as soon as it is staged.
+    constexpr uint64_t kStagingBatch = 256ull << 20;
+    const uint64_t stagingSize = std::max(kStagingBatch, largest);
+    ComPtr<ID3D12Resource> upload;
+    D3D12_HEAP_PROPERTIES up = HeapProps(D3D12_HEAP_TYPE_UPLOAD);
+    D3D12_RESOURCE_DESC ud = BufferDesc(stagingSize);
+    SW_CHECK(device_->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &ud, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&upload)));
+    uint8_t* mapped = nullptr;
+    D3D12_RANGE noRead = {0, 0};
+    SW_CHECK(upload->Map(0, &noRead, reinterpret_cast<void**>(&mapped)));
+
+    SW_CHECK(allocators_[0]->Reset());
+    SW_CHECK(list_->Reset(allocators_[0].Get(), nullptr));
+    uint32_t batches = 1;
+    uint64_t staged = 0;
+    auto submitBatch = [&](bool reopen) {
+        FlushBarriers();
+        SW_CHECK(list_->Close());
+        ID3D12CommandList* lists[] = {list_.Get()};
+        queue_->ExecuteCommandLists(1, lists);
+        WaitIdle();
+        if (!reopen) return;
+        SW_CHECK(allocators_[0]->Reset());
+        SW_CHECK(list_->Reset(allocators_[0].Get(), nullptr));
+        ++batches;
+    };
+
+    uint64_t offset = 0;
+    for (size_t i = 0; i < texData.size(); ++i)
+    {
+        TextureData& t = *texData[i];
+        const TexLayout& L = layouts[i];
+        uint64_t base = AlignUp(offset, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+        if (base + L.bytes > stagingSize)
+        {
+            submitBatch(true);
+            base = 0;
+        }
+        ID3D12Resource* res = i < texSets.size() ? textures_[i].Get() : sky_.Get();
+        for (size_t m = 0; m < t.mips.size(); ++m)
+        {
+            const auto& fp = L.fp[m];
+            const size_t srcPitch = static_cast<size_t>(t.MipWidth(m)) * t.bytesPerPixel;
+            uint8_t* dst = mapped + base + fp.Offset;
+            for (UINT r = 0; r < L.rows[m]; ++r)
+                memcpy(dst + static_cast<size_t>(r) * fp.Footprint.RowPitch, t.mips[m].data() + r * srcPitch, srcPitch);
+            D3D12_TEXTURE_COPY_LOCATION from = {};
+            from.pResource = upload.Get();
+            from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            from.PlacedFootprint = fp;
+            from.PlacedFootprint.Offset += base;
+            D3D12_TEXTURE_COPY_LOCATION to = {};
+            to.pResource = res;
+            to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            to.SubresourceIndex = static_cast<UINT>(m);
+            list_->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+        }
+        Transition(res, D3D12_RESOURCE_STATE_COPY_DEST, kSrvState);
+        offset = base + L.bytes;
+        staged += L.bytes;
+        t = {};   // staged: the CPU copy is no longer needed
+    }
+    submitBatch(false);
+    upload->Unmap(0, nullptr);
+
+    // Set s, map k at TexSetSlot(s, k). Sets past the loaded ones keep the null SRV from Init (they read 0).
+    for (size_t i = 0; i < textures_.size(); ++i)
+        device_->CreateShaderResourceView(textures_[i].Get(), nullptr,
+                                          SrvCpu(TexSetSlot(static_cast<uint>(i / TEXSET_MAPS), static_cast<uint>(i % TEXSET_MAPS))));
+    device_->CreateShaderResourceView(sky_.Get(), nullptr, SrvCpu(SLOT_SKY));
+    Log("uploaded %zu textures (%.1f MB through a %.0f MB staging buffer in %u batches) in %.0f ms", texData.size(),
+        static_cast<double>(staged) / 1048576.0, static_cast<double>(stagingSize) / 1048576.0, batches,
+        (NowSeconds() - t0) * 1000.0);
+    Log("texture VRAM: %.1f MB for %zu texture sets (%zu images), %.1f MB sky, %.1f MB in all", static_cast<double>(texVram) / 1048576.0,
+        texSets.size() / TEXSET_MAPS, texSets.size(), static_cast<double>(skyVram) / 1048576.0,
+        static_cast<double>(texVram + skyVram) / 1048576.0);
+}
+
+void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<MaterialGPU>& materials)
 {
     const double t0 = NowSeconds();
     D3D12_HEAP_PROPERTIES def = HeapProps(D3D12_HEAP_TYPE_DEFAULT);
@@ -678,36 +790,8 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
          sizeof(float4) * std::max<size_t>(scene.bake.size(), 1), kSrvState, L"Bake"},
     };
 
-    // Textures: TEXSET_COUNT*3 sets plus the sky.
-    std::vector<const TextureData*> texData;
-    for (const auto& t : texSets) texData.push_back(&t);
-    texData.push_back(&sky);
-    textures_.clear();
-    textures_.resize(texSets.size());
-
-    // Size the single upload buffer.
     uint64_t total = 0;
     for (auto& b : buffers) total = AlignUp(total, 512) + b.size;
-    struct TexLayout { std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> fp; std::vector<UINT> rows; std::vector<UINT64> rowBytes; uint64_t base; };
-    std::vector<TexLayout> layouts(texData.size());
-    for (size_t i = 0; i < texData.size(); ++i)
-    {
-        const TextureData& t = *texData[i];
-        if (t.mips.empty()) Fail("texture " + std::to_string(i) + " has no data");
-        D3D12_RESOURCE_DESC td = Tex2DDesc(t.format, t.width, t.height, static_cast<uint16_t>(t.mips.size()), D3D12_RESOURCE_FLAG_NONE);
-        ComPtr<ID3D12Resource>& res = i < texSets.size() ? textures_[i] : sky_;
-        SW_CHECK(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&res)));
-        TexLayout& L = layouts[i];
-        const UINT n = static_cast<UINT>(t.mips.size());
-        L.fp.resize(n);
-        L.rows.resize(n);
-        L.rowBytes.resize(n);
-        UINT64 bytes = 0;
-        device_->GetCopyableFootprints(&td, 0, n, 0, L.fp.data(), L.rows.data(), L.rowBytes.data(), &bytes);
-        L.base = AlignUp(total, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
-        total = L.base + bytes;
-    }
-
     ComPtr<ID3D12Resource> upload;
     D3D12_HEAP_PROPERTIES up = HeapProps(D3D12_HEAP_TYPE_UPLOAD);
     D3D12_RESOURCE_DESC ud = BufferDesc(total);
@@ -715,10 +799,8 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
     uint8_t* mapped = nullptr;
     D3D12_RANGE noRead = {0, 0};
     SW_CHECK(upload->Map(0, &noRead, reinterpret_cast<void**>(&mapped)));
-
     SW_CHECK(allocators_[0]->Reset());
     SW_CHECK(list_->Reset(allocators_[0].Get(), nullptr));
-
     uint64_t offset = 0;
     for (auto& b : buffers)
     {
@@ -730,31 +812,6 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
         list_->CopyBufferRegion(b.res->Get(), 0, upload.Get(), offset, b.size);
         Transition(b.res->Get(), D3D12_RESOURCE_STATE_COPY_DEST, b.state);
         offset += b.size;
-    }
-    for (size_t i = 0; i < texData.size(); ++i)
-    {
-        const TextureData& t = *texData[i];
-        const TexLayout& L = layouts[i];
-        ID3D12Resource* res = i < texSets.size() ? textures_[i].Get() : sky_.Get();
-        for (size_t m = 0; m < t.mips.size(); ++m)
-        {
-            const auto& fp = L.fp[m];
-            const size_t srcPitch = static_cast<size_t>(t.MipWidth(m)) * t.bytesPerPixel;
-            uint8_t* dst = mapped + L.base + fp.Offset;
-            for (UINT r = 0; r < L.rows[m]; ++r)
-                memcpy(dst + static_cast<size_t>(r) * fp.Footprint.RowPitch, t.mips[m].data() + r * srcPitch, srcPitch);
-            D3D12_TEXTURE_COPY_LOCATION from = {};
-            from.pResource = upload.Get();
-            from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-            from.PlacedFootprint = fp;
-            from.PlacedFootprint.Offset += L.base;
-            D3D12_TEXTURE_COPY_LOCATION to = {};
-            to.pResource = res;
-            to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-            to.SubresourceIndex = static_cast<UINT>(m);
-            list_->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-        }
-        Transition(res, D3D12_RESOURCE_STATE_COPY_DEST, kSrvState);
     }
     FlushBarriers();
     upload->Unmap(0, nullptr);
@@ -783,9 +840,6 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
     sv.Buffer.NumElements = static_cast<UINT>(std::max<size_t>(scene.bake.size(), 1));
     sv.Buffer.StructureByteStride = sizeof(float4);
     device_->CreateShaderResourceView(bakeBuffer_.Get(), &sv, SrvCpu(SLOT_BAKE));
-    for (size_t i = 0; i < textures_.size() && SLOT_TEXSET_BASE + i < SLOT_COUNT; ++i)
-        device_->CreateShaderResourceView(textures_[i].Get(), nullptr, SrvCpu(static_cast<uint32_t>(SLOT_TEXSET_BASE + i)));
-    device_->CreateShaderResourceView(sky_.Get(), nullptr, SrvCpu(SLOT_SKY));
 
     ibv_.BufferLocation = indexBuffer_->GetGPUVirtualAddress();
     ibv_.SizeInBytes = static_cast<UINT>(sizeof(uint32_t) * std::max<size_t>(inds.size(), 1));
@@ -793,9 +847,8 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
     indexCount_ = static_cast<uint32_t>(opaque.size());   // a triangle list: a multiple of 3
     transparentCount_ = static_cast<uint32_t>(scene.transparentIndices.size());
     reversedStart_ = static_cast<uint32_t>(opaque.size() + scene.transparentIndices.size());
-    Log("uploaded %zu vertices, %zu indices, %zu materials, %zu lights, %zu textures (%.1f MB staging) in %.0f ms",
-        verts.size(), inds.size(), materials.size(), scene.lights.size(), texData.size(),
-        static_cast<double>(total) / (1024.0 * 1024.0), (NowSeconds() - t0) * 1000.0);
+    Log("uploaded %zu vertices, %zu indices, %zu materials, %zu lights (%.1f MB staging) in %.0f ms", verts.size(),
+        inds.size(), materials.size(), scene.lights.size(), static_cast<double>(total) / 1048576.0, (NowSeconds() - t0) * 1000.0);
 }
 
 // --------------------------------------------------------------------------- frame

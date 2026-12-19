@@ -53,9 +53,13 @@ public:
 
     void Init(HWND hwnd, const RendererDesc& desc);
 
-    // Uploads everything static. texSets holds TEXSET_COUNT * 3 images (albedo, normal, arm per set).
-    void UploadScene(const SceneGeometry& scene, const std::vector<MaterialGPU>& materials,
-                     const std::vector<TextureData>& texSets, const TextureData& sky);
+    // Uploads the texture sets and the sky. texSets holds TEXSET_MAPS images per loaded set (albedo, normal, arm,
+    // height: texset_shared.h); set s map k lands at slot TexSetSlot(s, k). The images are consumed (freed as they are
+    // staged). May run on another thread while the scene is built, as long as nothing else uses the renderer then
+    // (main.cpp): it records on the renderer's one command list and waits for the queue.
+    void UploadTextures(std::vector<TextureData> texSets, TextureData sky);
+    // Uploads the scene's buffers (vertices, indices, materials, lights, lamp shadow, bake). After UploadTextures.
+    void UploadScene(const SceneGeometry& scene, const std::vector<MaterialGPU>& materials);
 
     void Resize(uint32_t width, uint32_t height);
 

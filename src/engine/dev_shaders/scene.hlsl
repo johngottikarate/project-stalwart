@@ -60,10 +60,9 @@ float4 PSMain(VSOut i) : SV_Target
     float rough = m.roughScale, ao = 1;
     if (m.texSet >= 0)
     {
-        uint base = SLOT_TEXSET_BASE + 3 * (uint)m.texSet;
-        Texture2D<float4> ta = ResourceDescriptorHeap[base + 0];
-        Texture2D<float4> tn = ResourceDescriptorHeap[base + 1];
-        Texture2D<float4> tr = ResourceDescriptorHeap[base + 2];
+        Texture2D<float4> ta = ResourceDescriptorHeap[TexSetSlot((uint)m.texSet, TEXMAP_ALBEDO)];
+        Texture2D<float4> tn = ResourceDescriptorHeap[TexSetSlot((uint)m.texSet, TEXMAP_NORMAL)];
+        Texture2D<float4> tr = ResourceDescriptorHeap[TexSetSlot((uint)m.texSet, TEXMAP_ARM)];
         float2 uv = float2(i.uv.x, -i.uv.y) / m.tileMeters;
         albedo *= ta.Sample(sWrap, uv).rgb;
         float3 nt = tn.Sample(sWrap, uv).xyz * 2 - 1;

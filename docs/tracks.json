@@ -18,7 +18,7 @@
           "*"
         ]
       },
-      "note": "Shared contract and integration: src/shared, src/interfaces.h, src/config.*, CMakeLists.txt, scene_build.cpp, the shader hooks, CI and process files. Mirrored-puddle contract (2026-12-18): src/shared/ppr_shared.h, FrameConstants.ppr, SceneGeometry::PuddlePlane, slots 24-26."
+      "note": "Shared contract and integration: src/shared, src/interfaces.h, src/config.*, CMakeLists.txt, scene_build.cpp, the shader hooks, CI and process files. Mirrored-puddle contract (2026-12-18): src/shared/ppr_shared.h, FrameConstants.ppr, SceneGeometry::PuddlePlane, slots 24-26. Texture-set contract (2026-12-18): src/shared/texset_shared.h, shaders/texsets.hlsli, slots 32-159, tools/texsettest.cpp, the decoded-texture cache (src/engine/tex_cache.*)."
     },
     "engine": {
       "report": "docs/agent-reports/engine.md",
@@ -72,7 +72,9 @@
         "shaders/weathering.hlsli",
         "shaders/statue.hlsli",
         "shaders/life.hlsli",
-        "tools/albedotest.cpp"
+        "tools/albedotest.cpp",
+        "shaders/snow.hlsli",
+        "tools/snowtest.cpp"
       ],
       "sections": {
         "data/scene.cfg": [
@@ -92,9 +94,11 @@
           "material.cloth"
         ],
         "tools/tests.cfg": [
-          "test.albedotest"
+          "test.albedotest",
+          "test.snowtest"
         ]
-      }
+      },
+      "note": "Milestone 2 (2026-12-18): the snow material moves out of weathering.hlsli into shaders/snow.hlsli, tested by tools/snowtest.cpp; scanned sets through shaders/texsets.hlsli (TexSetSlot, ScanUv, HeightBlend in src/shared/texset_shared.h)."
     },
     "geometry": {
       "report": "docs/agent-reports/geometry.md",
@@ -169,7 +173,9 @@
         "shaders/street_mat.hlsli",
         "tools/streettest.cpp",
         "tools/scenerytest.cpp",
-        "tools/propstest.cpp"
+        "tools/propstest.cpp",
+        "src/geometry/car_*",
+        "tools/cartest.cpp"
       ],
       "sections": {
         "data/scene.cfg": [
@@ -185,9 +191,11 @@
         "tools/tests.cfg": [
           "test.streettest",
           "test.scenerytest",
-          "test.propstest"
+          "test.propstest",
+          "test.cartest"
         ]
-      }
+      },
+      "note": "Milestone 2 (2026-12-18): modelled cars in src/geometry/car_*.cpp/.h, tested by tools/cartest.cpp; their paint and metal sample the scanned sets (texset_shared.h TEXSET_RUSTY_PAINT, TEXSET_SHUTTER, TEXSET_METAL_PLATE) with ScanUv per car seed."
     },
     "scenery": {
       "report": "docs/agent-reports/scenery.md",
@@ -218,7 +226,8 @@
         "tools/review/*",
         "data/realism_limits.cfg",
         "docs/standards/*",
-        "tools/pprtest.cpp"
+        "tools/pprtest.cpp",
+        "tools/review/texqa.py"
       ],
       "sections": {
         "data/scene.cfg": [
@@ -231,7 +240,7 @@
           "test.pprtest"
         ]
       },
-      "note": "Mirrored puddles: tools/pprtest.cpp tests src/shared/ppr_shared.h against a scalar reference; the puddle review cameras are [view.qa_ppr_*]."
+      "note": "Mirrored puddles: tools/pprtest.cpp tests src/shared/ppr_shared.h against a scalar reference; the puddle review cameras are [view.qa_ppr_*]. Milestone 2: tools/review/texqa.py checks texel density and visible repeats of the scanned sets."
     },
     "bake": {
       "report": "docs/agent-reports/bake.md",
