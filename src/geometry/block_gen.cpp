@@ -262,13 +262,20 @@ private:
         b_.material = m;
     }
 
-    // Frame member parallel to the facade (back face omitted).
-    void Bar(const Wall& w, float u0, float v0, float u1, float v1, float d0, float d1)
+    // Frame member parallel to the facade (back face omitted). keep: which side faces to emit (SIDE_*); a side
+    // that butts against the reveal or a neighbouring member is never seen, so joinery keeps only its open edges.
+    enum : uint32_t { SIDE_L = 1, SIDE_R = 2, SIDE_B = 4, SIDE_T = 8, SIDE_ALL = 15 };
+    void Bar(const Wall& w, float u0, float v0, float u1, float v1, float d0, float d1, uint32_t keep = SIDE_ALL)
     {
         if (u1 - u0 < 1e-4f || v1 - v0 < 1e-4f) return;
         float mc = b_.maxCell;
         b_.maxCell = 1.6f; // thin joinery does not need fine AO cells
-        b_.Box(At(w, u0, v0, d0), At(w, u1, v1, d1), FaceBitOf(-w.N));
+        uint32_t skip = FaceBitOf(-w.N);
+        if (!(keep & SIDE_L)) skip |= FaceBitOf(-w.R);
+        if (!(keep & SIDE_R)) skip |= FaceBitOf(w.R);
+        if (!(keep & SIDE_B)) skip |= FaceBitOf(-kUp);
+        if (!(keep & SIDE_T)) skip |= FaceBitOf(kUp);
+        b_.Box(At(w, u0, v0, d0), At(w, u1, v1, d1), skip);
         b_.maxCell = mc;
     }
 
@@ -319,27 +326,29 @@ private:
         const float sw = 0.048f, s0 = dF + 0.014f, s1 = s0 + 0.042f;  // sash stile face, sash front/back
         const float gz = s0 + 0.022f, bw = 0.010f, bz = 0.015f;        // glass plane, bead face, bead depth
         const float inner = 0.045f;                                    // inner sash/pane behind the outer
-        Bar(w, o.u0, o.v0, o.u0 + bf, o.v1, dF, dF + bd);
-        Bar(w, o.u1 - bf, o.v0, o.u1, o.v1, dF, dF + bd);
-        Bar(w, o.u0 + bf, o.v0, o.u1 - bf, o.v0 + bf, dF, dF + bd);
-        Bar(w, o.u0 + bf, o.v1 - bf, o.u1 - bf, o.v1, dF, dF + bd);
+        Bar(w, o.u0, o.v0, o.u0 + bf, o.v1, dF, dF + bd, SIDE_R);
+        Bar(w, o.u1 - bf, o.v0, o.u1, o.v1, dF, dF + bd, SIDE_L);
+        Bar(w, o.u0 + bf, o.v0, o.u1 - bf, o.v0 + bf, dF, dF + bd, SIDE_T);
+        Bar(w, o.u0 + bf, o.v1 - bf, o.u1 - bf, o.v1, dF, dF + bd, SIDE_B);
         float mid = 0.5f * (o.u0 + o.u1);
-        Bar(w, mid - mw, o.v0 + bf, mid + mw, o.v1 - bf, dF, dF + bd);
+        Bar(w, mid - mw, o.v0 + bf, mid + mw, o.v1 - bf, dF, dF + bd, SIDE_L | SIDE_R);
         const bool hasVent = (o.v1 - o.v0) > 1.0f;
         const int ventSide = H(key, 7) < 0.5f ? 0 : 1;
         const uint32_t gf = fl.glassFlags | extraFlags;
         // A sash ring of stiles inside [a0,a1]x[b0,b1] (front f0, back f1), its beads, and the glass at depth g.
-        auto glazed = [&](float a0, float b0, float a1, float b1, float f0, float f1, float g, float stile)
+        // Only the open edges are emitted; `proud` keeps the outer edges too (the fortochka stands 4 mm out).
+        auto glazed = [&](float a0, float b0, float a1, float b1, float f0, float f1, float g, float stile, bool proud)
         {
-            Bar(w, a0, b0, a0 + stile, b1, f0, f1);
-            Bar(w, a1 - stile, b0, a1, b1, f0, f1);
-            Bar(w, a0 + stile, b0, a1 - stile, b0 + stile, f0, f1);
-            Bar(w, a0 + stile, b1 - stile, a1 - stile, b1, f0, f1);
+            const uint32_t o = proud ? SIDE_ALL : 0u;
+            Bar(w, a0, b0, a0 + stile, b1, f0, f1, SIDE_R | (o & SIDE_L) | (o & (SIDE_B | SIDE_T)));
+            Bar(w, a1 - stile, b0, a1, b1, f0, f1, SIDE_L | (o & SIDE_R) | (o & (SIDE_B | SIDE_T)));
+            Bar(w, a0 + stile, b0, a1 - stile, b0 + stile, f0, f1, SIDE_T | (o & SIDE_B));
+            Bar(w, a0 + stile, b1 - stile, a1 - stile, b1, f0, f1, SIDE_B | (o & SIDE_T));
             const float i0 = a0 + stile, i1 = a1 - stile, j0 = b0 + stile, j1 = b1 - stile;
-            Bar(w, i0, j0, i0 + bw, j1, g - bz, g);
-            Bar(w, i1 - bw, j0, i1, j1, g - bz, g);
-            Bar(w, i0 + bw, j0, i1 - bw, j0 + bw, g - bz, g);
-            Bar(w, i0 + bw, j1 - bw, i1 - bw, j1, g - bz, g);
+            Bar(w, i0, j0, i0 + bw, j1, g - bz, g, SIDE_R);
+            Bar(w, i1 - bw, j0, i1, j1, g - bz, g, SIDE_L);
+            Bar(w, i0 + bw, j0, i1 - bw, j0 + bw, g - bz, g, SIDE_T);
+            Bar(w, i0 + bw, j1 - bw, i1 - bw, j1, g - bz, g, SIDE_B);
             Pane(w, i0 + bw, j0 + bw, i1 - bw, j1 - bw, g, gf, false);
         };
         for (int layer = 0; layer < (fl.hero ? 2 : 1); ++layer)
@@ -355,14 +364,14 @@ private:
                     // The sash is split by a transom rail (the lower ring's top stile); the fortochka is its own
                     // small sash above it, 4 mm proud of the sash.
                     const float ventH = 0.42f, tr = b1 - sw - ventH;
-                    glazed(a0, b0, a1, tr, s0 + dz, s1 + dz, gz + dz, sw);
-                    Bar(w, a0, tr, a0 + sw, b1, s0 + dz, s1 + dz);
-                    Bar(w, a1 - sw, tr, a1, b1, s0 + dz, s1 + dz);
-                    Bar(w, a0 + sw, b1 - sw, a1 - sw, b1, s0 + dz, s1 + dz);
-                    glazed(a0 + sw, tr, a1 - sw, b1 - sw, s0 - 0.004f + dz, s0 + 0.036f + dz, gz - 0.002f + dz, 0.036f);
+                    glazed(a0, b0, a1, tr, s0 + dz, s1 + dz, gz + dz, sw, false);
+                    Bar(w, a0, tr, a0 + sw, b1, s0 + dz, s1 + dz, SIDE_R);
+                    Bar(w, a1 - sw, tr, a1, b1, s0 + dz, s1 + dz, SIDE_L);
+                    Bar(w, a0 + sw, b1 - sw, a1 - sw, b1, s0 + dz, s1 + dz, SIDE_B);
+                    glazed(a0 + sw, tr, a1 - sw, b1 - sw, s0 - 0.004f + dz, s0 + 0.036f + dz, gz - 0.002f + dz, 0.036f, true);
                 }
                 else
-                    glazed(a0, b0, a1, b1, s0 + dz, s1 + dz, gz + dz, sw);
+                    glazed(a0, b0, a1, b1, s0 + dz, s1 + dz, gz + dz, sw, false);
             }
         }
     }
