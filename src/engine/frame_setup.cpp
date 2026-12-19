@@ -23,6 +23,8 @@ EngineSettings ReadEngineSettings(const Config& cfg)
     s.grain = cfg.Num("render", "grain", 0.0f);
     s.vignette = cfg.Num("render", "vignette", 0.0f);
     s.bloomBlend = std::clamp(cfg.Num("post", "bloom_blend", static_cast<float>(POST_BLOOM_BLEND)), 0.0f, 1.0f);
+    const std::string d3dDebug = cfg.Str("render", "d3d_debug", "off");
+    if (!ParseD3dDebugMode(d3dDebug, s.d3dDebug)) Fail("data/scene.cfg: [render] d3d_debug = '" + d3dDebug + "': use off, on or gpu");
 
     s.skyFile = cfg.Str("sky", "file");
     s.skyIntensity = cfg.Num("sky", "intensity", 1.0f);
@@ -64,6 +66,11 @@ EngineSettings ReadEngineSettings(const Config& cfg)
 void ApplyPprArg(EngineSettings& s, const std::string& value)
 {
     if (!ParsePprArg(value, s.pprEnabled, s.pprPlane)) Fail("--ppr needs a PuddlePlane id or off");
+}
+
+void ApplyD3dDebugArg(EngineSettings& s, const std::string& value)
+{
+    if (!ParseD3dDebugMode(value, s.d3dDebug)) Fail("--d3d-debug takes on, gpu or off, not '" + value + "'");
 }
 
 

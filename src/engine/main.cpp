@@ -8,6 +8,10 @@
 //     [--camera ex,ey,ez,tx,ty,tz[,fov]]           explicit camera (world metres)
 //     [--hero 0|1]                                 force the hero window lamp off or on
 //     [--ppr PLANE|off]                            mirrored puddles on that SceneGeometry::PuddlePlane id, or off
+//   any mode:
+//     [--d3d-debug [on|gpu|off]]                   D3D12 debug layer (bare: on; gpu adds GPU-based validation),
+//                                                  messages and a "D3D12 debug: N errors, M warnings" line in
+//                                                  stalwart.log; overrides [render] d3d_debug (default off)
 #include "common.h"
 #include "frame_setup.h"
 #include "image_io.h"
@@ -45,6 +49,7 @@ struct Args
     std::string dropCircuit; // fixed-time reference capture only
     std::string switches;    // --switch living=0,street=1
     std::string ppr;         // --ppr <PuddlePlane id> | off (overrides [ppr] enabled and plane)
+    std::string d3dDebug;    // --d3d-debug [on|gpu|off] (overrides [render] d3d_debug)
 };
 
 bool g_interactive = false;  // windowed mode: also show errors in a message box
@@ -106,6 +111,14 @@ Args ParseArgs()
         else if (k == L"--drop-circuit") { a.dropCircuit = Narrow(need(i, L"--drop-circuit")); ++i; }
         else if (k == L"--switch") { a.switches = Narrow(need(i, L"--switch")); ++i; }
         else if (k == L"--ppr") { a.ppr = Narrow(need(i, L"--ppr")); ++i; }
+        else if (k == L"--d3d-debug")
+        {
+            // The value is optional: take the next argument only if it is a mode, so "--d3d-debug --view x" works.
+            D3dDebugMode mode = D3dDebugMode::Off;
+            const std::string next = i + 1 < argc ? Narrow(argv[i + 1]) : std::string();
+            if (ParseD3dDebugMode(next, mode)) { a.d3dDebug = next; ++i; }
+            else a.d3dDebug = "on";
+        }
         else Fail("unknown argument " + Narrow(k));
     }
     LocalFree(argv);
@@ -252,6 +265,7 @@ int Run(const fs::path& exeDir)
         ApplyPprArg(settings, args.ppr);
         Log("--ppr %s: [ppr] enabled = %d, plane = %s", args.ppr.c_str(), settings.pprEnabled ? 1 : 0, settings.pprPlane.c_str());
     }
+    if (!args.d3dDebug.empty()) ApplyD3dDebugArg(settings, args.d3dDebug);
     if (!args.debugView.empty()) settings.debugView = DebugViewFromName(args.debugView);
     settings.debugLight = args.debugLight;
     if (settings.debugView != DEBUG_OFF || settings.debugLight >= 0)
@@ -278,6 +292,7 @@ int Run(const fs::path& exeDir)
     rd.lampShadowSlopeBias = settings.lampShadowSlopeBias;
     rd.vsync = !args.shotMode && !args.noVsync;
     rd.ppr = settings.pprEnabled;
+    rd.d3dDebug = settings.d3dDebug;
     Renderer renderer;
     renderer.Init(window.Handle(), rd);
 
