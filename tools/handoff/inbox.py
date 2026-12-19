@@ -8,6 +8,7 @@ coordinator's session, so until now every correction was a prompt the owner had 
     python -I tools/handoff/inbox.py send --to claude-3 --from claude-2 "Stop round 6; the giveaway is the skirt edge."
     python -I tools/handoff/inbox.py read --agent codex        print unread messages and file them as read
     python -I tools/handoff/inbox.py status                    unread count per agent (the coordinator's board)
+    python -I tools/handoff/inbox.py wait --agent claude-3     block until a message arrives, print it, exit (see below)
     python -I tools/handoff/inbox.py --selftest                CI: the inbox's own checks
 
 Messages live in the shared checkout (the main worktree, found through git's common directory, so an agent working in
@@ -22,6 +23,12 @@ How a message reaches its agent, without anyone pasting:
     (`inbox.py hook`, .claude/settings.json). A Claude session learns its account from STALWART_ACCOUNT or from its
     account folder (CLAUDE_CONFIG_DIR = ~/.claude-stalwart-<n>, set by the desktop launchers).
 
+An idle agent runs no hooks, so it cannot see a message until someone types to it. `wait` closes that gap: after an
+agent sends the coordinator a round and has nothing else to do, it runs `inbox.py wait` (Claude Code: as a background
+command, which wakes the session when it exits; Codex: in the foreground). It returns as soon as a message is there,
+or after --timeout minutes (exit code 2), and the agent carries on with the reply. The coordinator waits on its own
+inbox the same way, so neither side needs the owner to relay "done".
+
 A message is steering from the coordinator, never an approval: it cannot grant what only the owner grants (downloads,
 installs, deletions, GitHub settings, xbox changes), and every delivered message says so.
 """
@@ -35,6 +42,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 AGENTS = ("claude-1", "claude-2", "claude-3", "codex", "coordinator")
 SENDERS = AGENTS + ("owner",)
@@ -153,6 +162,19 @@ def deliver_for_hook(hook, account="", root=None):
     return hook_output(event, take(root, agent), bool((hook or {}).get("stop_hook_active")))
 
 
+def wait(root, agent, timeout_min=60.0, poll_s=5.0, peek=False):
+    """Block until `agent` has a message (returns it, filed as read unless peek) or the timeout passes (returns '')."""
+    deadline = time.monotonic() + max(0.0, timeout_min) * 60.0
+    while True:
+        if unread(root, agent):
+            text = take(root, agent, peek)
+            if text:
+                return text
+        if time.monotonic() >= deadline:
+            return ""
+        time.sleep(max(0.05, min(poll_s, deadline - time.monotonic())))
+
+
 def status(root):
     lines = []
     for a in AGENTS:
@@ -201,6 +223,18 @@ def selftest():
         else:
             os.environ["CLAUDE_CONFIG_DIR"] = saved
         check("explicit account wins", resolve_agent("codex") == "codex")
+        # wait: times out empty, returns at once when a message is there, and wakes on one that arrives later
+        t0 = time.monotonic()
+        check("wait times out empty", wait(root, "claude-1", timeout_min=0.3 / 60, poll_s=0.05) == "" and time.monotonic() - t0 >= 0.25)
+        send(root, "claude-1", "claude-2", "Already here.")
+        check("wait returns a waiting message", "Already here" in wait(root, "claude-1", timeout_min=0.01, poll_s=0.05))
+        later = threading.Timer(0.3, lambda: send(root, "claude-1", "claude-2", "Arrived later."))
+        later.start()
+        t0 = time.monotonic()
+        got = wait(root, "claude-1", timeout_min=0.1, poll_s=0.05)
+        later.join()
+        check("wait wakes on a new message", "Arrived later" in got and time.monotonic() - t0 < 3.0)
+        check("wait files it as read", unread(root, "claude-1") == [])
         for bad in (("nobody", "claude-2", "x"), ("codex", "stranger", "x"), ("codex", "claude-2", "  ")):
             try:
                 send(root, *bad)
@@ -233,6 +267,11 @@ def main():
     r.add_argument("--agent", default="")
     r.add_argument("--peek", action="store_true", help="show without filing as read")
     sub.add_parser("status")
+    w = sub.add_parser("wait", help="block until a message arrives, print it and exit (exit 2 on timeout)")
+    w.add_argument("--agent", default="")
+    w.add_argument("--timeout", type=float, default=60.0, help="minutes (default 60)")
+    w.add_argument("--poll", type=float, default=5.0, help="seconds between looks (default 5)")
+    w.add_argument("--peek", action="store_true", help="leave the message unread")
     h = sub.add_parser("hook", help="Claude Code hook: reads the hook JSON on stdin, prints what reaches the model")
     h.add_argument("--account", default="")
     a = ap.parse_args()
@@ -250,6 +289,16 @@ def main():
         if not agent:
             raise SystemExit("inbox: say which agent (--agent claude-3) or set STALWART_ACCOUNT")
         print(take(root, agent, a.peek) or f"inbox: nothing new for {agent}")
+    elif a.cmd == "wait":
+        agent = resolve_agent(a.agent)
+        if not agent:
+            raise SystemExit("inbox: say which agent (--agent claude-3) or set STALWART_ACCOUNT")
+        print(f"inbox: waiting for a message to {agent} (up to {a.timeout:g} min) since {now_ct()}", flush=True)
+        text = wait(root, agent, a.timeout, a.poll, a.peek)
+        if not text:
+            print(f"inbox: no message for {agent} after {a.timeout:g} min ({now_ct()}); carry on, or wait again")
+            return 2
+        print(text)
     elif a.cmd == "status":
         print(status(root))
     elif a.cmd == "hook":
