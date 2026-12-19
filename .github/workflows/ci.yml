@@ -33,6 +33,8 @@ jobs:
         run: python3 -I tools/ci/check_pr_test.py
       - name: Test the GPU lock
         run: python3 -I tools/gpu_lock.py --selftest
+      - name: Test the coordinator inbox
+        run: python3 -I tools/handoff/inbox.py --selftest
       - name: Check the pull request rules
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
