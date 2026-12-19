@@ -65,7 +65,8 @@ float4 PSMain(VSOut i) : SV_Target
         Texture2D<float4> tr = ResourceDescriptorHeap[TexSetSlot((uint)m.texSet, TEXMAP_ARM)];
         float2 uv = float2(i.uv.x, -i.uv.y) / m.tileMeters;
         albedo *= ta.Sample(sWrap, uv).rgb;
-        float3 nt = tn.Sample(sWrap, uv).xyz * 2 - 1;
+        float2 sxy = tn.Sample(sWrap, uv).rg * 2 - 1;            // BC5 stereographic, as TexSetNormalMap decodes it
+        float3 nt = float3(2 * sxy, 1 - dot(sxy, sxy)) / (1 + dot(sxy, sxy));
         nt.xy *= m.normalStrength;
         N = normalize(nt.x * normalize(i.t) + nt.y * normalize(i.b) + nt.z * N);
         float3 arm = tr.Sample(sWrap, uv).rgb;
