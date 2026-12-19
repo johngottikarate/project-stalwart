@@ -197,19 +197,11 @@ bool BuildingCastConcrete(PixelIn pin)
             pin.wpos.y >= FacadeRoof(pin) && pin.wpos.y <= FacadeRoof(pin) + 0.9);
 }
 
-// A scan normal read with explicit gradients. z is rebuilt from xy, so the same code reads an RGB normal map and a
-// two-channel (BC5) one (coordinator #66 moves the scans to BC5; TexSetNormalMap decodes the same way).
-float3 FacadeNormalGrad(uint set, float2 uv, float2 dx, float2 dy)
-{
-    float2 xy = TexSetMap(set, TEXMAP_NORMAL).SampleGrad(sWrap, uv, dx, dy).xy * 2.0 - 1.0;
-    return float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
-}
-
 void SampleFacadeScan(uint set, ScanFrame frame, float2 uv, float2 dx, float2 dy,
                       out float3 scan, out float3 normal, out float3 arm)
 {
     scan = TexSetMap(set, TEXMAP_ALBEDO).SampleGrad(sWrap, uv, dx, dy).rgb;
-    float3 mapped = FacadeNormalGrad(set, uv, dx, dy);
+    float3 mapped = TexSetNormalMapGrad(set, uv, dx, dy);
     normal = ScanNormal(frame, mapped);
     arm = TexSetMap(set, TEXMAP_ARM).SampleGrad(sWrap, uv, dx, dy).rgb;
 }
@@ -290,8 +282,8 @@ void ShadePanelScan(inout PixelIn pin, uint set, float tileMeters, out float3 al
         float gFacing = lerp(1.0, gAgg, 0.55) * 1.02;
         float gSkinC = lerp(1.0, gSkin, 0.8);
         grain = lerp(gSkinC, gFacing, facing);
-        float3 skinN = ScanNormal(frame, FacadeNormalGrad(TEXSET_CONCRETE_006, skinUv, sdx, sdy));
-        float3 aggN = ScanNormal(frame, FacadeNormalGrad(TEXSET_ASPHALT, aggUv, adx, ady));
+        float3 skinN = ScanNormal(frame, TexSetNormalMapGrad(TEXSET_CONCRETE_006, skinUv, sdx, sdy));
+        float3 aggN = ScanNormal(frame, TexSetNormalMapGrad(TEXSET_ASPHALT, aggUv, adx, ady));
         // The facing is relief, not only colour: its stones (4-8 mm at this scale) catch a low sun. The two slopes
         // add (the skin sits on the stones), the stones' weighted by how much of them shows.
         normal = normalize(float3(skinN.xy * (1.0 - 0.5 * facing) + aggN.xy * lerp(0.45, 1.1, facing), skinN.z));

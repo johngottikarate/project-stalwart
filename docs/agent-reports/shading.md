@@ -330,7 +330,7 @@ the uniform pits, and they repeated on every panel. Set 8 now only calibrates th
   from the window's seed.
 - **Porch metal.** The scan's paint is red oxide, so chroma cannot find rust. Rust is where the scan is dark AND the
   drip line, the fascia's lower edge or the post feet are exposed. Elsewhere the paint keeps main's blue/green.
-- **`FacadeNormalGrad`.** Rebuilds z from xy, ready for BC5 normals (#66).
+- **Normals.** Every gradient-sampled scan normal goes through `TexSetNormalMapGrad` (texsets.hlsli, #66: the BC5 stereographic decode); the facade has no decode of its own.
 - **Hook** (separate `[coordinator] hook` commit): the `[material.panel]` albedo target is 0.40/0.38/0.33.
 
 **Measured:**
@@ -357,8 +357,7 @@ the uniform pits, and they repeated on every panel. Set 8 now only calibrates th
 3. One panel's crop shows set 9's single crack.
 4. The window drips are soft-edged.
 5. The rust on the porch post feet is not visible in the review frame.
-6. Since the gate, the normal read rebuilds z from xy (BC5-ready). Not re-rendered; the difference is at most a
-   rounding-level change in the normal's z.
+6. Since the gate the scan normals decode through #66's BC5 path. wall_2m and wall_10m were re-rendered against round 3 (`claude-bc5/`).
 
 **Task log:** 2026-12-19 claude-3 (shading): panel walls taken over from Codex (6 commits kept). Crushed-stone
 facing from sets 9 + 3, per-panel tone, soot film with floor banding, joint dirt, seeded drips, porch rust from the
