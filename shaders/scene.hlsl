@@ -155,11 +155,19 @@ float4 PSMain(VSOut i) : SV_Target
     float facadeRoof = pin.wpos.z > FAR_BLOCK_SPLIT_Z ? ROOF_Y_FAR : ROOF_Y_MAIN;
     bool facadeMastic = i.material == MAT_SEALANT && (i.flags & VF_INDOOR) == 0u &&
                         abs(Ng.y) < 0.1 && pin.wpos.y >= 1.15 && pin.wpos.y <= facadeRoof;
-    bool textured = m.texSet >= 0 || facadeMastic;
-    if ((i.flags & VF_FACADE) != 0u && i.material == MAT_PANEL && textured)
-        ShadePanelScan(pin, m.tileMeters, texAlb, tn, arm);
+    uint buildingMetal = BuildingMetalScan(pin);
+    bool metalScan = buildingMetal != TEXSET_MAX;
+    bool textured = m.texSet >= 0 || facadeMastic || metalScan;
+    int panelSet = mats[MAT_PANEL].texSet;
+    bool hasPanelScan = panelSet == TEXSET_CONCRETE_PANELS || panelSet == TEXSET_PRECONCRETE;
+    bool panelScan = hasPanelScan && textured &&
+        ((i.material == MAT_PANEL && (i.flags & (VF_FACADE | VF_LOGGIA)) != 0u) || BuildingCastConcrete(pin));
+    if (panelScan)
+        ShadePanelScan(pin, uint(panelSet), m.tileMeters, texAlb, tn, arm);
     else if (facadeMastic)
         ShadeFacadeMastic(pin, texAlb, tn, arm);
+    else if (metalScan)
+        ShadeBuildingMetal(pin, buildingMetal, texAlb, tn, arm);
     else if (textured)
     {
         uint set = uint(m.texSet);
@@ -169,7 +177,7 @@ float4 PSMain(VSOut i) : SV_Target
         arm = TexSetArm(set, tuv);
     }
 
-    float3 nts = normalize(lerp(float3(0, 0, 1), tn, facadeMastic ? 1.0 : m.normalStrength));
+    float3 nts = normalize(lerp(float3(0, 0, 1), tn, (facadeMastic || metalScan) ? 1.0 : m.normalStrength));
     float3 N = normalize(T * nts.x + B * nts.y + Ng * nts.z);
     // Specular anti-aliasing (uniform control flow): how far the shading normal turns across the pixel.
     float specAA = SpecularAAVariance(N);
@@ -179,9 +187,9 @@ float4 PSMain(VSOut i) : SV_Target
     if ((i.flags & VF_ALBEDO_OVERRIDE) != 0u)
     {   // per-object colour from the generator (windowRect is free on non-facade surfaces)
         albedo = textured ? texAlb * i.windowRect.rgb : i.windowRect.rgb;
-        if (i.windowRect.a > 0.0) rough = saturate(i.windowRect.a);
+        if (i.windowRect.a > 0.0) rough = saturate(i.windowRect.a * (metalScan ? lerp(0.65, 1.35, arm.g) : 1.0));
     }
-    float metal = m.metalness < 0.0 ? arm.b : m.metalness;
+    float metal = (metalScan || m.metalness < 0.0) ? arm.b : m.metalness;
     float texAO = textured ? arm.r : 1.0;
 
     // Transparent surfaces (pass 6): premultiplied radiance and coverage.
@@ -218,12 +226,12 @@ float4 PSMain(VSOut i) : SV_Target
             ShadeCloth(pin, albedo, rough);
         if (i.material >= MAT_PLASTER && i.material <= MAT_BULB)
             ShadeInteriorMaterial(pin, albedo, rough, metal, N);
-        if (i.material == MAT_PAINTED_METAL || i.material == MAT_SNOW)
+        if ((i.material == MAT_PAINTED_METAL && !metalScan) || i.material == MAT_SNOW)
             ShadeStreetMaterial(pin, albedo, rough, metal, N);
 
         if (i.material == MAT_PANEL || i.material == MAT_CONCRETE)
         {
-            if ((i.flags & VF_FACADE) != 0u)
+            if (panelScan)
                 WeatherFacade(pin, albedo, rough, N);
             else
                 WeatherGenericConcrete(pin, albedo, rough);
