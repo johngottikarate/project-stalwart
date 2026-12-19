@@ -219,7 +219,7 @@ float4 PSMain(VSOut i) : SV_Target
     else
     {
         if (i.material == MAT_FRAME)
-            ShadeFrame(pin, texAlb, arm.b, albedo, rough, metal);
+            ShadeFrame(pin, texAlb, arm.gb, albedo, rough, metal);
         if (i.material == MAT_BARK)
             ShadeBark(pin, albedo, rough, V);
         if (i.material == MAT_STATUE)
