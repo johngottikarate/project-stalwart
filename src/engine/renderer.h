@@ -95,6 +95,7 @@ private:
     void FlushBarriers();
     void Signal(uint32_t slot);
     void WaitForFence(uint64_t value);
+    void DrainBeforeRelease() noexcept;
     void CollectTimings(uint32_t slot);
     std::vector<uint8_t> LoadShader(const std::wstring& name) const;
     D3D12_CPU_DESCRIPTOR_HANDLE SrvCpu(uint32_t slot) const;

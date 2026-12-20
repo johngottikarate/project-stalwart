@@ -6,6 +6,7 @@
 #include <cfloat>
 #include <iterator>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 
@@ -67,10 +68,7 @@ uint64_t AlignUp(uint64_t v, uint64_t a) { return (v + a - 1) / a * a; }
 
 Renderer::~Renderer()
 {
-    if (device_ && queue_ && fence_)
-    {
-        try { WaitIdle(); } catch (...) {}
-    }
+    DrainBeforeRelease();
     if (constants_ && constantsPtr_) constants_->Unmap(0, nullptr);
     if (fenceEvent_) CloseHandle(fenceEvent_);
 }
@@ -1253,13 +1251,38 @@ void Renderer::WaitForFence(uint64_t value)
         CheckDeviceRemoved(E_FAIL, "GPU fence wait (10 s timeout)");
 }
 
-void Renderer::WaitIdle()
+void Renderer::DrainBeforeRelease() noexcept
+{
+    if (!device_ || !queue_ || !fence_ || !fenceEvent_) return;
+    const uint64_t marker = ++fenceCounter_;
+    const HRESULT reason = device_->GetDeviceRemovedReason();
+    const HRESULT signal = SUCCEEDED(reason) ? queue_->Signal(fence_.Get(), marker) : reason;
+    const HRESULT event = SUCCEEDED(signal) ? fence_->SetEventOnCompletion(marker, fenceEvent_) : signal;
+    if (SUCCEEDED(event) && WaitForSingleObject(fenceEvent_, 10000) == WAIT_OBJECT_0 &&
+        SUCCEEDED(device_->GetDeviceRemovedReason()) && fence_->GetCompletedValue() >= marker)
+        return;
+
+    Log("ERROR: GPU queue could not be drained before release (signal 0x%08X, event 0x%08X, device 0x%08X). Exiting with resources retained.",
+        static_cast<unsigned>(signal), static_cast<unsigned>(event),
+        static_cast<unsigned>(device_->GetDeviceRemovedReason()));
+    // The process owns these objects. Bypass stack unwinding so no in-flight COM resource is released.
+    TerminateProcess(GetCurrentProcess(), 1);
+    std::_Exit(1);
+}
+
+void Renderer::WaitIdle() try
 {
     ++fenceCounter_;
     CheckDeviceRemoved(queue_->Signal(fence_.Get(), fenceCounter_), "Signal");
     WaitForFence(fenceCounter_);
     for (uint32_t slot = 0; slot < kFrames; ++slot)
         CollectTimings(slot);
+}
+catch (...)
+{
+    // Upload callers may still own staging resources on the stack.
+    DrainBeforeRelease();
+    throw;
 }
 
 // --------------------------------------------------------------------------- sun fit
