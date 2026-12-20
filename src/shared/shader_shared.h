@@ -164,6 +164,9 @@ struct Vertex
     float3 bitangent;  uint  flags;     // bitangent = texture/panel +y direction (world-up on walls); VF_*
     float2 uv;         float2 panelPos; // uv in metres along the surface (shader divides by material tile size); position inside the panel (m) from its bottom-left
     float2 panelSize;  float2 extra;    // panel width/height (m); extra.x = height above ground (m), extra.y = recess depth (m, 0 on the facade plane)
+    // MAT_PAINTED_METAL with no panel (panelSize = 0): panelPos.y = rain shelter, 0 open sky .. 1 fully covered (a
+    // canopy, a recess, a balcony above): sheltered paint gets no run-down streaks, only even fading and wear.
+    // panelPos.x = the along-coordinate (wpos.x + wpos.z) of a pull handle on the piece, 0 for none: hand grime there.
     float4 windowRect;                  // window opening inside the panel (m): x0, y0, x1, y1; all zero if none
 };
 
