@@ -302,6 +302,8 @@ float SnowMaterialBias(uint mat)
     if (mat == MAT_ROOF)    return  0.22;
     if (mat == MAT_DIRT)    return  0.14;
     if (mat == MAT_BARK)    return -0.15;
+    if (mat == MAT_PVC_FRAME) return 0.30;   // the steel drip sill under a PVC window: out of the wall's AO, unlike the
+                                             // concrete sill it covers, but snow still settles on it (thinner: slope)
     return 0.0;
 }
 

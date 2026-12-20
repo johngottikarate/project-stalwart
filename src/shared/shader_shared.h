@@ -91,7 +91,9 @@ using uint4 = DirectX::XMUINT4;
 // Street track (shaded in shaders/street_mat.hlsli).
 #define MAT_PAINTED_METAL 25 // painted steel: bins, railings, signs, gates (colour via VF_ALBEDO_OVERRIDE)
 #define MAT_SNOW        26   // ploughed banks, trodden and compacted snow, slush
-#define MAT_COUNT       27
+#define MAT_PVC_FRAME   27   // white PVC replacement window profile, casings, plastic flower boxes
+#define MAT_PLYWOOD     28   // plywood boards over broken panes, grey-weathered outdoors
+#define MAT_COUNT       29
 
 // MaterialGPU.kind
 #define KIND_OPAQUE      0u
@@ -112,6 +114,8 @@ using uint4 = DirectX::XMUINT4;
 #define VF_REAL_INTERIOR 256u // window pane in front of modelled 3D rooms: drawn transparent (reflection only)
 #define VF_ALBEDO_OVERRIDE 512u // windowRect.rgb = linear albedo replacing the material tint; windowRect.a = roughness (0 = material's)
 #define VF_INDOOR       1024u // surface inside a modelled interior: no sky ambient, no sun, no snow or wetness
+#define VF_INNER_PANE   4096u // inner pane of a paired-sash window, seen through the outer one: reduced glass path
+                              // (no sun glint or lamp mirrors; the outer pane already carries both panes' transmission)
 #define VF_VEHICLE      2048u // part of a vehicle (car glass, lamp lenses): MAT_GLASS with this flag is not a building
                               // window, so window rules (pane +Y bitangent, window-to-bay distances, hero, lit, curtain)
                               // skip it. Never combined with window flags (geomtest "vehicle_glass").

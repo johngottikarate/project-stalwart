@@ -128,7 +128,7 @@ const char* MaterialName(uint32_t m)
     static const char* names[] = {"panel",  "concrete", "sealant", "glass",    "frame",   "rust_metal", "roof",
                                   "asphalt", "bark",    "lamp",    "dirt",     "statue",  "paving",     "cloth",
                                   "plaster", "wallpaper", "tile",  "flooring", "wood",    "enamel",     "metal",
-                                  "fabric", "plastic",  "glassware", "bulb",   "painted_metal", "snow"};
+                                  "fabric", "plastic",  "glassware", "bulb",   "painted_metal", "snow", "pvc_frame", "plywood"};
     return m < sizeof(names) / sizeof(names[0]) ? names[m] : "unknown";
 }
 

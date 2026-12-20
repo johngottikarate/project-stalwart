@@ -243,6 +243,38 @@ int main(int argc, char** argv)
                 Fail(line);
             }
 
+        // A material whose shader computes the albedo itself (ShadeFrame) ignores texture x tint; it declares the
+        // luminance its shader renders, measured by review/windows/albedo_exact.py at several distances.
+        const std::vector<float> shaded = cfg.List(sec, "albedo_shader");
+        if (!shaded.empty())
+        {
+            float lo = shaded[0], hi = shaded[0];
+            for (float s : shaded)
+            {
+                lo = std::min(lo, s);
+                hi = std::max(hi, s);
+                if (range.size() == 2 && (s < range[0] || s > range[1]))
+                {
+                    std::snprintf(line, sizeof line, "[%s] shader-measured albedo %.3f is outside its range %.2f..%.2f", sec.c_str(), s, range[0], range[1]);
+                    Fail(line);
+                }
+                if (std::abs(s / lum - 1) > 0.10f)
+                {
+                    std::snprintf(line, sizeof line, "[%s] shader-measured albedo %.3f is %.1f %% off the declared %.3f", sec.c_str(), s, 100.0f * std::abs(s / lum - 1), lum);
+                    Fail(line);
+                }
+            }
+            if (hi / lo - 1 > 0.05f)
+            {
+                std::snprintf(line, sizeof line, "[%s] shader-measured albedo drifts %.1f %% with distance", sec.c_str(), 100.0f * (hi / lo - 1));
+                Fail(line);
+            }
+            std::printf("  %-22s shader-measured lum %.4f..%.4f over %zu distances, target lum %.3f in %.2f..%.2f\n", sec.c_str(), lo, hi,
+                        shaded.size(), lum, range.size() == 2 ? range[0] : 0.f, range.size() == 2 ? range[1] : 0.f);
+            ++measured;
+            continue;
+        }
+
         float3 mean = {1, 1, 1};
         if (tex >= 0)
         {

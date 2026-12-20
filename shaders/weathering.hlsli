@@ -529,22 +529,142 @@ void WeatherGenericConcrete(PixelIn pin, inout float3 albedo, inout float rough)
 }
 
 // ---- painted wooden window frame -------------------------------------------------------
-void ShadeFrame(PixelIn pin, float3 texAlbedo, inout float3 albedo, inout float rough, inout float metal)
+// ---- window joinery (MAT_FRAME) on the painted-wood scan ---------------------------------
+// Set 14 (wood_peeling_paint_weathered) is dark enamel flaking off softwood. Its paint and wood separate cleanly by
+// chroma: (R-B)/(R+G+B) is about -0.04 on the enamel and 0.33 on the wood (linear; measured on 6000 texels). The
+// scan's height is the board's warp, not the paint, so the peel is read from colour.
+// The peel comes in islands, as in wooden_window_peeling_paint.jpg: the wood mask at a coarse mip (64 texels, about
+// 2.4 cm of frame) is the island field, cut by a sharp threshold, with the fine mask only roughening the island edges.
+// Where the threshold sits is set by the frame's real exposure: run-off down to the bottom rail and the sill bead,
+// up-facing faces, the head and the reveal depth (sheltered).
+// Distance: near, the threshold's edge is one pixel wide (fwidth of the field). Far, averaging the field before the
+// threshold would pull it to its mean and change how much is bare (measured: -8 % albedo at 30 m), so the bare
+// fraction blends to the scan's own coverage curve FramePeelCoverage(t), the exact area mean of the near threshold.
+// Measured with review/windows/peel_cdf.py; the window's mean albedo then holds from 2 m to 30 m.
+// Grain runs along each member's length: the scan's grain is along x, so stiles and jambs read it turned 90 degrees.
+static const float FRAME_TILE = 0.76;    // [textures] set14 tile (m)
+static const float FRAME_ISLAND_MIP = 6.0;
+
+float FrameWoodMask(float3 c) { return smoothstep(0.10, 0.22, (c.r - c.b) / max(c.r + c.g + c.b, 1e-3)); }
+
+bool FrameVertical(PixelIn pin)
 {
+    float4 w = pin.windowRect;
+    if (w.z - w.x < 0.05) return false;
+    float x = pin.panelPos.x;
+    float mid = 0.5 * (w.x + w.z);
+    return min(min(x - w.x, w.z - x), abs(x - mid) + 0.0275) < 0.11 && abs(pin.Ng.y) < 0.5;
+}
+
+// out: the scan's albedo, its normal turned with the grain, and its ARM, whose g and b ShadeFrame reuses (it sets the
+// joinery's roughness and metalness itself): b = the island field (0..1), g = the threshold's half-width.
+void ShadeFrameScan(PixelIn pin, out float3 alb, out float3 normal, out float3 arm)
+{
+    ScanFrame frame = ScanUvFrame(pin.seed + 0.17, SCAN_UPRIGHT);
+    float2 st = float2(pin.uv.x, -pin.uv.y);
+    bool vertical = FrameVertical(pin);
+    st = vertical ? float2(st.y, -st.x) : st;
+    float2 uv = ScanApply(frame, st / FRAME_TILE);
+    Texture2D albMap = TexSetMap(TEXSET_PAINTED_WOOD, TEXMAP_ALBEDO);
+    alb = albMap.Sample(sWrap, uv).rgb;
+    float3 n = ScanNormal(frame, TexSetNormalMap(TEXSET_PAINTED_WOOD, uv));
+    normal = vertical ? float3(n.y, -n.x, n.z) : n;
+    arm = TexSetArm(TEXSET_PAINTED_WOOD, uv);
+    float lod = albMap.CalculateLevelOfDetail(sWrap, uv);
+    float coarse = FrameWoodMask(albMap.SampleLevel(sWrap, uv, max(FRAME_ISLAND_MIP, lod)).rgb);
+    float field = saturate((coarse - 0.08) / 0.55) + 0.18 * (FrameWoodMask(alb) - 0.33);
+    arm.b = saturate(field);
+    arm.g = saturate((lod - (FRAME_ISLAND_MIP - 2.0)) / 2.5);       // 0 near; 1 once a pixel spans an island
+}
+
+// Fraction of the scan's texels whose island field exceeds t (review/windows/peel_cdf.py over set 14, 2k; within
+// 0.01 of the measured curve). The field is bimodal: a third of the texels are whole film, 45 % bare, the rest even.
+float FramePeelCoverage(float t)
+{
+    return t < 0.15 ? lerp(0.665, 0.59, t / 0.15)
+         : t < 0.90 ? lerp(0.59, 0.445, (t - 0.15) / 0.75)
+         : 0.445 * saturate((1.0 - t) / 0.10);
+}
+
+// Mean crack fraction over the film texels left by threshold t (review/windows/peel_cdf.py, same scan): about 11 % of
+// the film is crack where little is left, 5 % where the film is whole.
+float FrameCrackMean(float t)
+{
+    return t < 0.9 ? lerp(0.115, 0.09, t / 0.9) : lerp(0.09, 0.05, saturate((t - 0.9) / 0.1));
+}
+
+void ShadeFrame(PixelIn pin, float3 texAlbedo, float2 island, inout float3 albedo, inout float rough, inout float metal)
+{
+    float far = island.x, field = island.y;   // ShadeFrameScan's arm.gb
     float pick = HashF(pin.seed + 0.123);
     float3 paint = pick < 0.5 ? float3(0.60, 0.59, 0.55)      // faded white enamel
                  : pick < 0.82 ? float3(0.20, 0.12, 0.075)    // brown varnish/paint
                  : float3(0.30, 0.28, 0.25);                  // bare grey weathered wood
-    float3 bare = float3(0.27, 0.245, 0.21);
-    float grain = clamp(Luma(texAlbedo) / 0.18, 0.55, 1.5);
-    float n = Fbm(pin.uv * float2(9.0, 9.0) + pin.seed * 40.0, 4);
-    float peel = smoothstep(0.0, 0.03, n - (1.0 - 0.55 * g.age)) * (pick < 0.82 ? 1.0 : 0.0);
-    float3 base = pick < 0.82 ? paint : bare * lerp(0.9, 1.15, HashF(pin.seed + 0.9));
-    albedo = lerp(base * lerp(0.9, 1.1, grain), bare * grain, peel);
-    // grime in the lower rail
-    albedo *= lerp(0.85, 1.0, saturate(pin.uv.y * 0.5 + VNoise(pin.uv * 13.0)));
-    rough = lerp(pick < 0.82 ? 0.55 : 0.85, 0.9, peel);
+    // Exposure from the frame's place in the opening.
+    float4 w = pin.windowRect;
+    bool inWindow = w.z - w.x > 0.05;
+    float fromSill = inWindow ? max(pin.panelPos.y - w.y, 0.0) : 1.0;
+    float fromHead = inWindow ? max(w.w - pin.panelPos.y, 0.0) : 1.0;
+    float runoff = exp(-fromSill / 0.10);                           // the bottom rail and sill bead stay wet
+    float up = saturate(pin.Ng.y * 2.0);                            // rain and snow lie on up-facing faces
+    float head = exp(-fromHead / 0.15) * saturate(-pin.Ng.y * 2.0 + 0.6);
+    float reveal = saturate((pin.extra.y - 0.13) / 0.07);           // deep in the reveal: sheltered
+    float age = lerp(0.55, 1.25, HashF(pin.seed + 0.31));           // years since the last repaint
+    float exposure = saturate(age * (0.04 + 0.96 * max(runoff, up)) * (1.0 - 0.6 * head) * (1.0 - 0.5 * reveal));
+    float t = lerp(1.12, 0.22, exposure);   // sheltered: above the highest field, so the film is whole
+    float edge = max(fwidth(field), 0.02);
+    float near = saturate((field - t) / (2.0 * edge) + 0.5);
+    float bareMask = pick < 0.82 ? lerp(near, FramePeelCoverage(t), far) : 1.0;
+    // The surviving film is 30 years old: greyed by dirt, crazed, and packed with dirt in the concave corners
+    // (wooden_window_peeling_paint.jpg). The crazing is the scan's own crack detail: the texels whose fine colour reads
+    // as wood inside one of the scan's paint islands (low field), filled here with dark dirt. The mask of a filtered
+    // colour is not its filtered mask, so far away the crack fraction blends to its measured mean over the film
+    // (FrameCrackMean; without it the window lost 15 % albedo at 30 m).
+    float lum = Luma(texAlbedo);
+    float fineWood = FrameWoodMask(texAlbedo);
+    float crack = lerp(fineWood * (1.0 - smoothstep(0.10, 0.40, field)), FrameCrackMean(t), far);
+    float3 film = paint * lerp(1.0, 0.80, saturate(age - 0.4)) * float3(1.0, 0.99, 0.95);   // grey-brown grime film
+    float3 enamel = lerp(film * clamp(lum / 0.035, 0.92, 1.08), float3(0.10, 0.095, 0.085), 0.75 * crack);
+    enamel *= lerp(0.62, 1.0, smoothstep(0.35, 0.90, pin.ao));     // dirt in the rebates and corners (baked AO)
+    float3 wood = lerp(texAlbedo / max(lum, 1e-3) * 0.34, float3(0.36, 0.35, 0.33), 0.85) * clamp(lum / 0.10, 0.6, 1.4);
+    albedo = lerp(enamel, wood, bareMask);
+    albedo *= lerp(0.80, 1.0, saturate(fromSill / 0.09));           // dirt on the bottom rail against the glass
+    rough = lerp(pick < 0.5 ? 0.45 : 0.55, 0.88, bareMask);
     metal = 0.0;
+}
+
+// ---- PVC replacement windows (MAT_PVC_FRAME) -----------------------------------------------
+// Extruded white PVC is nearly featureless at window scale: its faint striations run along the extrusion and are
+// below what the eye sees past a metre. Set 15 (a moulded plastic tank) carries moulding lines that would read as
+// tile seams across the members, so only its low-frequency colour and roughness are used (mip 6, about 3 cm), as
+// the variation of dirt and sheen. UV ageing yellows the profile where it takes sun and water: the sill rail and
+// up-facing faces (LBNL: weathered white PVC 0.55-0.71 against 0.80 new; [material.pvc_frame]).
+static const float PVC_TILE = 0.98;   // [material.pvc_frame] tile (m)
+
+void ShadePvcScan(PixelIn pin, out float3 alb, out float3 normal, out float3 arm)
+{
+    float2 uv = float2(pin.uv.x, -pin.uv.y) / PVC_TILE + pin.seed * 3.1;
+    Texture2D albMap = TexSetMap(TEXSET_PVC, TEXMAP_ALBEDO);
+    alb = albMap.SampleLevel(sWrap, uv, 6.0).rgb;
+    normal = float3(0, 0, 1);
+    arm = TexSetMap(TEXSET_PVC, TEXMAP_ARM).SampleLevel(sWrap, uv, 6.0).rgb;
+}
+
+void ShadePvc(PixelIn pin, inout float3 albedo, inout float rough)
+{
+    float4 w = pin.windowRect;
+    bool inWindow = w.z - w.x > 0.05;
+    float fromSill = inWindow ? max(pin.panelPos.y - w.y, 0.0) : 1.0;
+    float age = HashF(pin.seed + 0.41);
+    float yellow = saturate((0.35 + 0.65 * age) * max(exp(-fromSill / 0.12), 0.7 * saturate(pin.Ng.y * 2.0)));
+    albedo *= lerp(float3(1.0, 1.0, 1.0), float3(0.97, 0.92, 0.80), yellow);
+    // Grey grime: the baked AO is lowest where a member meets the gasket and in the inner corners, which is where
+    // dust packs on a profile; rain carries it to the bottom rail and the bottom corners. Grey, not brown: urban
+    // soot on a smooth plastic.
+    float grime = (0.4 + 0.6 * age) * saturate((1.0 - smoothstep(0.45, 0.95, pin.ao)) + 0.6 * exp(-fromSill / 0.06));
+    albedo = lerp(albedo, albedo * float3(0.62, 0.62, 0.63), saturate(grime));
+    // Gloss: the scan's low-frequency roughness (ShadePvcScan) already varies it; the grime dulls the sheen.
+    rough = saturate(rough * lerp(1.0, 1.2, yellow) + 0.25 * grime);
 }
 
 // ---- bark (MAT_BARK) ------------------------------------------------------------------

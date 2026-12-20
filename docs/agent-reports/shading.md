@@ -365,9 +365,9 @@ scan. Look gate passed in round 3 of 5. GPU at most +0.120 ms.
 
 ## Ingenuity
 
-- **Reuse:** the `albedo` / `albedo_range` keys in `data/scene.cfg` are a measured, cited base colour per material that any system can read instead of a scan-relative tint: the light bake (`light_bake.cpp` reads `tint` as bounce albedo today, contract request 5), the coming physics sandbox (dust, debris colour), and `tools/albedotest` already reads them. One value, `g.age`, still drives all six weathering effects in `weathering.hlsli` through reveal thresholds, and the closed-form fog integral in `sky_fog.hlsli` serves both the scene and sky passes. In the wall follow-up, `PanelMap` carries sill and slab limits and `FacadeMetalSet` routes the same vertex data in the shader and in the focused CPU test. Snow (2026-12-19): the slush ring is one value, a linear distance ramp in the ground's `extra.y`. The shader shapes it per pixel, and the same HeightBlend against each surface's own height map serves banks, skirts, ledges and the canopy. Panel walls (claude-3): the road's asphalt scan is reused as the panels' crushed-stone facing (4-8 mm stones at 1.4 m, luminance only), and every scan calibrates itself from its own 1x1 mip, so no mean constant can drift when a scan is swapped.
-- **Shortcut:** avoided hand-tuning tints by eye per view, which breaks the moment a scan is swapped: the tint is now derived from the scan's measured linear mean and `albedotest` fails on any drift. Taken on purpose: one bark material for birch and linden alike (the shader cannot tell the species apart yet, contract request 6), a 60 degree field-of-view estimate for the bark's pixel footprint, and interior-mapped windows instead of geometry, which break at grazing angles up close. Unanchored noise streaks break where an opening has no ledge above it, and a stamped scan makes a second grid across the face. The new deposits run only below a physical source. Snow glints are a hashed facet per 2.5 mm cell, not a microfacet glint model. Where it breaks: under grazing light the sparkles are uniform in size, and the scan's own sparkle is not used. The wrap term is not wired, so a bank's shadow side is as dark as concrete. The facing is the road's stone used at a different scale, not a scan of a real 1-464 facing. Where it breaks: closer than about 0.5 m the stones keep asphalt's rounded, bitumen-dark shapes instead of crushed granite's angular chips.
-- **How did they:** the procedural birch bark keeps the configured albedo exactly at every distance, because each pattern layer has a known mean (lenticels 0.9595 in closed form, scars 0.9683 by a 600k-sample Monte Carlo of the shader's formula) and fades to it below a pixel; `albedotest` proves the data side (7 materials within 2 % of target, a planted texture swap fails at 18.2 %), and the bark costs +0.05 ms of scene pass in Director shot 0 (1.94 to 1.99 ms, two interleaved 5-run A/Bs of the same exe, 1600 x 900, RTX 5070) and nothing measurable elsewhere. `albedotest` also checks 1,393 neighbouring bays, both scan means, the 8% panel-tone range, the runoff bounds, and coverage of all four building metal scans. The snow ramp is linear beside a straight bank, so a 6 m ground triangle carries it exactly and only cells that need it are refined. This removed 70k ground triangles from the first version, and streettest §12 checks that no ramp lies past the reach. The painted-concrete scan (set 8) was found to be the cause of the polka dots, not the noise: its paint flakes repeat. The per-panel tone and soot are constants after the texture fetch, so the patchwork is identical from 2 m to 30 m and through every mip level, as the look gate requires (rounds 1-3; at most +0.120 ms).
+- **Reuse:** the `albedo` / `albedo_range` keys in `data/scene.cfg` are a measured, cited base colour per material that any system can read instead of a scan-relative tint: the light bake (`light_bake.cpp` reads `tint` as bounce albedo today, contract request 5), the coming physics sandbox (dust, debris colour), and `tools/albedotest` already reads them. One value, `g.age`, still drives all six weathering effects in `weathering.hlsli` through reveal thresholds, and the closed-form fog integral in `sky_fog.hlsli` serves both the scene and sky passes. In the wall follow-up, `PanelMap` carries sill and slab limits and `FacadeMetalSet` routes the same vertex data in the shader and in the focused CPU test. Snow (2026-12-19): the slush ring is one value, a linear distance ramp in the ground's `extra.y`. The shader shapes it per pixel, and the same HeightBlend against each surface's own height map serves banks, skirts, ledges and the canopy. Panel walls (claude-3): the road's asphalt scan is reused as the panels' crushed-stone facing (4-8 mm stones at 1.4 m, luminance only), and every scan calibrates itself from its own 1x1 mip, so no mean constant can drift when a scan is swapped. Windows (claude-3): one GOST 11214-86 section feeds the geometry (box, sashes, beads), the traced second pane in ShadeGlass (the 45 mm offset) and the real inner sash of every modelled room. The painted-wood scan gives the frame its colour, and its own chroma gives the peel mask and the crack mask. The painted-metal shader of the street track shades the new steel entrance doors. `review/windows/albedo_exact.py` measures any material over its own pixels, and the same peel_cdf.py pass that fits the peel's coverage curve also measures the crack mean.
+- **Shortcut:** avoided hand-tuning tints by eye per view, which breaks the moment a scan is swapped: the tint is now derived from the scan's measured linear mean and `albedotest` fails on any drift. Taken on purpose: one bark material for birch and linden alike (the shader cannot tell the species apart yet, contract request 6), a 60 degree field-of-view estimate for the bark's pixel footprint, and interior-mapped windows instead of geometry, which break at grazing angles up close. Unanchored noise streaks break where an opening has no ledge above it, and a stamped scan makes a second grid across the face. The new deposits run only below a physical source. Snow glints are a hashed facet per 2.5 mm cell, not a microfacet glint model. Where it breaks: under grazing light the sparkles are uniform in size, and the scan's own sparkle is not used. The wrap term is not wired, so a bank's shadow side is as dark as concrete. The facing is the road's stone used at a different scale, not a scan of a real 1-464 facing. Where it breaks: closer than about 0.5 m the stones keep asphalt's rounded, bitumen-dark shapes instead of crushed granite's angular chips. Windows: the second pane is traced analytically, not modelled, except in front of modelled rooms. Where it breaks: the traced inner sash is a flat-painted rectangle with no bead profile, so at grazing angles closer than about 1 m it lacks the beads' shadow lines. PVC uses only the low-frequency colour of a moulded-tank scan. Where it breaks: closer than about 0.3 m there is no extrusion striation at all, and the profile reads as smooth plastic. The glass reflects only the sky, not the block opposite, which is renderer-wide and handed to the coordinator.
+- **How did they:** the procedural birch bark keeps the configured albedo exactly at every distance, because each pattern layer has a known mean (lenticels 0.9595 in closed form, scars 0.9683 by a 600k-sample Monte Carlo of the shader's formula) and fades to it below a pixel; `albedotest` proves the data side (7 materials within 2 % of target, a planted texture swap fails at 18.2 %), and the bark costs +0.05 ms of scene pass in Director shot 0 (1.94 to 1.99 ms, two interleaved 5-run A/Bs of the same exe, 1600 x 900, RTX 5070) and nothing measurable elsewhere. `albedotest` also checks 1,393 neighbouring bays, both scan means, the 8% panel-tone range, the runoff bounds, and coverage of all four building metal scans. The snow ramp is linear beside a straight bank, so a 6 m ground triangle carries it exactly and only cells that need it are refined. This removed 70k ground triangles from the first version, and streettest §12 checks that no ramp lies past the reach. The painted-concrete scan (set 8) was found to be the cause of the polka dots, not the noise: its paint flakes repeat. The per-panel tone and soot are constants after the texture fetch, so the patchwork is identical from 2 m to 30 m and through every mip level, as the look gate requires (rounds 1-3; at most +0.120 ms). Windows: the peel threshold cuts a coarse-mip island field. Averaging that field before the threshold changes how much is bare (-8 % at 30 m), so far away the bare fraction blends to the scan's measured coverage curve C(t), the exact area mean of the near threshold (`peel_cdf.py`). The crack mask got the same treatment, blending to its measured mean `FrameCrackMean(t)` (-15 % fixed). To prove it, `albedo_exact.py` renders the view's debug albedo with the material forced to 0, 0.25, 0.5, 0.75 and 1. Each pixel's five outputs are its own response curve through exposure, tonemap, grade, vignette and grain, and the real output is inverted through it. A partly covered pixel shows f(c*k + (1-c)*other), so the matching level is the material's albedo whatever the coverage, and footprint cannot move it. Raw results on 9bd2646: wood 0.3989 / 0.4002 / 0.4046 and PVC 0.5546 / 0.5560 / 0.5617 at 2 / 10 / 30 m. My first screen-box measure had run through the post chain and blamed vignette-driven drift on the shading.
 
 ## References
 
@@ -650,3 +650,84 @@ above are ready for coordinator review.
 Task log for the coordinator
 
 - 2026-12-19 2:34 PM CT · codex · shading · round 8 aggregate candidate, short causal runoff and scanned building metal · 21/21 tests · max +0.148 ms GPU at 1600×900 · `docs/agent-reports/shading.md`
+
+## Windows (phase 2a, 2026-12-19, claude-3, branch `shading/windows`, landed by claude-2 at 9bd2646)
+
+Inventory rows 11 (frame, mullion), 12 (sash, fortochka), 13/33 (glass), 14 (boarded pane), 16 (PVC). Doors (21, 34)
+and stairwell windows (32) continue on the branch as a fresh problem.
+
+### References (credits)
+
+- GOST 11214-86, wooden windows and balcony doors with double glazing, drawing 12 (sections A1/Б1):
+  https://files.stroyinf.ru/Data1/3/3482/index.htm. Box 94 mm deep with a 55 mm face, two 42 mm sashes, a 12 mm rebate,
+  beads about 15 x 10 mm, panes about 45 mm apart. Notes in `review/walls3/windows_refs.md`.
+- Paint wear: File:Zniszczone okno domu przy ulicy 11 Listopada 24 w Tykocinie.jpg, Krzysztof Popławski, CC BY 4.0
+  (Tykocin, Poland; a log house, used for paint wear only, not the building type; downloaded with the owner's yes).
+  It shows peel caused by run-off: the bottom rail, the sill bead and the lower corners are stripped, the head keeps a
+  crazed grey film, and dirt is packed into the rebates.
+- Building context: Winter 1-464, File:Ramenskoye Mikhalevich street 27 2024-12, Artyom Svetlov, CC BY 4.0 (distance views).
+- White PVC albedo: Akbari, Berhe, Levinson et al., LBNL, "Aging and weathering of cool roofing membranes", Table 1:
+  white PVC 0.80 new, 0.55 median after 5-8 years (range 0.32-0.71), 0.71 rinsed,
+  https://escholarship.org/content/qt3qb8j3k7/qt3qb8j3k7.pdf. Target 0.62 (`[material.pvc_frame]`).
+- Weathered plywood: Ulay 2023, BioResources 18(3) 5325 (Scots pine L* 79 -> 61 after 9 months outdoors), and
+  doi 10.1080/20426445.2019.1569299 (greying with mould). Target 0.24 (`[material.plywood]`). Set 16 is fresh plywood
+  (b/r 0.26), so the tint greys it.
+- PVC close reference: none held. Searches of Commons (English, German, Czech; Vinyl window frames, Windows in Saint
+  Petersburg) found no exterior close view of a PVC refit on a panel block. PVC stays "converging, pending reference".
+
+### What changed
+
+- Geometry: paired-sash GOST joinery (box, stepped sashes, beads, fortochka), with faces that can never be seen culled.
+  Real inner sash and pane in front of every modelled room. JoinerySeed picks the paint (86 % white, 9 % brown, 5 %
+  stripped). PVC refits are decided in block_gen (`FacadeSlot::pvc`), with no wooden box behind them:
+  - 75 % one fixed pane plus one tilt-turn sash, which laps 8 mm and stands 12 mm proud;
+  - a 6 mm EPDM gasket (geometry);
+  - a frame run 1 cm into the reveal;
+  - a steel drip sill with a drip edge.
+  facade_life's `kSkipBack` bug (it dropped the outward face of 19 boxes, main included) is fixed.
+- Shading: frames on set 14. Peel islands come from the scan's chroma (paint -0.04, wood 0.33) at mip 6, and real
+  exposure sets the amount (run-off, up-facing faces, shelter under the head and in the reveal, repaint age). The film
+  is crazed with the scan's own crack texels and dirt is packed in by baked AO. Far away, the bare and crack fractions
+  blend to their measured means. PVC uses set 15's low-frequency colour only, plus UV yellowing and grey AO grime.
+  Snow settles on the drip sill.
+- Glass (interior track, `[interior]` commits): the inner sash and second pane are traced with true parallax. Set-21
+  grime gives a margin at the beads, the reflection is dimmed by at most 12 % and blurred, and scatter is strongest at
+  grazing angles. The inner pane's dust shifts against the outer pane's grime.
+- Contract hooks (`[coordinator] hook:`): MAT_PVC_FRAME 27, MAT_PLYWOOD 28, MAT_COUNT 29, and the scene.hlsl dispatch.
+
+### Measurements
+
+- Raw albedo over each material's own pixels (`review/windows/albedo_exact.py`, one window head-on, 9bd2646):
+
+  | material   | 2 m    | 10 m   | 30 m   |
+  |------------|--------|--------|--------|
+  | wood frame | 0.3989 | 0.4002 | 0.4046 |
+  | PVC        | 0.5546 | 0.5560 | 0.5617 |
+
+  Both are within 1.4 %. PVC sits inside the cited 0.50-0.75 and on the LBNL 5-8-year median of 0.55.
+- GPU at 1600x900 vs main 926ce21 (perfab, 5 interleaved runs, round 3):
+
+  | view              | ms     |
+  |-------------------|--------|
+  | win_up            | +0.095 |
+  | win_right         | +0.030 |
+  | wall_10m          | +0.080 |
+  | wall_30m          | +0.068 |
+  | street_overview   | +0.069 |
+  | entrance_approach | +0.000 |
+
+  Budget +0.3 ms. The coordinator re-times the rebased build before landing.
+- BuildScene: generate + AO within +0.18 s of main in 3 interleaved runs (totals are noisy on this machine). Blocks
+  +72.6k vertices (+11 %) after culling.
+- run_tests 24/24. albedotest: 9 materials, 0 failures.
+
+### Giveaways left
+
+- PVC: pending a close reference photo (owner). The gasket grime is faint at 0.9 m; check it against the photo.
+- Glass reflects only the sky, not the opposite block (renderer-wide; the coordinator's task, perhaps PPR on facades).
+- Doors (rows 21, 34) and stairwell windows (32): next, on `shading/windows`.
+
+### Restart point (windows)
+
+Landed at 9bd2646. Door work continues in `../stalwart-windows` on `shading/windows` (EntranceDoor in block_gen, round
+d1 rendered at `review/shading/sidebyside/windows/claude-d1/`). Task note: `handoff/live/TASK-shading-windows.md`.

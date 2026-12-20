@@ -33,6 +33,9 @@ static const float  STAIR_TUBE_I      = 3.0;
 static const float3 STAIR_TUBE_COL    = float3(0.74, 1.0, 0.84);
 static const float3 GLASS_TRANSMIT    = float3(0.80, 0.86, 0.83);
 static const float  CURTAIN_Z         = 0.10;   // curtain plane behind the glass (m)
+static const float  INNER_PANE_Z      = 0.045;  // paired sashes: inner pane behind the outer (GOST 11214-86; block_gen WindowJoinery)
+static const float3 INNER_SASH_PAINT  = float3(0.56, 0.55, 0.50); // aged white alkyd enamel on the inner sash
+static const float  GLASS_GRIME_TILE  = 0.9;    // [textures] set21 (SurfaceImperfections008) tile on the glass (m)
 
 float3 Fade(float3 c, float amount) { return lerp(c, Luma(c).xxx, amount); }
 
@@ -545,6 +548,22 @@ float3 CurtainColor(float seed, out float sheer)
 }
 
 // Full glass shading: reflection (through ShadeLit with a glass surface) + interior.
+// The paired window's inner sash, traced. Panes from block_gen carry pane-local uv and their size as a negative
+// panelSize. The inner sash is the outer one's twin, 45 mm further in, so its opening is the same rectangle: the
+// view ray, carried to that plane, lands on the inner bead and stile wherever it leaves the rectangle. That gives
+// true parallax (the inner bars slide out from behind the outer ones as the view turns) at any distance, with no
+// geometry. Returns the sash coverage (0..1), filtered over the pixel footprint on the inner plane.
+float GlassInnerSash(PixelIn pin, float3 dir, float pixelM)
+{
+    if (pin.panelSize.x >= 0.0) return 0.0;
+    float2 size = -pin.panelSize;
+    float2 q = pin.uv + dir.xy * (INNER_PANE_Z / dir.z);
+    float2 outside2 = max(-q, q - size);
+    float outside = max(outside2.x, outside2.y);
+    float fp = pixelM * (1.0 + INNER_PANE_Z / max(dir.z, 0.2)) + 1e-4;
+    return saturate(outside / fp + 0.5);
+}
+
 float3 ShadeGlass(PixelIn pin, float3 V, float sunShadow)
 {
     float4 w = pin.windowRect;
@@ -565,17 +584,29 @@ float3 ShadeGlass(PixelIn pin, float3 V, float sunShadow)
     }
 
     // Flat glass (the owner disliked the drawn-glass ripple: it made reflections and rooms wobble).
-    float sd = pin.seed * 57.0;
     float3 Nw = pin.Ng;
     // Size of one screen pixel on the glass, in metres: detail finer than this is faded to its
     // average, so curtain folds, lace and room detail don't turn into shimmering moire at a distance.
     float camDist = length(pin.wpos - g.cameraPos);
     float pixelM = camDist * (1.0 / max(g.screenSize.y, 1.0));
 
-    // Reflection: dielectric, near-mirror. Also catches lamp highlights and the sun.
+    // Grime on the outer pane: set 21's dust and smear mask, plus the margin a window collects at its beads, heaviest
+    // on the bottom where rain dries (wooden_window_peeling_paint.jpg). Pane-local uv on block_gen's panes (the margin
+    // needs the pane's edges), planar metres elsewhere. Each window is cleaned on its own schedule.
+    bool paired = pin.panelSize.x < 0.0;
+    float2 paneSize = paired ? -pin.panelSize : 1e3;
+    float2 gq = pin.uv;
+    float edge = min(min(gq.x, paneSize.x - gq.x), paneSize.y - gq.y);
+    float margin = paired ? max(exp(-max(gq.y, 0.0) / 0.05), 0.5 * exp(-max(edge, 0.0) / 0.02)) : 0.0;
+    float cleaned = lerp(0.35, 1.0, HashF(pin.seed + 0.77));
+    float grime = saturate(TexSetHeight(TEXSET_GLASS_GRIME, gq / GLASS_GRIME_TILE + pin.seed * 7.0) * 0.45 + 0.45 * margin)
+                * cleaned;
+
+    // Reflection: dielectric, near-mirror, blurred and dimmed where the glass is dirty. Also catches lamp highlights
+    // and the sun.
     Surface gs = DefaultSurface();
-    gs.albedo = 0.0; gs.rough = 0.05; gs.f0 = 0.04; gs.N = Nw; gs.occl = pin.ao;
-    float3 refl = ShadeLit(gs, pin.wpos, pin.Ng, V, sunShadow);
+    gs.albedo = 0.0; gs.rough = lerp(0.05, 0.30, grime); gs.f0 = 0.04; gs.N = Nw; gs.occl = pin.ao;
+    float3 refl = ShadeLit(gs, pin.wpos, pin.Ng, V, sunShadow) * (1.0 - 0.12 * grime);
 
     // Interior ray in room space (x along T, y along B, z into the room).
     float3 dirW = -V;
@@ -669,9 +700,21 @@ float3 ShadeGlass(PixelIn pin, float3 V, float sunShadow)
         interior = interior * (1.0 - saturate(cov)) + sillCol;   // sillCol is premultiplied by coverage
     }
 
+    // Paired sashes: the room is seen through a second pane, the inner sash's bars cross it (dark against a lit
+    // room, a dim painted frame by day, lit only by daylight through the outer pane), and the inner pane adds its
+    // own reflection, which reaches the eye through the outer pane twice.
+    float innerCov = GlassInnerSash(pin, dir, pixelM);
+    float3 sashRad = INNER_SASH_PAINT * skyAmb * 0.55 * GLASS_TRANSMIT;
+    // dust on the inner pane, carried to its plane like the sash, so it shifts against the outer pane's grime
+    float2 iq = gq + dir.xy * (INNER_PANE_Z / dir.z);
+    float innerDust = paired ? TexSetHeight(TEXSET_GLASS_GRIME, iq / GLASS_GRIME_TILE + pin.seed * 7.0 + 0.5) * cleaned : 0.0;
+    interior = paired ? lerp(interior * GLASS_TRANSMIT * (1.0 - 0.25 * innerDust) + skyAmb * 0.03 * innerDust,
+                             sashRad, innerCov) : interior;
+    refl += paired ? refl * GLASS_TRANSMIT * GLASS_TRANSMIT * (1.0 - innerCov) : 0.0;
+
     float NoV = saturate(dot(Nw, V));
     float F = 0.04 + 0.96 * pow(1.0 - NoV, 5.0);
-    float3 dust = skyAmb * 0.025 * (0.6 + 0.4 * VNoise(p * 4.0 + sd));
+    float3 dust = skyAmb * (0.012 + 0.03 * grime) * (1.0 + 3.0 * (1.0 - NoV) * (1.0 - NoV));   // forward scatter off the film, strongest at grazing
     return refl + (1.0 - F) * GLASS_TRANSMIT * interior + dust;
 }
 

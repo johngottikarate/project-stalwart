@@ -8,6 +8,7 @@
 #include "geometry/interior_plan.h"
 #include "geometry/slab_shade.h"
 #include <algorithm>
+#include <cstring>
 #include <cstdio>
 
 namespace sw::geo {
@@ -15,6 +16,39 @@ namespace {
 
 constexpr float kSealDepth = 0.015f; // sealant strip behind the panel faces
 constexpr V3 kUp{0, 1, 0};
+
+// ---- mirror of shaders/noise.hlsli HashF (also in facade_life.cpp and scenery_life.cpp: one shared header is a
+// follow-up for the coordinator), so a window's joinery seed can be picked for its paint colour in ShadeFrame:
+// HashF(seed + 0.123) < 0.5 white enamel, < 0.82 brown, else bare grey wood.
+uint32_t JoineryHashU(uint32_t x)
+{
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+float JoineryHashF(float s)
+{
+    uint32_t u;
+    std::memcpy(&u, &s, sizeof(u));
+    return static_cast<float>(JoineryHashU(u * 747796405u + 2891336453u) >> 8) * (1.0f / 16777216.0f);
+}
+// Flats' own wooden windows: nearly all white enamel (review/walls3/windows_refs.md, the 1-464 photo), a few brown,
+// a few stripped to grey wood. Deterministic per window key.
+float JoinerySeed(uint64_t key)
+{
+    const float u = static_cast<float>((key * 0x9e3779b97f4a7c15ull) >> 40) * (1.0f / 16777216.0f);
+    const int want = u < 0.86f ? 0 : (u < 0.95f ? 1 : 2);
+    for (uint32_t i = 0; i < 64; ++i)
+    {
+        const float s = static_cast<float>(JoineryHashU(static_cast<uint32_t>(key) ^ (i * 0x9e3779b9u)) >> 8) * (1.0f / 16777216.0f);
+        const float k = JoineryHashF(s + 0.123f);
+        if ((want == 0 && k < 0.5f) || (want == 1 && k >= 0.5f && k < 0.82f) || (want == 2 && k >= 0.82f)) return s;
+    }
+    return 0.25f;
+}
 
 struct Wall
 {
@@ -47,6 +81,7 @@ public:
         sections_ = std::max(1, cfg.Int(sec, "sections", 4));
         bps_ = std::max(1, cfg.Int(sec, "bays_per_section", 6));
         W_ = std::max(2.0f, cfg.Num(sec, "panel_width", 3.0f));
+        pvcChance_ = cfg.Num("facade_life", "pvc_window_chance", 0.22f);   // decided here: a PVC window has no GOST box
         D_ = std::max(6.0f, cfg.Num(sec, "depth", 12.0f));
         plinth_ = cfg.Num(sec, "plinth_height", 1.2f);
         ph_ = cfg.Num(sec, "parapet_height", 0.9f);
@@ -131,6 +166,7 @@ private:
     float facing_;
     int floors_, sections_, bps_, nb_;
     float fh_, W_, D_, plinth_, ph_, sw_, Ld_, L_, Htop_;
+    float pvcChance_ = 0.22f;
     std::vector<int> pattern_;
     float glazedChance_, litChance_, curtainChance_;
     int stairBay_;
@@ -262,64 +298,120 @@ private:
         b_.material = m;
     }
 
-    // Frame member parallel to the facade (back face omitted).
-    void Bar(const Wall& w, float u0, float v0, float u1, float v1, float d0, float d1)
+    // Frame member parallel to the facade (back face omitted). keep: which side faces to emit (SIDE_*); a side
+    // that butts against the reveal or a neighbouring member is never seen, so joinery keeps only its open edges.
+    enum : uint32_t { SIDE_L = 1, SIDE_R = 2, SIDE_B = 4, SIDE_T = 8, SIDE_ALL = 15 };
+    void Bar(const Wall& w, float u0, float v0, float u1, float v1, float d0, float d1, uint32_t keep = SIDE_ALL)
     {
         if (u1 - u0 < 1e-4f || v1 - v0 < 1e-4f) return;
         float mc = b_.maxCell;
         b_.maxCell = 1.6f; // thin joinery does not need fine AO cells
-        b_.Box(At(w, u0, v0, d0), At(w, u1, v1, d1), FaceBitOf(-w.N));
+        uint32_t skip = FaceBitOf(-w.N);
+        if (!(keep & SIDE_L)) skip |= FaceBitOf(-w.R);
+        if (!(keep & SIDE_R)) skip |= FaceBitOf(w.R);
+        if (!(keep & SIDE_B)) skip |= FaceBitOf(-kUp);
+        if (!(keep & SIDE_T)) skip |= FaceBitOf(kUp);
+        b_.Box(At(w, u0, v0, d0), At(w, u1, v1, d1), skip);
         b_.maxCell = mc;
     }
 
+    // A glass pane. Each pane's vertices carry pane-local uv (m from its lower-left) and its size as a negative
+    // panelSize: ShadeGlass traces the paired window's inner sash against that rectangle (interior.hlsli,
+    // GlassInnerSash). Glass never reads panelSize otherwise; the sign marks the encoding.
     void Pane(const Wall& w, float u0, float v0, float u1, float v1, float d, uint32_t glassFlags, bool plywood)
     {
         if (u1 - u0 < 1e-3f || v1 - v0 < 1e-3f) return;
         uint32_t m = b_.material, f = b_.flags;
-        b_.material = plywood ? MAT_FRAME : MAT_GLASS;
+        b_.material = plywood ? MAT_PLYWOOD : MAT_GLASS;
         b_.flags = plywood ? (glassFlags & VF_LOGGIA) : (glassFlags | VF_NO_SNOW);
+        std::vector<Vertex>& vs = b_.mesh().vertices;
+        const size_t first = vs.size();
         b_.Rect(At(w, u0, v0, d), At(w, u1, v1, d), w.N);
+        if (!plywood && vs.size() > first)
+        {
+            float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f};
+            for (size_t i = first; i < vs.size(); ++i)
+                for (int k = 0; k < 2; ++k)
+                {
+                    const float c = k == 0 ? vs[i].uv.x : vs[i].uv.y;
+                    lo[k] = std::min(lo[k], c);
+                    hi[k] = std::max(hi[k], c);
+                }
+            for (size_t i = first; i < vs.size(); ++i)
+            {
+                vs[i].uv = {vs[i].uv.x - lo[0], vs[i].uv.y - lo[1]};
+                vs[i].panelSize = {-(hi[0] - lo[0]), -(hi[1] - lo[1])};
+            }
+        }
         b_.material = m;
         b_.flags = f;
     }
 
-    // Painted wooden window: frame, centre mullion, equal sashes, a top-hung vent (fortochka) on one sash.
+    // Painted wooden window with paired sashes (GOST 11214-86, type S, drawing 12): a 94 mm deep box of 55 mm
+    // face, a centre mullion, and on each side a 42 mm sash stepped 14 mm behind the box face, its glass held
+    // by 15 x 10 mm beads. The inner sash and pane sit 45 mm further in; ShadeGlass traces them (GlassInnerSash),
+    // except in front of the modelled rooms (VF_REAL_INTERIOR, the hero flat's and its neighbours'), whose panes are
+    // drawn transparent over the room and so get a real inner sash and pane.
+    // One side carries a top-hung fortochka in the upper part of its sash.
     void WindowJoinery(const Wall& w, const UVRect& o, float dF, const Flat& fl, uint64_t key, uint32_t extraFlags)
     {
         b_.facade = false;
         b_.material = MAT_FRAME;
         b_.flags = extraFlags;
-        b_.seed = fl.seed;
-        const float ft = 0.065f, fd = 0.07f, mw = 0.04f;
-        Bar(w, o.u0, o.v0, o.u0 + ft, o.v1, dF, dF + fd);
-        Bar(w, o.u1 - ft, o.v0, o.u1, o.v1, dF, dF + fd);
-        Bar(w, o.u0 + ft, o.v0, o.u1 - ft, o.v0 + ft, dF, dF + fd);
-        Bar(w, o.u0 + ft, o.v1 - ft, o.u1 - ft, o.v1, dF, dF + fd);
+        b_.seed = JoinerySeed(key);
+        const float bf = 0.055f, bd = 0.094f, mw = 0.0275f;          // box face, box depth, half mullion
+        const float sw = 0.048f, s0 = dF + 0.014f, s1 = s0 + 0.042f;  // sash stile face, sash front/back
+        const float gz = s0 + 0.022f, bw = 0.010f, bz = 0.015f;        // glass plane, bead face, bead depth
+        const float inner = 0.045f;                                    // inner sash/pane behind the outer
+        Bar(w, o.u0, o.v0, o.u0 + bf, o.v1, dF, dF + bd, SIDE_R);
+        Bar(w, o.u1 - bf, o.v0, o.u1, o.v1, dF, dF + bd, SIDE_L);
+        Bar(w, o.u0 + bf, o.v0, o.u1 - bf, o.v0 + bf, dF, dF + bd, SIDE_T);
+        Bar(w, o.u0 + bf, o.v1 - bf, o.u1 - bf, o.v1, dF, dF + bd, SIDE_B);
         float mid = 0.5f * (o.u0 + o.u1);
-        Bar(w, mid - mw, o.v0 + ft, mid + mw, o.v1 - ft, dF - 0.006f, dF + fd);
+        Bar(w, mid - mw, o.v0 + bf, mid + mw, o.v1 - bf, dF, dF + bd, SIDE_L | SIDE_R);
         const bool hasVent = (o.v1 - o.v0) > 1.0f;
         const int ventSide = H(key, 7) < 0.5f ? 0 : 1;
-        const float gd = dF + 0.035f;
-        const uint32_t gf = fl.glassFlags | extraFlags;
-        for (int side = 0; side < 2; ++side)
+        uint32_t gf = fl.glassFlags | extraFlags;   // the inner layer adds VF_INNER_PANE
+        // A sash ring of stiles inside [a0,a1]x[b0,b1] (front f0, back f1), its beads, and the glass at depth g.
+        // Only the open edges are emitted; `proud` keeps the outer edges too (the fortochka stands 4 mm out).
+        auto glazed = [&](float a0, float b0, float a1, float b1, float f0, float f1, float g, float stile, bool proud)
         {
-            float su0 = side == 0 ? o.u0 + ft : mid + mw;
-            float su1 = side == 0 ? mid - mw : o.u1 - ft;
-            if (hasVent && side == ventSide)
+            const uint32_t o = proud ? SIDE_ALL : 0u;
+            Bar(w, a0, b0, a0 + stile, b1, f0, f1, SIDE_R | (o & SIDE_L) | (o & (SIDE_B | SIDE_T)));
+            Bar(w, a1 - stile, b0, a1, b1, f0, f1, SIDE_L | (o & SIDE_R) | (o & (SIDE_B | SIDE_T)));
+            Bar(w, a0 + stile, b0, a1 - stile, b0 + stile, f0, f1, SIDE_T | (o & SIDE_B));
+            Bar(w, a0 + stile, b1 - stile, a1 - stile, b1, f0, f1, SIDE_B | (o & SIDE_T));
+            const float i0 = a0 + stile, i1 = a1 - stile, j0 = b0 + stile, j1 = b1 - stile;
+            Bar(w, i0, j0, i0 + bw, j1, g - bz, g, SIDE_R);
+            Bar(w, i1 - bw, j0, i1, j1, g - bz, g, SIDE_L);
+            Bar(w, i0 + bw, j0, i1 - bw, j0 + bw, g - bz, g, SIDE_T);
+            Bar(w, i0 + bw, j1 - bw, i1 - bw, j1, g - bz, g, SIDE_B);
+            Pane(w, i0 + bw, j0 + bw, i1 - bw, j1 - bw, g, gf, false);
+        };
+        const bool modelled = (fl.glassFlags & VF_REAL_INTERIOR) != 0u;
+        for (int layer = 0; layer < (modelled ? 2 : 1); ++layer)
+        {
+            const float dz = layer * inner;
+            gf = fl.glassFlags | extraFlags | (layer ? VF_INNER_PANE : 0u);
+            for (int side = 0; side < 2; ++side)
             {
-                const float ventH = 0.42f, vr = 0.035f;
-                float tv0 = o.v1 - ft - ventH - 0.05f, tv1 = tv0 + 0.05f;
-                Bar(w, su0, tv0, su1, tv1, dF, dF + fd);
-                float vd0 = dF - 0.012f, vd1 = dF + 0.03f;
-                Bar(w, su0, tv1, su0 + vr, o.v1 - ft, vd0, vd1);
-                Bar(w, su1 - vr, tv1, su1, o.v1 - ft, vd0, vd1);
-                Bar(w, su0 + vr, tv1, su1 - vr, tv1 + vr, vd0, vd1);
-                Bar(w, su0 + vr, o.v1 - ft - vr, su1 - vr, o.v1 - ft, vd0, vd1);
-                Pane(w, su0, o.v0 + ft, su1, tv0, gd, gf, false);
-                Pane(w, su0 + vr, tv1 + vr, su1 - vr, o.v1 - ft - vr, vd0 + 0.02f, gf, false);
+                float a0 = side == 0 ? o.u0 + bf : mid + mw;
+                float a1 = side == 0 ? mid - mw : o.u1 - bf;
+                float b0 = o.v0 + bf, b1 = o.v1 - bf;
+                if (hasVent && side == ventSide)
+                {
+                    // The sash is split by a transom rail (the lower ring's top stile); the fortochka is its own
+                    // small sash above it, 4 mm proud of the sash.
+                    const float ventH = 0.42f, tr = b1 - sw - ventH;
+                    glazed(a0, b0, a1, tr, s0 + dz, s1 + dz, gz + dz, sw, false);
+                    Bar(w, a0, tr, a0 + sw, b1, s0 + dz, s1 + dz, SIDE_R);
+                    Bar(w, a1 - sw, tr, a1, b1, s0 + dz, s1 + dz, SIDE_L);
+                    Bar(w, a0 + sw, b1 - sw, a1 - sw, b1, s0 + dz, s1 + dz, SIDE_B);
+                    glazed(a0 + sw, tr, a1 - sw, b1 - sw, s0 - 0.004f + dz, s0 + 0.036f + dz, gz - 0.002f + dz, 0.036f, true);
+                }
+                else
+                    glazed(a0, b0, a1, b1, s0 + dz, s1 + dz, gz + dz, sw, false);
             }
-            else
-                Pane(w, su0, o.v0 + ft, su1, o.v1 - ft, gd, gf, false);
         }
     }
 
@@ -366,7 +458,10 @@ private:
         PanelSlab(w, u0, v0, W_, fh_, {o});
         Reveal(w, o, 0.0f, 0.22f);
         Sill(w, o, 0.0f);
-        WindowJoinery(w, o, 0.12f, fl, key, 0);
+        // A PVC replacement takes out the whole wooden box (facade_life fits the PVC window), so its opening gets no
+        // joinery. Never the hero window or the modelled rooms' windows.
+        bool pvc = !fl.hero && (fl.glassFlags & VF_REAL_INTERIOR) == 0u && H(key, 0x5CC) < pvcChance_;
+        if (!pvc) WindowJoinery(w, o, 0.12f, fl, key, 0);
         if (fl.hero) AddMarker("hero_window", At(w, 0.5f * (o.u0 + o.u1), 0.5f * (o.v0 + o.v1), 0.155f), w.N);
         if (FacadeSlot* s = NewSlot(FacadeSlot::kWindow, w, u0, v0, W_, fh_, o, 0.0f))
         {
@@ -375,6 +470,7 @@ private:
             s->lit = (fl.glassFlags & VF_GLASS_LIT) != 0;
             s->curtain = (fl.glassFlags & VF_CURTAIN) != 0;
             s->hero = fl.hero;
+            s->pvc = pvc;
         }
         ResetState();
     }

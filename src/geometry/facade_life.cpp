@@ -24,8 +24,10 @@ constexpr float kGap = 0.012f; // clearance between attached objects and the con
 
 // OBox-style skip bits for CellBox (axes x = right, y = up, z = depth into the wall).
 constexpr uint32_t kSkipLeft = 1u << 0, kSkipRight = 1u << 1, kSkipBottom = 1u << 2, kSkipTop = 1u << 3;
-constexpr uint32_t kSkipBack = 1u << 5;  // the face toward the wall (normal = -outward)
-constexpr uint32_t kSkipFront = 1u << 4; // the outward face
+// CellBox's z axis is s.normal (outward) while d runs into the wall, so OBox's bit 4 (-z) is the face toward the wall
+// and bit 5 (+z) the outward face. These two were swapped until 2026-12-19: every kSkipBack box lost its front face.
+constexpr uint32_t kSkipBack = 1u << 4;  // the face toward the wall (normal = -outward)
+constexpr uint32_t kSkipFront = 1u << 5; // the outward face
 
 // ---- mirror of shaders/noise.hlsli HashF, so MAT_FRAME seeds can be picked for a paint colour ----
 uint32_t ShaderHashU(uint32_t x)
@@ -105,7 +107,6 @@ public:
         aim_ = Normalize(V3{aim.x, aim.y, aim.z});
         acUnits_ = cfg.Int(s, "ac_units", 5);
         boxes_ = cfg.Int(s, "flower_boxes", 14);
-        pvcChance_ = cfg.Num(s, "pvc_window_chance", 0.22f);
         antennas_ = cfg.Int(s, "roof_antennas", 5);
         cables_ = cfg.Int(s, "cables", 5);
     }
@@ -153,7 +154,7 @@ private:
     std::vector<LaundryLine>* lines_;
     Rng rng_;
     uint64_t seed_ = 1972;
-    float glazeChance_, laundryChance_, pvcChance_;
+    float glazeChance_, laundryChance_;
     int outsideLines_, rugs_, dishes_, acUnits_, boxes_, antennas_, cables_;
     V3 aim_;
     const std::vector<BlockInfo>* blocks_ = nullptr;
@@ -415,7 +416,7 @@ private:
             }
             float mid = transom ? ty : hi;
             bool ply = rr.Chance(fam == 1 ? 0.12f : 0.03f);
-            Mat(ply ? MAT_FRAME : MAT_GLASS, ply ? FrameSeed(rr, kBareWood) : s.flatSeed, ply ? VF_LOGGIA : gflags);
+            Mat(ply ? MAT_PLYWOOD : MAT_GLASS, ply ? FrameSeed(rr, kBareWood) : s.flatSeed, ply ? VF_LOGGIA : gflags);
             if (!ply) b_.panel = &pm;
             CellPane(s, a, lo, c, mid, gd);
             b_.panel = nullptr;
@@ -934,53 +935,72 @@ private:
     // ------------------------------------------------------------------ PVC replacement windows
     void PvcWindows()
     {
+        // block_gen decided which openings were refitted (FacadeSlot::pvc) and left them without the wooden box.
+        // The usual Russian refit of a 1.5 m opening is one fixed pane and one tilt-turn sash with its handle on the
+        // meeting side; a quarter get two sashes. Every pane sits in a black EPDM gasket.
         for (SlotRef r : windows_)
         {
             const FacadeSlot& s = S(r);
-            if (s.hero || H(r, 50) >= pvcChance_) continue;
+            if (!s.pvc) continue;
             Rng rr(HashU(seed_, 51, Key(r)));
             float seed = FrameSeed(rr, rr.Chance(0.85f) ? kWhite : kBrown);
-            const float ft = 0.06f, d0 = 0.045f, d1 = 0.105f, st = 0.055f;
-            float x0 = s.x0 + 0.005f, x1 = s.x1 - 0.005f, y0 = s.y0 + 0.005f, y1 = s.y1 - 0.005f;
-            Mat(MAT_FRAME, seed, 0);
+            const float ft = 0.06f, d0 = 0.045f, d1 = 0.105f, st = 0.055f, gw = 0.006f;
+            // The frame runs 1 cm into the reveal at the jambs and head, as the foam and trim close that joint: a
+            // 5 mm gap read as a dashed sliver at every distance. The bottom rail sits on the sill.
+            float x0 = s.x0 - 0.01f, x1 = s.x1 + 0.01f, y0 = s.y0 + 0.005f, y1 = s.y1 + 0.01f;
+            PanelMap pm = SlotPanel(s, s.x0, s.y0, s.x1, s.y1);
+            // Mat() clears the panel map; frames keep it (their shading needs the opening, for sill yellowing).
+            auto MatP = [&](uint32_t m, float sd, uint32_t fl) { Mat(m, sd, fl); b_.panel = &pm; };
+            MatP(MAT_PVC_FRAME, seed, 0);
             CellBox(s, x0, y0, d0, x0 + ft, y1, d1, kSkipLeft | kSkipBack);
             CellBox(s, x1 - ft, y0, d0, x1, y1, d1, kSkipRight | kSkipBack);
             CellBox(s, x0 + ft, y0, d0, x1 - ft, y0 + ft, d1, kSkipBottom | kSkipBack);
             CellBox(s, x0 + ft, y1 - ft, d0, x1 - ft, y1, d1, kSkipTop | kSkipBack);
-            // Layout: fixed pane + tilt-turn sash (one third / two thirds), or two equal sashes.
-            float split = rr.Chance(0.5f) ? x0 + (x1 - x0) * (rr.Chance(0.5f) ? 0.38f : 0.62f) : 0.5f * (x0 + x1);
+            bool twoSash = rr.Chance(0.25f);
+            int sashSide = rr.Chance(0.5f) ? 1 : 0;
+            float split = twoSash ? 0.5f * (x0 + x1) : x0 + (x1 - x0) * (rr.Chance(0.5f) ? 0.45f : 0.55f);
             CellBox(s, split - 0.035f, y0 + ft, d0 - 0.004f, split + 0.035f, y1 - ft, d1, kSkipBack);
-            PanelMap pm = SlotPanel(s, s.x0, s.y0, s.x1, s.y1);
             uint32_t gf = VF_NO_SNOW | (s.lit ? VF_GLASS_LIT : 0u) | (s.curtain ? VF_CURTAIN : 0u);
             const float gd = 0.08f;
             for (int side = 0; side < 2; ++side)
             {
                 float a = side == 0 ? x0 + ft : split + 0.035f, c = side == 0 ? split - 0.035f : x1 - ft;
-                bool sash = side == 1 || rr.Chance(0.5f);
+                bool sash = twoSash || side == sashSide;
                 float ia = a, ic = c, iy0 = y0 + ft, iy1 = y1 - ft;
+                float gz = gd;   // the pane's depth (a sash holds it nearer the front)
+                MatP(MAT_PVC_FRAME, seed, 0);
                 if (sash)
                 {
-                    Mat(MAT_FRAME, seed, 0);
-                    CellBox(s, a, iy0, d0 - 0.006f, a + st, iy1, d0 + 0.04f, kSkipBack);
-                    CellBox(s, c - st, iy0, d0 - 0.006f, c, iy1, d0 + 0.04f, kSkipBack);
-                    CellBox(s, a + st, iy0, d0 - 0.006f, c - st, iy0 + st, d0 + 0.04f, kSkipBack);
-                    CellBox(s, a + st, iy1 - st, d0 - 0.006f, c - st, iy1, d0 + 0.04f, kSkipBack);
-                    // handle
+                    // A tilt-turn sash laps 8 mm over the frame and mullion and stands 12 mm proud of them, so its
+                    // outline is a step edge with a shadow under it (a flush 2 mm step read as a dashed sliver).
+                    const float lap = 0.008f, sf = d0 - 0.016f;
+                    float la = a - lap, lc = c + lap, ly0 = iy0 - lap, ly1 = iy1 + lap;
+                    CellBox(s, la, ly0, sf, a + st, ly1, d0 + 0.04f, kSkipBack);
+                    CellBox(s, c - st, ly0, sf, lc, ly1, d0 + 0.04f, kSkipBack);
+                    CellBox(s, a + st, ly0, sf, c - st, iy0 + st, d0 + 0.04f, kSkipBack);
+                    CellBox(s, a + st, iy1 - st, sf, c - st, ly1, d0 + 0.04f, kSkipBack);
+                    // handle on the meeting side, at mid height (tilt-turn)
                     float hx = side == 1 ? a + st * 0.5f : c - st * 0.5f;
-                    CellBox(s, hx - 0.01f, 0.5f * (iy0 + iy1) - 0.07f, d0 - 0.03f, hx + 0.01f, 0.5f * (iy0 + iy1) + 0.02f, d0 - 0.006f, kSkipBack);
+                    CellBox(s, hx - 0.01f, 0.5f * (iy0 + iy1) - 0.07f, sf - 0.024f, hx + 0.01f, 0.5f * (iy0 + iy1) + 0.02f, sf, kSkipBack);
                     ia += st;
                     ic -= st;
                     iy0 += st;
                     iy1 -= st;
                 }
-                Mat(MAT_GLASS, s.flatSeed, gf);
-                b_.panel = &pm;
-                CellPane(s, ia, iy0, ic, iy1, gd);
-                b_.panel = nullptr;
+                // EPDM gasket: a 6 mm black lip on the pane's face, all round (sealant material: dark, a little glossy).
+                MatP(MAT_SEALANT, seed, VF_NO_SNOW);
+                const float g0 = gz - 0.004f;
+                CellBox(s, ia, iy0, g0, ia + gw, iy1, gz, kSkipBack);
+                CellBox(s, ic - gw, iy0, g0, ic, iy1, gz, kSkipBack);
+                CellBox(s, ia + gw, iy0, g0, ic - gw, iy0 + gw, gz, kSkipBack);
+                CellBox(s, ia + gw, iy1 - gw, g0, ic - gw, iy1, gz, kSkipBack);
+                MatP(MAT_GLASS, s.flatSeed, gf);
+                CellPane(s, ia, iy0, ic, iy1, gz);
             }
-            // New pressed-steel drip sill over the old concrete one.
-            Mat(MAT_FRAME, seed, 0);
+            // New white powder-coated steel drip sill over the old concrete one (the PVC white, no wood grain).
+            Mat(MAT_PVC_FRAME, seed, 0);
             CellBox(s, s.x0 - 0.03f, s.y0 + kGap, -0.1f, s.x1 + 0.03f, s.y0 + kGap + 0.008f, 0.04f);
+            CellBox(s, s.x0 - 0.03f, s.y0 + kGap - 0.02f, -0.1f, s.x1 + 0.03f, s.y0 + kGap, -0.094f, kSkipTop);   // drip edge
             UseOf(r) |= U_REVEAL;
             ++st_.pvc;
         }
@@ -1027,7 +1047,7 @@ private:
         float front = dBack - dep;
         bool plastic = rr.Chance(0.5f);
         float seed = plastic ? FrameSeed(rr, kWhite) : FrameSeed(rr, rr.Chance(0.6f) ? kBrown : kBareWood);
-        Mat(MAT_FRAME, seed, 0);
+        Mat(plastic ? MAT_PVC_FRAME : MAT_FRAME, seed, 0);
         CellBox(s, x0, y, front, x1, y + h, dBack, kSkipTop);
         // Inner walls and the soil, 2.5 cm below the rim.
         float ys = y + h - 0.025f;
