@@ -128,7 +128,7 @@ const char* MaterialName(uint32_t m)
     static const char* names[] = {"panel",  "concrete", "sealant", "glass",    "frame",   "rust_metal", "roof",
                                   "asphalt", "bark",    "lamp",    "dirt",     "statue",  "paving",     "cloth",
                                   "plaster", "wallpaper", "tile",  "flooring", "wood",    "enamel",     "metal",
-                                  "fabric", "plastic",  "glassware", "bulb",   "painted_metal", "snow", "pvc_frame", "plywood"};
+                                  "fabric", "plastic",  "glassware", "bulb",   "painted_metal", "snow", "pvc_frame", "plywood", "tread"};
     return m < sizeof(names) / sizeof(names[0]) ? names[m] : "unknown";
 }
 
@@ -700,13 +700,38 @@ private:
         return out;
     }
     // Ground height under (x, z), searching down from yRef + 1.2 m; upward-facing surfaces only.
+    // Ground height under (x, z): the first walkable (n.y > 0.35) surface below yRef + 1.2. A steep first hit is
+    // a broken edge of a walkable top (a chipped nosing, a rounded arris, a kerb's chamfer) when that top lies within
+    // kEdge above it and a few cm behind it (opposite the face's horizontal normal); a foot stands on that top. A
+    // steep face with no top close above it is a wall, and the ray goes on past it as before.
     bool Ground(float x, float yRef, float z, float& h) const
     {
+        constexpr float kEdge = 0.05f, kBehind = 0.04f;
         float t = 0;
         uint32_t tri = 0;
         auto up = [&](uint32_t k) { return bvh_.n[k].y > 0.35f; };
-        if (!bvh_.Ray({x, yRef + 1.2f, z}, {0, -1, 0}, 3.5f, up, t, tri)) return false;
-        h = yRef + 1.2f - t;
+        auto any = [](uint32_t) { return true; };
+        const float y0 = yRef + 1.2f;
+        if (bvh_.Ray({x, y0, z}, {0, -1, 0}, 3.5f, any, t, tri) && !up(tri))
+        {
+            const float hs = y0 - t;
+            V nh{bvh_.n[tri].x, 0, bvh_.n[tri].z};
+            const float l = Len(nh);
+            float t2 = 0;
+            uint32_t tri2 = 0;
+            if (l > 1e-4f)
+            {
+                nh = nh * (1.0f / l);
+                const V o{x - nh.x * kBehind, hs + kEdge, z - nh.z * kBehind};
+                if (bvh_.Ray(o, {0, -1, 0}, kEdge + 0.01f, up, t2, tri2))
+                {
+                    h = o.y - t2;
+                    return true;
+                }
+            }
+        }
+        if (!bvh_.Ray({x, y0, z}, {0, -1, 0}, 3.5f, up, t, tri)) return false;
+        h = y0 - t;
         return true;
     }
 
@@ -1165,7 +1190,9 @@ private:
                       const std::vector<Sample>& fine)
     {
         r_.Item("path.envelope");
-        // 0.25 m pieces (every 5th fine sample); box from ground + lift up to ground + clearHeight.
+        // 0.25 m pieces (up to 5 fine samples); box from ground + lift up to ground + clearHeight. A piece ends at a
+        // ground step (> 3 cm between fine samples), and the step itself gets a level box at the higher ground: a box
+        // whose bottom ran straight from one level to the next would cut the top of every step and riser in between.
         const float lift = lim.groundLift, h = path.clearHeight - lift, halfW = std::max(0.01f, 0.5f * path.width - pathShrinkH_);
         if (h <= 0.01f) return;
         size_t blocked = 0, runStart = 0;
@@ -1182,10 +1209,19 @@ private:
             runHits = 0;
             runSample.clear();
         };
-        for (size_t i = 0; i + 1 < fine.size(); i += 5)
+        auto jump = [&](size_t k) { return std::fabs(fine[k + 1].g - fine[k].g) > 0.03f; };
+        for (size_t i = 0, next = 0; i + 1 < fine.size(); i = next)
         {
-            size_t j = std::min(i + 5, fine.size() - 1);
-            V a{fine[i].p.x, fine[i].g + lift, fine[i].p.z}, b{fine[j].p.x, fine[j].g + lift, fine[j].p.z};
+            size_t j = i;
+            while (j < i + 5 && j + 1 < fine.size() && !jump(j)) ++j;
+            float ga = fine[i].g, gb = fine[j].g;
+            if (j == i)
+            {   // a step between samples i and i + 1: level at the higher side
+                j = i + 1;
+                ga = gb = std::max(fine[i].g, fine[j].g);
+            }
+            next = j;
+            V a{fine[i].p.x, ga + lift, fine[i].p.z}, b{fine[j].p.x, gb + lift, fine[j].p.z};
             V u = b - a;
             float len = Len(u);
             if (len < 1e-4f) continue;
@@ -1392,9 +1428,21 @@ SceneGeometry SelfTestScene()
     Quad(s, {2, 0, 5}, {2, 2.7f, 5}, {2, 2.7f, -5}, {2, 0, -5}, MAT_PLASTER);
     // A vertical pipe panel inside the room at x = 1.5 (z 0.8..1.2) that the fridge door swing runs into.
     Quad(s, {1.5f, 0, 1.2f}, {1.5f, 2, 1.2f}, {1.5f, 2, 0.8f}, {1.5f, 0, 0.8f}, MAT_METAL);
-    // Block with a 0.3 m riser at x = 10 (top and front face).
-    Quad(s, {10, 0.3f, -1}, {10, 0.3f, 1}, {12, 0.3f, 1}, {12, 0.3f, -1}, MAT_CONCRETE);
-    Quad(s, {10, 0, -1}, {10, 0, 1}, {10, 0.3f, 1}, {10, 0.3f, -1}, MAT_CONCRETE);
+    // Block with a 0.3 m riser at x = 10 (top and front face), its arris chipped like the step at x = 20 below: the
+    // chip must not hide the 30 cm kerb from path.steps.
+    Quad(s, {10.025f, 0.3f, -1}, {10.025f, 0.3f, 1}, {12, 0.3f, 1}, {12, 0.3f, -1}, MAT_CONCRETE);
+    Quad(s, {10, 0, -1}, {10, 0, 1}, {10, 0.22f, 1}, {10, 0.22f, -1}, MAT_CONCRETE);
+    Quad(s, {10, 0.22f, -1}, {10, 0.22f, 1}, {10.025f, 0.3f, 1}, {10.025f, 0.3f, -1}, MAT_CONCRETE);
+    // Two 0.15 m precast steps (risers at x = 18 and 20); the upper nosing is chipped: riser to 0.22 m, then a steep
+    // face (n.y about 0.3) up to the landing at x = 20.025. The upper block is hollow and the lower one ends at x = 20,
+    // so a ray that ignores the steep face falls to the ground and reads a 0.30 m step (the street porch, 2026-12-19).
+    Quad(s, {18, 0.15f, -1}, {18, 0.15f, 1}, {20, 0.15f, 1}, {20, 0.15f, -1}, MAT_CONCRETE);
+    Quad(s, {18, 0, -1}, {18, 0, 1}, {18, 0.15f, 1}, {18, 0.15f, -1}, MAT_CONCRETE);
+    Quad(s, {20.025f, 0.3f, -1}, {20.025f, 0.3f, 1}, {22, 0.3f, 1}, {22, 0.3f, -1}, MAT_CONCRETE);
+    Quad(s, {20, 0.15f, -1}, {20, 0.15f, 1}, {20, 0.22f, 1}, {20, 0.22f, -1}, MAT_CONCRETE);
+    Quad(s, {20, 0.22f, -1}, {20, 0.22f, 1}, {20.025f, 0.3f, 1}, {20.025f, 0.3f, -1}, MAT_CONCRETE);
+    // A beam 1.9 m over the low_beam walk (clear height 2.2 m), facing down.
+    Quad(s, {-7.5f, 1.9f, -9}, {-6.5f, 1.9f, -9}, {-6.5f, 1.9f, -11}, {-7.5f, 1.9f, -11}, MAT_METAL);
     // 10 % ramp from x = -10 (y 0) to x = 0 (y 1) between z = 10 and 12.
     Quad(s, {-10, 0, 10}, {-10, 0, 12}, {0, 1, 12}, {0, 1, 10}, MAT_PAVING);
     auto box = [&](const char* name, const char* kind, V c, V h, float yaw = 0) {
@@ -1410,7 +1458,9 @@ SceneGeometry SelfTestScene()
     box("fridge_door_swing", "clearance", {1.6f, 1, 1}, {0.35f, 0.9f, 0.4f});              // FAIL clearance (pipe)
     box("walkway", "clearance", {-1, 1, 1.2f}, {0.5f, 0.9f, 0.5f}, 30);                    // good
     s.layoutPaths.push_back({"sharp_corner", "car", {{-20, 0, -20}, {0, 0, -20}, {0, 0, -17}}, 3.5f, 2.0f});  // FAIL turning
-    s.layoutPaths.push_back({"porch_step", "walk", {{6, 0, 0}, {11.5f, 0.3f, 0}}, 1.2f, 2.2f});               // FAIL steps
+    s.layoutPaths.push_back({"porch_step", "walk", {{6, 0, 0}, {10.012f, 0.26f, 0}, {11.5f, 0.3f, 0}}, 1.2f, 2.2f}); // FAIL steps
+    s.layoutPaths.push_back({"low_beam", "walk", {{-10, 0, -10}, {-4, 0, -10}}, 1.2f, 2.2f});                    // FAIL envelope
+    s.layoutPaths.push_back({"chipped_step", "walk", {{16, 0, 0}, {19, 0.15f, 0}, {20.012f, 0.26f, 0}, {21.5f, 0.3f, 0}}, 1.0f, 2.1f}); // good
     s.layoutPaths.push_back({"steep_ramp", "accessible", {{-12, 0, 11}, {-0.5f, 0.95f, 11}}, 1.5f, 2.2f});    // FAIL slope
     s.layoutPaths.push_back({"open_walk", "walk", {{-25, 0, 20}, {-15, 0, 20}, {-5, 0, 25}}, 1.5f, 2.2f});    // good
     sw::PointLight lamp{};
@@ -1501,9 +1551,10 @@ int RunSelfTest(const Config& limits, bool verbose)
         rep.PrintDetails();
         rep.PrintSummary();
     }
+    // path.envelope: only low_beam's beam; the steps of porch_step and chipped_step must not read as obstacles.
     const Expect expect[] = {{"box.sanity", 0},    {"box.dimensions", -1}, {"box.containment", 1}, {"box.overlap", 1},
-                             {"box.clearance", 1}, {"box.support", 1},     {"path.sanity", 0},     {"path.steps", 1},
-                             {"path.slope", 1},    {"path.turning", -2}};
+                             {"box.clearance", 1}, {"box.support", 1},     {"path.sanity", 0},     {"path.envelope", 1},
+                             {"path.steps", 1},    {"path.slope", 1},      {"path.turning", -2}};
     int bad = 0;
     for (const Expect& e : expect)
     {

@@ -478,7 +478,8 @@ void Validate(const SceneGeometry& g, const Expect& e, Report& r)
             if (!(v.panelSize.x > 0 && v.panelSize.y > 0))
                 r.Fail("facade_panel", "vertex %zu (%s) panelSize (%.3f, %.3f) at %s", i, MatName(v.material), v.panelSize.x,
                        v.panelSize.y, FmtP(v.pos).c_str());
-            else if (v.panelPos.x < -s || v.panelPos.x > v.panelSize.x + s || v.panelPos.y < -s || v.panelPos.y > v.panelSize.y + s)
+            else if (!IsFacadeBand(v.panelSize) &&   // a band (FACADE_BAND_MARK) has no panel to lie inside
+                     (v.panelPos.x < -s || v.panelPos.x > v.panelSize.x + s || v.panelPos.y < -s || v.panelPos.y > v.panelSize.y + s))
                 r.Fail("facade_panel", "vertex %zu (%s) panelPos (%.3f, %.3f) outside size (%.3f, %.3f) at %s", i,
                        MatName(v.material), v.panelPos.x, v.panelPos.y, v.panelSize.x, v.panelSize.y, FmtP(v.pos).c_str());
         }
@@ -1213,6 +1214,13 @@ public:
         s.WindowPanel(0.0f, seam, VF_GLASS_LIT | VF_CURTAIN);
         s.Rect({-seam * 0.5f, 0, 0.015f}, {seam * 0.5f, 2.8f, 0.015f}, {0, 0, -1}, MAT_SEALANT, 0, nullptr, 0.5f);
         s.Rect({-5, 0, -5}, {5, 0, 5}, {0, 1, 0}, MAT_ASPHALT, 0, nullptr, 1.0f);
+        // A painted cast band beside the panels (a porch cheek wall, as block_roof.cpp builds): VF_FACADE with no panel
+        // of its own, only the band marker (shader_shared.h FACADE_BAND_MARK). facade_panel must accept it, and must
+        // fail it again once the marker is gone (see the mutations).
+        PanelInfo band;
+        band.facade = true;
+        band.w = band.h = FACADE_BAND_MARK;
+        s.Rect({3.2f, 0, -0.05f}, {4.2f, 0.4f, -0.05f}, {0, 0, -1}, MAT_CONCRETE, 0, &band, 0.8f);
         // A windscreen raked 53 degrees back from upright, in front of the building: vehicle glass, whose bitangent is
         // not +Y. The window rules must skip it (and catch it again once the flag is gone, see the mutations).
         const size_t car0 = s.g.mesh.vertices.size();
@@ -1369,7 +1377,11 @@ int SelfTest(bool preview, const fs::path& outDir)
         {"material_id", "material 99", [](SceneGeometry& g) { g.mesh.vertices[5].material = 99; }},
         {"facade_panel", "panelPos.x beyond the panel", [](SceneGeometry& g) {
              for (Vertex& v : g.mesh.vertices)
-                 if (v.flags & VF_FACADE) { v.panelPos.x = v.panelSize.x + 0.2f; break; }
+                 if ((v.flags & VF_FACADE) && !IsFacadeBand(v.panelSize)) { v.panelPos.x = v.panelSize.x + 0.2f; break; }
+         }},
+        {"facade_panel", "a band vertex without its marker (neither panel nor band)", [](SceneGeometry& g) {
+             for (Vertex& v : g.mesh.vertices)
+                 if ((v.flags & VF_FACADE) && IsFacadeBand(v.panelSize)) { v.panelSize = {0, 0}; break; }
          }},
         {"facade_panel", "panelSize zero", [](SceneGeometry& g) {
              for (Vertex& v : g.mesh.vertices)

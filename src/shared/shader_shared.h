@@ -93,7 +93,9 @@ using uint4 = DirectX::XMUINT4;
 #define MAT_SNOW        26   // ploughed banks, trodden and compacted snow, slush
 #define MAT_PVC_FRAME   27   // white PVC replacement window profile, casings, plastic flower boxes
 #define MAT_PLYWOOD     28   // plywood boards over broken panes, grey-weathered outdoors
-#define MAT_COUNT       29
+// Roofs and walked floors (shaders/roof_floor.hlsli; fields in src/shared/roof_shared.h).
+#define MAT_TREAD       29   // walked precast concrete: entrance steps, landings, loggia floors (set 18)
+#define MAT_COUNT       30
 
 // MaterialGPU.kind
 #define KIND_OPAQUE      0u
@@ -244,6 +246,17 @@ struct DrawConstants
     uint b;
     uint c;
 };
+
+// A continuous cast band (the plinth, a porch's cheek walls) has no panel of its own: ShadePanelScan crossfades seeded
+// crops along it instead of framing one panel. One predicate for the shader and geomtest, so they cannot drift apart.
+// A VF_FACADE band vertex carries the marker panelSize = (FACADE_BAND_MARK, FACADE_BAND_MARK); geomtest's
+// facade_panel accepts no other facade vertex without a panel.
+#define FACADE_BAND_MARK 0.01f
+#ifdef __cplusplus
+inline bool IsFacadeBand(float2 size) { return size.x < 0.1f; }
+#else
+bool IsFacadeBand(float2 size) { return size.x < 0.1; }
+#endif
 
 #ifdef __cplusplus
 static_assert(sizeof(Vertex) == 112, "Vertex must be 112 bytes");
