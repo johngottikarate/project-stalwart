@@ -286,5 +286,44 @@ a steep first hit counts as ground when it lies within a few cm of the walkable 
 - **Walked lines:** RoofSite::walks; the machine-room door to each antenna, worn with a 0.25 m sigma.
 - **rooftest (26 checks):** adds the scour band inside the upwind parapet, with a reversed-wind mutation that fails as it should.
 
+### Rounds 7-8: exact parapet, a stair-free membrane, built-up detail (2026-12-19, stopped for the night)
+- **Round 7:** the parapet terms are now exact per pixel (RoofParapetAt / RoofRelDepth, shared C++/HLSL). The
+  render showed the steps were still there, so they never came from the parapet. The real cause was a jump in the
+  obstacle shelter at `along = +-ha` (0.7 past the windward face, 0 alongside the box). Fixed by blending across the
+  box. Stacks and walks were still finer than the 0.5 m grid.
+- **Membrane lines:** columns are refined over the whole roof and rows per ~3 m tile. Each line is split where
+  interpolating the baked terms would miss the exact depth by more than 0.03 at the interval's middle. The bar is a
+  quarter of the cover transition (0.11 relative depth at snow 0.35). Neighbouring tiles are zipped along their
+  shared column through the union of both row sets, so there are no T-junctions.
+- **rooftest (30 checks):**
+  - The shader's reconstruction is checked against the C++ reference over a 2D patch: 0.075. The mutation (the
+    uniform grid with the whole depth interpolated) gives 0.99.
+  - Watertight: 0 open edges. The mutation (no zipper) gives 444.
+  - Measured but rejected: tolerance 0.05 gave 0.23.
+- **Detail (step 3a, `BuildRoofDetails`):** cited to GOST 10923-93 3.2 and SP 17.13330.2017 5.1.17 / 5.1.20-21 /
+  5.1.24.
+  - Lap beads every 0.9 m (1000 mm rolls, 100 mm side lap).
+  - Repair patches, 3 mm proud with a bevel.
+  - At the parapet: a 100 mm cant, the membrane 300 mm up the face, a pressure bar and a sealant bead.
+  - Their MAT_ROOF vertices carry the membrane's snow terms.
+
+### Verification
+- rooftest 30/30, run_tests 26/26.
+- **Over budget:** blocks have 834k verts / 691k tris, against main's 666k / 481k. BuildScene measured +1.3 to
+  +1.8 s on a busy machine (budget +0.5 s). The stacks' refinement dominates (about 8k tris a stack).
+- Round 8 render (details + continuity, on the tensor-grid build staged before the tiles) is queued in
+  `review/perf/variants/rf-roof8`. It does not show the tiled membrane.
+
 ### Restart point
-Roof step 3 (membrane laps, patches, flashing, drain, vent collars) waits on claude-2's verdict on round 6.
+1. Cut the membrane's cost to the budget. Options, best first:
+   - smooth the stack terms at their source (melt ring 0.25-0.75 m and side falloff 0.6 h are sharper than the
+     physics needs: an e-folding ring of 0.4 m);
+   - give the refinement a quarter-point test so a looser tolerance holds;
+   - drop walks from the refinement (they are subtle anyway).
+   Re-measure with `build-roofs/rooftest.exe` (membrane tris, band error) and interleaved geomtest vs
+   `../stalwart-roofs-base/build-base`.
+2. Stage rf-roof9, render (scratchpad `roof0.sh` with V=rf-roof9 O=roof9), bare.py, then the roof_top sheet beside
+   `review/shading/refphotos/norilsk_canopy_snow_drift.jpg` (claude-2 asked for it).
+3. Step 3b: drain sump (15-20 mm, r 0.5-1 m, at least 0.6 m from parapets: 5.1.25), flanged steel sleeves on the
+   stacks (5.1.19), the exit's raised threshold.
+4. GPU timing: roof_from_above, roof_top and the porch views.

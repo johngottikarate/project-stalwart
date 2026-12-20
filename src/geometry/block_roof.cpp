@@ -462,8 +462,13 @@ RoofSnowCauses RoofCausesAt(const RoofSite& r, float x, float z)
         const float along = px * w.x + pz * w.z, cross = -px * w.z + pz * w.x;
         const float ha = hx * std::fabs(w.x) + hz * std::fabs(w.z), hc = hx * std::fabs(w.z) + hz * std::fabs(w.x);
         const float side = RfSat(1.0f - (std::fabs(cross) - hc) / std::max(0.6f * o.h, 0.2f));
-        if (along > ha) shelter = std::max(shelter, side * RfExp(-(along - ha) / (3.0f * o.h)));
-        else if (along < -ha) shelter = std::max(shelter, 0.7f * side * RfExp((along + ha) / (1.2f * o.h)));
+        // continuous everywhere: the windward drift (0.7) against the upwind face, the lee drift (1) behind, and a
+        // blend between alongside the box, so the grid interpolates it without stair edges
+        float t;
+        if (along > ha) t = RfExp(-(along - ha) / (3.0f * o.h));
+        else if (along < -ha) t = 0.7f * RfExp((along + ha) / (1.2f * o.h));
+        else t = 0.7f + 0.3f * RfSmooth(-ha, ha, along);
+        shelter = std::max(shelter, side * t);
         if (o.heat > 0.0f)
         {
             const float dx = std::max(std::fabs(px) - hx, 0.0f), dz = std::max(std::fabs(pz) - hz, 0.0f);
@@ -488,43 +493,242 @@ RoofSnowCauses RoofCausesAt(const RoofSite& r, float x, float z)
     return c;
 }
 
-void BuildRoofMembrane(MeshBuilder& b, const RoofSite& r)
+namespace {
+
+// One direction's lines over [a0, a1]: the uniform cell, then split where interpolating the baked terms across an
+// interval would miss the exact depth by more than tol at its middle, sampled along the other direction over
+// [o0, o1]. The parapet's terms are exact per pixel and never need a line.
+void RefineLines(const RoofSite& r, bool alongX, float a0, float a1, float o0, float o1, float tol, float minCell,
+                 std::vector<float>& lines)
+{
+    const int n = std::max(1, static_cast<int>(std::ceil((a1 - a0) / r.cell - 1e-3f)));
+    lines.clear();
+    for (int i = 0; i <= n; ++i) lines.push_back(LerpF(a0, a1, static_cast<float>(i) / static_cast<float>(n)));
+    const int samples = std::max(2, static_cast<int>((o1 - o0) / 0.2f));
+    auto at = [&](float a, float o) { return alongX ? RoofCausesAt(r, a, o) : RoofCausesAt(r, o, a); };
+    for (int pass = 0; pass < 4; ++pass)
+    {
+        std::vector<float> out{lines[0]};
+        bool split = false;
+        for (size_t k = 0; k + 1 < lines.size(); ++k)
+        {
+            const float la = lines[k], lb = lines[k + 1], lm = 0.5f * (la + lb);
+            bool need = false;
+            for (int s = 0; s <= samples && !need && lb - la > 2.0f * minCell; ++s)
+            {
+                const float o = LerpF(o0, o1, static_cast<float>(s) / static_cast<float>(samples));
+                const RoofSnowCauses ca = at(la, o), cb = at(lb, o), cm = at(lm, o);
+                const float px = RoofRelDepth(cm.parapet, 0.5f * (ca.bakedShelter + cb.bakedShelter), 0.5f * (ca.keep + cb.keep));
+                need = std::fabs(px - cm.relDepth) > tol;
+            }
+            if (need) { out.push_back(lm); split = true; }
+            out.push_back(lb);
+        }
+        lines.swap(out);
+        if (!split) break;
+    }
+}
+
+// tol: a quarter of the cover transition in relative depth is 0.11 at the scene's snow 0.35 (SnowCoverFromDepth: 1.2-5 cm over
+// 0.0875 m a unit); refining to 0.05 at the interval middles misses it elsewhere (rooftest 0.23), 0.03 holds (0.075).
+constexpr float kLineTol = 0.03f, kMinCell = 0.05f, kTile = 3.0f;
+
+} // namespace
+
+void RoofMembraneTiles(const RoofSite& r, std::vector<RoofTile>& tiles)
+{
+    std::vector<float> xs;
+    RefineLines(r, true, r.x0, r.x1, r.z0, r.z1, kLineTol, kMinCell, xs);
+    tiles.clear();
+    size_t k = 0;
+    while (k + 1 < xs.size())
+    {
+        RoofTile t;
+        t.xs.push_back(xs[k]);
+        while (k + 1 < xs.size() && (t.xs.size() < 2 || xs[k + 1] - t.xs.front() <= kTile + 1e-3f)) t.xs.push_back(xs[++k]);
+        RefineLines(r, false, r.z0, r.z1, t.xs.front(), t.xs.back(), kLineTol, kMinCell, t.zs);
+        tiles.push_back(std::move(t));
+    }
+}
+
+void BuildRoofMembrane(MeshBuilder& b, const RoofSite& r, bool zipSeams)
 {
     b.material = MAT_ROOF;
     b.seed = r.seed;
     b.panel = nullptr;
     b.flags = 0;
-    const int nx = std::max(1, static_cast<int>(std::ceil((r.x1 - r.x0) / r.cell)));
-    const int nz = std::max(1, static_cast<int>(std::ceil((r.z1 - r.z0) / r.cell)));
-    std::vector<uint32_t> ids(static_cast<size_t>((nx + 1) * (nz + 1)));
-    std::vector<Vertex>& vs = b.mesh().vertices;
-    for (int j = 0; j <= nz; ++j)
-        for (int i = 0; i <= nx; ++i)
+    std::vector<RoofTile> tiles;
+    RoofMembraneTiles(r, tiles);
+    auto vert = [&](float x, float z) {
+        const uint32_t id = b.EmitUV({x, r.y, z}, kUp, {1, 0, 0}, {0, 0, 1}, x, z);
+        const RoofSnowCauses c = RoofCausesAt(r, x, z);
+        Vertex& v = b.mesh().vertices[id];
+        // the smooth room / stack terms baked; the parapet's exact per pixel from the roof-local uv (x, z), the
+        // roof's rect (windowRect), its wind (extra, constant so interpolation is exact) and height (panelSize.x)
+        v.panelPos = {c.bakedShelter, c.keep};
+        v.panelSize = {r.parapetH, 1.0f};
+        v.windowRect = {r.x0, r.x1, r.z0, r.z1};
+        v.extra = {r.windLocal.x, r.windLocal.z};
+        return id;
+    };
+    auto tri = [&](uint32_t ia, uint32_t ib, uint32_t ic) {
+        const auto& vs = b.mesh().vertices;
+        auto P = [&](uint32_t id) { return V3{vs[id].pos.x, vs[id].pos.y, vs[id].pos.z}; };
+        b.Tri(ia, ib, ic, P(ia), P(ib), P(ic), b.xf.Dir(kUp));
+    };
+    // Each tile's columns on its own rows; its last column is a zipper between its rows and the union of its rows and
+    // the next tile's, which is what the next tile's first column uses too: no T-junctions anywhere.
+    std::vector<uint32_t> seam;   // the shared column's vertices (union rows), from the previous tile
+    std::vector<float> seamZ;
+    for (size_t t = 0; t < tiles.size(); ++t)
+    {
+        const RoofTile& T = tiles[t];
+        const std::vector<float>& zs = T.zs;
+        const size_t nx = T.xs.size() - 1, nz = zs.size() - 1;
+        std::vector<float> rightZ = zs;
+        if (t + 1 < tiles.size() && zipSeams)
         {
-            const float x = LerpF(r.x0, r.x1, static_cast<float>(i) / static_cast<float>(nx));
-            const float z = LerpF(r.z0, r.z1, static_cast<float>(j) / static_cast<float>(nz));
-            const uint32_t id = b.EmitUV({x, r.y, z}, kUp, {1, 0, 0}, {0, 0, 1}, x, z);
-            const RoofSnowCauses c = RoofCausesAt(r, x, z);
-            Vertex& v = vs[id];
-            // the smooth room / stack terms baked; the parapet's exact per pixel from the roof-local uv (x, z), the
-            // roof's rect (windowRect), its wind (extra, constant so interpolation is exact) and height (panelSize.x)
-            v.panelPos = {c.bakedShelter, c.keep};
-            v.panelSize = {r.parapetH, 1.0f};
-            v.windowRect = {r.x0, r.x1, r.z0, r.z1};
-            v.extra = {r.windLocal.x, r.windLocal.z};
-            ids[static_cast<size_t>(j * (nx + 1) + i)] = id;
+            rightZ.insert(rightZ.end(), tiles[t + 1].zs.begin(), tiles[t + 1].zs.end());
+            std::sort(rightZ.begin(), rightZ.end());
+            rightZ.erase(std::unique(rightZ.begin(), rightZ.end(), [](float a, float c) { return std::fabs(a - c) < 1e-4f; }),
+                         rightZ.end());
         }
-    auto at = [&](int i, int j) { return ids[static_cast<size_t>(j * (nx + 1) + i)]; };
-    for (int j = 0; j < nz; ++j)
-        for (int i = 0; i < nx; ++i)
+        // columns 0..nx-1 on this tile's rows (column 0 is the seam from the previous tile when there is one)
+        std::vector<std::vector<uint32_t>> col(nx + 1);
+        std::vector<std::vector<float>> colZ(nx + 1);
+        for (size_t i = 0; i <= nx; ++i)
         {
-            const float x0 = LerpF(r.x0, r.x1, static_cast<float>(i) / static_cast<float>(nx));
-            const float x1 = LerpF(r.x0, r.x1, static_cast<float>(i + 1) / static_cast<float>(nx));
-            const float z0 = LerpF(r.z0, r.z1, static_cast<float>(j) / static_cast<float>(nz));
-            const float z1 = LerpF(r.z0, r.z1, static_cast<float>(j + 1) / static_cast<float>(nz));
-            b.Tri(at(i, j), at(i + 1, j), at(i + 1, j + 1), {x0, r.y, z0}, {x1, r.y, z0}, {x1, r.y, z1}, kUp);
-            b.Tri(at(i, j), at(i + 1, j + 1), at(i, j + 1), {x0, r.y, z0}, {x1, r.y, z1}, {x0, r.y, z1}, kUp);
+            if (i == 0 && !seam.empty() && zipSeams) { col[0] = seam; colZ[0] = seamZ; continue; }
+            colZ[i] = i == nx ? rightZ : zs;
+            for (float z : colZ[i]) col[i].push_back(vert(T.xs[i], z));
         }
+        for (size_t i = 0; i < nx; ++i)
+        {
+            // zipper between two columns' sorted rows (identical rows give the plain grid's two triangles a cell)
+            const auto &A = col[i], &B = col[i + 1];
+            const auto &za = colZ[i], &zb = colZ[i + 1];
+            size_t a = 0, c = 0;
+            while (a + 1 < A.size() || c + 1 < B.size())
+            {
+                const bool stepA = c + 1 >= B.size() || (a + 1 < A.size() && za[a + 1] <= zb[c + 1] + 1e-5f);
+                if (stepA) { tri(A[a], B[c], A[a + 1]); ++a; }
+                else { tri(A[a], B[c], B[c + 1]); ++c; }
+            }
+        }
+        seam = col[nx];
+        seamZ = colZ[nx];
+        (void)nz;
+    }
+    b.material = MAT_CONCRETE;
+    b.seed = 0;
+}
+
+namespace {
+
+// A MAT_ROOF vertex carrying the snow terms at roof-local (x, z), as the membrane's (BuildRoofMembrane).
+uint32_t RoofVert(MeshBuilder& b, const RoofSite& r, V3 p, V3 n, V3 T, V3 B)
+{
+    const uint32_t id = b.EmitUV(p, n, T, B, p.x, p.z);
+    const RoofSnowCauses c = RoofCausesAt(r, p.x, p.z);
+    Vertex& v = b.mesh().vertices[id];
+    v.panelPos = {c.bakedShelter, c.keep};
+    v.panelSize = {r.parapetH, 1.0f};
+    v.windowRect = {r.x0, r.x1, r.z0, r.z1};
+    v.extra = {r.windLocal.x, r.windLocal.z};
+    return id;
+}
+
+// A quad facing the side of `want` (up for the membrane's laps and patches, inward for the parapet's upstand).
+void RoofQuad(MeshBuilder& b, const RoofSite& r, V3 p0, V3 p1, V3 p2, V3 p3, V3 want = {0, 1, 0})
+{
+    if (Dot(Cross(p1 - p0, p3 - p0), want) < 0.0f) { std::swap(p1, p3); }
+    const V3 n = Normalize(Cross(p1 - p0, p3 - p0));
+    const V3 T = Normalize(p1 - p0), B = Normalize(Cross(n, T));
+    const uint32_t i0 = RoofVert(b, r, p0, n, T, B), i1 = RoofVert(b, r, p1, n, T, B);
+    const uint32_t i2 = RoofVert(b, r, p2, n, T, B), i3 = RoofVert(b, r, p3, n, T, B);
+    b.Tri(i0, i1, i2, p0, p1, p2, n);
+    b.Tri(i0, i2, i3, p0, p2, p3, n);
+}
+
+bool InObstacle(const RoofSite& r, float x0, float z0, float x1, float z1, float pad)
+{
+    for (const RoofObstacle& o : r.obstacles)
+        if (x1 > o.x0 - pad && x0 < o.x1 + pad && z1 > o.z0 - pad && z0 < o.z1 + pad) return true;
+    return false;
+}
+
+} // namespace
+
+// The membrane's built-up detail, after the codes the 1970s roofs were laid to:
+//   - ruberoid rolls 1000 mm wide (GOST 10923-93 3.2), laid along the block with 100 mm side laps and 150 mm end laps
+//     (SP 17.13330.2017 5.1.24): the top roll's edge stands 3 mm proud with a bead of bitumen squeezed out of the lap;
+//   - repair patches of newer felt, cut square, 3 mm proud with a bevelled edge;
+//   - at the parapet a cant fillet with sides up to 100 mm (5.1.17), and the membrane turned 300 mm up the face (5.1.20)
+//     under a metal pressure bar sealed along its top (5.1.21).
+void BuildRoofDetails(MeshBuilder& b, const RoofSite& r)
+{
+    b.material = MAT_ROOF;
+    b.seed = r.seed;
+    b.panel = nullptr;
+    b.flags = 0;
+    const float y = r.y;
+    const uint64_t key = static_cast<uint64_t>(r.seed * 16777216.0f);
+    // Lap beads, segmented every metre so the baked room and stack terms follow them.
+    const float pitch = 0.9f;   // 1000 mm roll less the 100 mm side lap
+    for (float z = r.z0 + 0.6f; z < r.z1 - 0.3f; z += pitch)
+    {
+        for (float x = r.x0; x < r.x1 - 1e-3f; x += 1.0f)
+        {
+            const float xe = std::min(x + 1.0f, r.x1);
+            const float hb = 0.003f, wl = 0.004f, wr = 0.022f;   // the proud edge, then the squeezed-out bead
+            RoofQuad(b, r, {x, y, z - wl}, {xe, y, z - wl}, {xe, y + hb, z}, {x, y + hb, z});
+            RoofQuad(b, r, {x, y + hb, z}, {xe, y + hb, z}, {xe, y + 0.0005f, z + wr}, {x, y + 0.0005f, z + wr});
+        }
+    }
+    // Repair patches.
+    const int patches = 2 + static_cast<int>(Hash01(key, 1) * 3.0f) + static_cast<int>((r.x1 - r.x0) / 25.0f);
+    for (int k = 0; k < patches; ++k)
+    {
+        const float w = 0.6f + 1.2f * Hash01(key, 2, k), d = 0.5f + 0.9f * Hash01(key, 3, k);
+        const float cx = LerpF(r.x0 + 1.0f, r.x1 - 1.0f - w, Hash01(key, 4, k));
+        const float cz = LerpF(r.z0 + 1.0f, r.z1 - 1.0f - d, Hash01(key, 5, k));
+        if (InObstacle(r, cx, cz, cx + w, cz + d, 0.3f)) continue;
+        const float h = 0.003f, e = 0.02f;
+        const V3 a{cx, y, cz}, c{cx + w, y, cz + d};
+        RoofQuad(b, r, {a.x + e, y + h, a.z + e}, {c.x - e, y + h, a.z + e}, {c.x - e, y + h, c.z - e}, {a.x + e, y + h, c.z - e});
+        RoofQuad(b, r, {a.x, y, a.z}, {c.x, y, a.z}, {c.x - e, y + h, a.z + e}, {a.x + e, y + h, a.z + e});
+        RoofQuad(b, r, {c.x, y, a.z}, {c.x, y, c.z}, {c.x - e, y + h, c.z - e}, {c.x - e, y + h, a.z + e});
+        RoofQuad(b, r, {c.x, y, c.z}, {a.x, y, c.z}, {a.x + e, y + h, c.z - e}, {c.x - e, y + h, c.z - e});
+        RoofQuad(b, r, {a.x, y, c.z}, {a.x, y, a.z}, {a.x + e, y + h, a.z + e}, {a.x + e, y + h, c.z - e});
+    }
+    // Parapet: cant, upstand, pressure bar and sealant on each inner face, segmented every metre.
+    const float cant = 0.1f, up = 0.30f, off = 0.004f;
+    struct Edge { V3 a, b, in; };
+    const Edge edges[4] = {{{r.x0, y, r.z1}, {r.x0, y, r.z0}, {1, 0, 0}}, {{r.x1, y, r.z0}, {r.x1, y, r.z1}, {-1, 0, 0}},
+                           {{r.x0, y, r.z0}, {r.x1, y, r.z0}, {0, 0, 1}}, {{r.x1, y, r.z1}, {r.x0, y, r.z1}, {0, 0, -1}}};
+    for (const Edge& e : edges)
+    {
+        const float len = Length(e.b - e.a);
+        const V3 t = (e.b - e.a) * (1.0f / len), in = e.in;
+        // the cant and upstand stop short of the corners by the cant so the four edges mitre without overlap
+        for (float s0 = 0.0f; s0 < len - 1e-3f; s0 += 1.0f)
+        {
+            const float s1 = std::min(s0 + 1.0f, len);
+            const V3 p0 = e.a + t * s0, p1 = e.a + t * s1;
+            const float c0 = s0 < cant ? s0 : cant, c1 = len - s1 < cant ? len - s1 : cant;
+            RoofQuad(b, r, p0 + in * off + V3{0, cant, 0}, p1 + in * off + V3{0, cant, 0},
+                     p1 + in * (cant + off) - t * (cant - c1), p0 + in * (cant + off) + t * (cant - c0), in + kUp);
+            RoofQuad(b, r, p0 + in * off + V3{0, up, 0}, p1 + in * off + V3{0, up, 0}, p1 + in * off + V3{0, cant, 0},
+                     p0 + in * off + V3{0, cant, 0}, in);
+        }
+        b.material = MAT_RUST_METAL;
+        const V3 lo = e.a + in * off + V3{0, up - 0.045f, 0}, hi = e.b + in * (off + 0.004f) + V3{0, up - 0.005f, 0};
+        b.Box(Min(lo, hi), Max(lo, hi));
+        b.material = MAT_SEALANT;
+        const V3 slo = e.a + in * off + V3{0, up - 0.005f, 0}, shi = e.b + in * (off + 0.008f) + V3{0, up + 0.006f, 0};
+        b.Box(Min(slo, shi), Max(slo, shi));
+        b.material = MAT_ROOF;
+    }
     b.material = MAT_CONCRETE;
     b.seed = 0;
 }

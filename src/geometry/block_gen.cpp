@@ -1023,6 +1023,7 @@ private:
             }
         }
         BuildRoofMembrane(b_, site);
+        BuildRoofDetails(b_, site);
         ResetState();
     }
 };

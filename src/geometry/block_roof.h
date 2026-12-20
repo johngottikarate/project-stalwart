@@ -72,6 +72,16 @@ RoofSnowCauses RoofCausesAt(const RoofSite& r, float x, float z);
 // Emits the membrane (MAT_ROOF) as a grid whose vertices carry the smooth snow terms (panelPos = (room / stack
 // shelter, keep), panelSize = (parapet height, 1 = baked), windowRect = the roof rect, extra = the local wind, uv =
 // roof-local x, z); snow.hlsli adds the parapet's exactly per pixel. Leaves material / seed / flags reset as BuildPorchSteps.
-void BuildRoofMembrane(MeshBuilder& b, const RoofSite& r);
+void BuildRoofMembrane(MeshBuilder& b, const RoofSite& r, bool zipSeams = true);   // false: rooftest's mutation
+
+// The membrane's tiles: columns refined over the whole roof, rows per ~3 m tile, each split where interpolating the
+// baked terms would miss the exact depth (rooftest reconstructs the shader's depth on the same lines). Neighbouring
+// tiles are zipped along their shared column, so the membrane has no T-junctions.
+struct RoofTile { std::vector<float> xs, zs; };
+void RoofMembraneTiles(const RoofSite& r, std::vector<RoofTile>& tiles);
+
+// The membrane's built-up detail (block_roof.cpp: laps, repair patches, the parapet's cant, upstand, pressure bar and
+// sealant), its MAT_ROOF vertices carrying the same snow terms as the membrane's.
+void BuildRoofDetails(MeshBuilder& b, const RoofSite& r);
 
 } // namespace sw::geo

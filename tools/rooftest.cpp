@@ -15,10 +15,12 @@
 //   deterministic two builds of the same porch are bit-identical.
 #include "geometry/block_roof.h"
 #include "shared/roof_shared.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -305,33 +307,93 @@ int main()
         // the shader's reconstruction (parapet exact per pixel, the baked terms interpolated across a 0.5 m cell) against
         // the C++ reference, across the scour band; the mutation interpolates the whole depth, as round 6 did
         auto bandError = [&](bool wholeDepthBaked) {
-            float worst = 0.0f;
-            const float z = 1.0f;   // a line in from the west parapet, clear of the room and the stack
-            const float zc0 = r.z0 + std::floor((z - r.z0) / r.cell) * r.cell, zc1 = zc0 + r.cell, tz = (z - zc0) / r.cell;
-            for (float x = r.x0 + 0.01f; x < r.x0 + 4.0f; x += 0.013f)
+            // the shader's reconstruction on the membrane's own lines (RoofMembraneLines; the mutation: the uniform
+            // 0.5 m grid with the whole depth interpolated, as round 6 did)
+            std::vector<RoofTile> tiles;
+            if (wholeDepthBaked)
             {
-                const float xc0 = r.x0 + std::floor((x - r.x0) / r.cell) * r.cell, xc1 = xc0 + r.cell;
-                const float tx = (x - xc0) / r.cell;
-                const RoofSnowCauses c00 = RoofCausesAt(r, xc0, zc0), c10 = RoofCausesAt(r, xc1, zc0);
-                const RoofSnowCauses c01 = RoofCausesAt(r, xc0, zc1), c11 = RoofCausesAt(r, xc1, zc1);
-                auto bl = [&](float a00, float a10, float a01, float a11) {
-                    return (a00 * (1 - tx) + a10 * tx) * (1 - tz) + (a01 * (1 - tx) + a11 * tx) * tz;
-                };
-                float px;
-                if (wholeDepthBaked)
-                    px = bl(c00.relDepth, c10.relDepth, c01.relDepth, c11.relDepth);
-                else
-                    px = RoofRelDepth(RoofParapetAt(x, z, r.x0, r.x1, r.z0, r.z1, r.windLocal.x, r.windLocal.z, r.parapetH),
-                                      bl(c00.bakedShelter, c10.bakedShelter, c01.bakedShelter, c11.bakedShelter),
-                                      bl(c00.keep, c10.keep, c01.keep, c11.keep));
-                worst = std::max(worst, std::fabs(px - RoofCausesAt(r, x, z).relDepth));
+                RoofTile u;
+                for (float x = r.x0; x <= r.x1 + 1e-3f; x += r.cell) u.xs.push_back(x);
+                for (float z = r.z0; z <= r.z1 + 1e-3f; z += r.cell) u.zs.push_back(z);
+                tiles.push_back(u);
             }
+            else
+                RoofMembraneTiles(r, tiles);
+            auto cellOf = [](const std::vector<float>& l, float v) {
+                size_t k = static_cast<size_t>(std::upper_bound(l.begin(), l.end(), v) - l.begin());
+                return std::min(std::max<size_t>(k, 1), l.size() - 1) - 1;
+            };
+            float worst = 0.0f;
+            for (float z = r.z0 + 0.01f; z < r.z1 - 0.01f; z += 0.037f)
+                for (float x = r.x0 + 0.01f; x < 12.0f; x += 0.041f)
+                {
+                    size_t ti = 0;
+                    while (ti + 1 < tiles.size() && x > tiles[ti].xs.back()) ++ti;
+                    const std::vector<float>& xs = tiles[ti].xs;
+                    const std::vector<float>& zs = tiles[ti].zs;
+                    const size_t i = cellOf(xs, x), j = cellOf(zs, z);
+                    const float xc0 = xs[i], xc1 = xs[i + 1], zc0 = zs[j], zc1 = zs[j + 1];
+                    const float tx = (x - xc0) / (xc1 - xc0), tz = (z - zc0) / (zc1 - zc0);
+                    const RoofSnowCauses c00 = RoofCausesAt(r, xc0, zc0), c10 = RoofCausesAt(r, xc1, zc0);
+                    const RoofSnowCauses c01 = RoofCausesAt(r, xc0, zc1), c11 = RoofCausesAt(r, xc1, zc1);
+                    auto bl = [&](float a00, float a10, float a01, float a11) {
+                        return (a00 * (1 - tx) + a10 * tx) * (1 - tz) + (a01 * (1 - tx) + a11 * tx) * tz;
+                    };
+                    const float px = wholeDepthBaked
+                        ? bl(c00.relDepth, c10.relDepth, c01.relDepth, c11.relDepth)
+                        : RoofRelDepth(RoofParapetAt(x, z, r.x0, r.x1, r.z0, r.z1, r.windLocal.x, r.windLocal.z, r.parapetH),
+                                       bl(c00.bakedShelter, c10.bakedShelter, c01.bakedShelter, c11.bakedShelter),
+                                       bl(c00.keep, c10.keep, c01.keep, c11.keep));
+                    worst = std::max(worst, std::fabs(px - RoofCausesAt(r, x, z).relDepth));
+                }
             return worst;
         };
+        // the membrane is watertight: every edge inside the rect is shared by exactly two triangles (no T-junctions
+        // where the tiles' rows differ); the mutation builds the seams without the zipper
+        auto openEdges = [&](bool zip, size_t& tris) {
+            Mesh m;
+            MeshBuilder mb(m);
+            BuildRoofMembrane(mb, r, zip);
+            tris = m.indices.size() / 3;
+            std::map<std::pair<uint64_t, uint64_t>, int> edges;
+            auto key = [&](uint32_t id) {
+                const auto& p = m.vertices[id].pos;
+                return (static_cast<uint64_t>(std::lround(p.x * 1000.0f) + 100000) << 32) |
+                       static_cast<uint64_t>(std::lround(p.z * 1000.0f) + 100000);
+            };
+            for (size_t t = 0; t + 2 < m.indices.size(); t += 3)
+                for (int e = 0; e < 3; ++e)
+                {
+                    uint64_t a = key(m.indices[t + e]), c = key(m.indices[t + (e + 1) % 3]);
+                    edges[{std::min(a, c), std::max(a, c)}]++;
+                }
+            int open = 0;
+            for (const auto& [k, n] : edges)
+            {
+                if (n == 2) continue;
+                const float ax = static_cast<float>(static_cast<int64_t>(k.first >> 32) - 100000) / 1000.0f;
+                const float az = static_cast<float>(static_cast<int64_t>(k.first & 0xffffffffu) - 100000) / 1000.0f;
+                const float bx = static_cast<float>(static_cast<int64_t>(k.second >> 32) - 100000) / 1000.0f;
+                const float bz = static_cast<float>(static_cast<int64_t>(k.second & 0xffffffffu) - 100000) / 1000.0f;
+                const bool border = (std::fabs(ax - bx) < 1e-3f && (std::fabs(ax - r.x0) < 2e-3f || std::fabs(ax - r.x1) < 2e-3f)) ||
+                                    (std::fabs(az - bz) < 1e-3f && (std::fabs(az - r.z0) < 2e-3f || std::fabs(az - r.z1) < 2e-3f));
+                if (!(border && n == 1)) ++open;
+            }
+            return open;
+        };
+        size_t trisZip = 0, trisPlain = 0;
+        const int openZip = openEdges(true, trisZip), openPlain = openEdges(false, trisPlain);
+        std::vector<RoofTile> tiles;
+        RoofMembraneTiles(r, tiles);
+        std::printf("  roof membrane: %zu tiles, %zu tris (uniform grid %d); open edges %d, unzipped %d\n", tiles.size(), trisZip,
+                    2 * static_cast<int>((r.x1 - r.x0) / r.cell) * static_cast<int>((r.z1 - r.z0) / r.cell), openZip, openPlain);
+        Check(openZip == 0, "roof membrane: an edge inside the roof not shared by two triangles (a T-junction or a hole)");
+        Check(openPlain > 0, "selftest roof membrane: seams without the zipper passed (the check cannot see T-junctions)");
         const float eExact = bandError(false), eGrid = bandError(true);
         std::printf("  roof band: per-pixel error %.4f, whole-depth-baked error %.4f (relative depth)\n", eExact, eGrid);
-        Check(eExact < 0.005f, "roof band: the per-pixel parapet term differs from the C++ reference");
-        Check(eGrid > 0.02f, "selftest roof band: baking the whole depth on the grid passed (the check cannot see steps)");
+        // a quarter of the cover transition at the scene's snow (0.14-0.57 relative depth, block_roof.cpp kLineTol)
+        Check(eExact < 0.11f, "roof band: the shader's reconstruction misses the C++ reference by over a quarter of the cover transition");
+        Check(eGrid > 0.5f, "selftest roof band: baking the whole depth on the grid passed (the check cannot see steps)");
         bool mono = SnowCoverFromDepth(0.0f, 0.5f) == 0.0f && SnowCoverFromDepth(0.2f, 0.0f) == 1.0f;
         for (float d = 0.0f; d < 0.1f; d += 0.002f)
             mono = mono && SnowCoverFromDepth(d + 0.002f, 0.5f) >= SnowCoverFromDepth(d, 0.5f);
