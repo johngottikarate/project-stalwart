@@ -945,7 +945,9 @@ private:
             Rng rr(HashU(seed_, 51, Key(r)));
             float seed = FrameSeed(rr, rr.Chance(0.85f) ? kWhite : kBrown);
             const float ft = 0.06f, d0 = 0.045f, d1 = 0.105f, st = 0.055f, gw = 0.006f;
-            float x0 = s.x0 + 0.005f, x1 = s.x1 - 0.005f, y0 = s.y0 + 0.005f, y1 = s.y1 - 0.005f;
+            // The frame runs 1 cm into the reveal at the jambs and head, as the foam and trim close that joint: a
+            // 5 mm gap read as a dashed sliver at every distance. The bottom rail sits on the sill.
+            float x0 = s.x0 - 0.01f, x1 = s.x1 + 0.01f, y0 = s.y0 + 0.005f, y1 = s.y1 + 0.01f;
             PanelMap pm = SlotPanel(s, s.x0, s.y0, s.x1, s.y1);
             // Mat() clears the panel map; frames keep it (their shading needs the opening, for sill yellowing).
             auto MatP = [&](uint32_t m, float sd, uint32_t fl) { Mat(m, sd, fl); b_.panel = &pm; };
