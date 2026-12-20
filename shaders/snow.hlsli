@@ -329,7 +329,11 @@ float ApplySnow(PixelIn pin, inout Surface s)
                      (pin.flags & (VF_INDOOR | VF_VEHICLE)) == 0u;
     if (roofBaked || roofLedge)
     {
-        float rel = roofBaked ? pin.panelPos.x : 0.45;
+        float rel = 0.45;
+        if (roofBaked)   // parapet terms exact per pixel from the roof-local position; rooms and stacks interpolated
+            rel = RoofRelDepth(RoofParapetAt(pin.uv.x, pin.uv.y, pin.windowRect.x, pin.windowRect.y, pin.windowRect.z,
+                                             pin.windowRect.w, pin.extra.x, pin.extra.y, pin.panelSize.x),
+                               pin.panelPos.x, pin.panelPos.y);
         float grain = 0.5 + 0.5 * (0.6 * SnowSimplex(xz.x * 0.9, xz.y * 0.9, 0x31u) +
                                    0.4 * SnowSimplex(xz.x * 3.3, xz.y * 3.3, 0x32u));   // sastrugi, 1 m and 0.3 m
         float depth = rel * g.snowAmount * SNOW_FALL_DEPTH_M;
