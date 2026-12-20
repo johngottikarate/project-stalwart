@@ -586,6 +586,13 @@ float FramePeelCoverage(float t)
          : 0.445 * saturate((1.0 - t) / 0.10);
 }
 
+// Mean crack fraction over the film texels left by threshold t (review/windows/peel_cdf.py, same scan): about 11 % of
+// the film is crack where little is left, 5 % where the film is whole.
+float FrameCrackMean(float t)
+{
+    return t < 0.9 ? lerp(0.115, 0.09, t / 0.9) : lerp(0.09, 0.05, saturate((t - 0.9) / 0.1));
+}
+
 void ShadeFrame(PixelIn pin, float3 texAlbedo, float2 island, inout float3 albedo, inout float rough, inout float metal)
 {
     float far = island.x, field = island.y;   // ShadeFrameScan's arm.gb
@@ -609,13 +616,15 @@ void ShadeFrame(PixelIn pin, float3 texAlbedo, float2 island, inout float3 albed
     float near = saturate((field - t) / (2.0 * edge) + 0.5);
     float bareMask = pick < 0.82 ? lerp(near, FramePeelCoverage(t), far) : 1.0;
     // The surviving film is 30 years old: greyed by dirt, crazed, and packed with dirt in the concave corners
-    // (wooden_window_peeling_paint.jpg). The crazing is the scan's own crack detail: inside a paint island, the texels
-    // whose fine colour reads as wood are the scan's cracks and pinholes, filled here with dark dirt. Both are linear
-    // in the mip-filtered texel, so they average out at distance without shifting the mean.
+    // (wooden_window_peeling_paint.jpg). The crazing is the scan's own crack detail: the texels whose fine colour reads
+    // as wood inside one of the scan's paint islands (low field), filled here with dark dirt. The mask of a filtered
+    // colour is not its filtered mask, so far away the crack fraction blends to its measured mean over the film
+    // (FrameCrackMean; without it the window lost 15 % albedo at 30 m).
     float lum = Luma(texAlbedo);
     float fineWood = FrameWoodMask(texAlbedo);
+    float crack = lerp(fineWood * (1.0 - smoothstep(0.10, 0.40, field)), FrameCrackMean(t), far);
     float3 film = paint * lerp(1.0, 0.80, saturate(age - 0.4)) * float3(1.0, 0.99, 0.95);   // grey-brown grime film
-    float3 enamel = lerp(film * clamp(lum / 0.035, 0.92, 1.08), float3(0.10, 0.095, 0.085), 0.75 * fineWood);
+    float3 enamel = lerp(film * clamp(lum / 0.035, 0.92, 1.08), float3(0.10, 0.095, 0.085), 0.75 * crack);
     enamel *= lerp(0.62, 1.0, smoothstep(0.35, 0.90, pin.ao));     // dirt in the rebates and corners (baked AO)
     float3 wood = lerp(texAlbedo / max(lum, 1e-3) * 0.34, float3(0.36, 0.35, 0.33), 0.85) * clamp(lum / 0.10, 0.6, 1.4);
     albedo = lerp(enamel, wood, bareMask);
