@@ -350,7 +350,8 @@ private:
     // Painted wooden window with paired sashes (GOST 11214-86, type S, drawing 12): a 94 mm deep box of 55 mm
     // face, a centre mullion, and on each side a 42 mm sash stepped 14 mm behind the box face, its glass held
     // by 15 x 10 mm beads. The inner sash and pane sit 45 mm further in; ShadeGlass traces them (GlassInnerSash),
-    // except in the hero flat, whose panes are drawn transparent over the modelled room and get real ones.
+    // except in front of the modelled rooms (VF_REAL_INTERIOR, the hero flat's and its neighbours'), whose panes are
+    // drawn transparent over the room and so get a real inner sash and pane.
     // One side carries a top-hung fortochka in the upper part of its sash.
     void WindowJoinery(const Wall& w, const UVRect& o, float dF, const Flat& fl, uint64_t key, uint32_t extraFlags)
     {
@@ -387,7 +388,8 @@ private:
             Bar(w, i0 + bw, j1 - bw, i1 - bw, j1, g - bz, g, SIDE_B);
             Pane(w, i0 + bw, j0 + bw, i1 - bw, j1 - bw, g, gf, false);
         };
-        for (int layer = 0; layer < (fl.hero ? 2 : 1); ++layer)
+        const bool modelled = (fl.glassFlags & VF_REAL_INTERIOR) != 0u;
+        for (int layer = 0; layer < (modelled ? 2 : 1); ++layer)
         {
             const float dz = layer * inner;
             for (int side = 0; side < 2; ++side)
