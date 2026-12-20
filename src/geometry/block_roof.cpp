@@ -453,22 +453,7 @@ RoofSnowCauses RoofCausesAt(const RoofSite& r, float x, float z)
 {
     RoofSnowCauses c;
     const V3 w = r.windLocal;
-    const float hp = std::max(r.parapetH, 0.2f);
-    float shelter = 0.0f, scour = 0.0f, melt = 0.0f, wear = 0.0f;
-    const struct { float nx, nz, d; } edges[4] = {
-        {-1, 0, x - r.x0}, {1, 0, r.x1 - x}, {0, -1, z - r.z0}, {0, 1, r.z1 - z}};
-    for (const auto& e : edges)
-    {
-        const float facing = e.nx * w.x + e.nz * w.z;   // < 0: the wind comes in over this edge (upwind parapet)
-        const float d = std::max(e.d, 0.0f);
-        if (facing < 0.0f)
-        {
-            shelter = std::max(shelter, -facing * RfExp(-d / (0.6f * hp)));                          // eddy drift
-            scour = std::max(scour, -facing * RfSmooth(0.4f * hp, 1.4f * hp, d) * RfExp(-std::max(d - 2.0f * hp, 0.0f) / (2.0f * hp)));
-        }
-        else
-            shelter = std::max(shelter, 0.7f * facing * RfExp(-d / (1.2f * hp)));                    // windward drift
-    }
+    float shelter = 0.0f, melt = 0.0f, wear = 0.0f;
     for (const RoofObstacle& o : r.obstacles)
     {
         const float cx = 0.5f * (o.x0 + o.x1), cz = 0.5f * (o.z0 + o.z1);
@@ -492,10 +477,14 @@ RoofSnowCauses RoofCausesAt(const RoofSite& r, float x, float z)
         const float dx = x - (k.ax + vx * t), dz = z - (k.az + vz * t);
         wear = std::max(wear, 0.85f * RfExp(-(dx * dx + dz * dz) / (2.0f * 0.25f * 0.25f)));
     }
-    c.shelter = RfSat(shelter);
-    c.exposure = RfSat(0.3f + 0.9f * scour - 1.5f * c.shelter);
+    c.bakedShelter = RfSat(shelter);
+    c.keep = (1.0f - RfSat(melt)) * (1.0f - 0.9f * RfSat(wear));
+    c.parapet = RoofParapetAt(x, z, r.x0, r.x1, r.z0, r.z1, w.x, w.z, r.parapetH);
+    c.shelter = RfSat(std::max(c.parapet.shelter, c.bakedShelter));
+    c.exposure = RfSat(0.3f + 0.9f * c.parapet.scour - 1.5f * c.shelter);
     c.melt = melt;
     c.wear = wear;
+    c.relDepth = RoofRelDepth(c.parapet, c.bakedShelter, c.keep);
     return c;
 }
 
@@ -517,8 +506,12 @@ void BuildRoofMembrane(MeshBuilder& b, const RoofSite& r)
             const uint32_t id = b.EmitUV({x, r.y, z}, kUp, {1, 0, 0}, {0, 0, 1}, x, z);
             const RoofSnowCauses c = RoofCausesAt(r, x, z);
             Vertex& v = vs[id];
-            v.panelPos = {SnowDepthFromCauses(c.shelter, c.exposure, c.melt, c.wear), c.melt};
-            v.panelSize = {0.0f, 1.0f};   // baked snow causes (snow.hlsli ApplySnow)
+            // the smooth room / stack terms baked; the parapet's exact per pixel from the roof-local uv (x, z), the
+            // roof's rect (windowRect), its wind (extra, constant so interpolation is exact) and height (panelSize.x)
+            v.panelPos = {c.bakedShelter, c.keep};
+            v.panelSize = {r.parapetH, 1.0f};
+            v.windowRect = {r.x0, r.x1, r.z0, r.z1};
+            v.extra = {r.windLocal.x, r.windLocal.z};
             ids[static_cast<size_t>(j * (nx + 1) + i)] = id;
         }
     auto at = [&](int i, int j) { return ids[static_cast<size_t>(j * (nx + 1) + i)]; };

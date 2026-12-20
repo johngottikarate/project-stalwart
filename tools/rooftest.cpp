@@ -302,6 +302,36 @@ int main()
         Check(!scourOk(rev), "selftest roof scour: the wind blowing the other way passed");
         Check(dOpen > 0.45f && dOpen < 1.0f && dLee > 2.0f && dMelt < SnowDepthFromCauses(0.3f, 0.2f, 0.0f, 0.0f),
               "snow depth: open field not a packed cover, lee not deepened, or melt not thinning");
+        // the shader's reconstruction (parapet exact per pixel, the baked terms interpolated across a 0.5 m cell) against
+        // the C++ reference, across the scour band; the mutation interpolates the whole depth, as round 6 did
+        auto bandError = [&](bool wholeDepthBaked) {
+            float worst = 0.0f;
+            const float z = 1.0f;   // a line in from the west parapet, clear of the room and the stack
+            const float zc0 = r.z0 + std::floor((z - r.z0) / r.cell) * r.cell, zc1 = zc0 + r.cell, tz = (z - zc0) / r.cell;
+            for (float x = r.x0 + 0.01f; x < r.x0 + 4.0f; x += 0.013f)
+            {
+                const float xc0 = r.x0 + std::floor((x - r.x0) / r.cell) * r.cell, xc1 = xc0 + r.cell;
+                const float tx = (x - xc0) / r.cell;
+                const RoofSnowCauses c00 = RoofCausesAt(r, xc0, zc0), c10 = RoofCausesAt(r, xc1, zc0);
+                const RoofSnowCauses c01 = RoofCausesAt(r, xc0, zc1), c11 = RoofCausesAt(r, xc1, zc1);
+                auto bl = [&](float a00, float a10, float a01, float a11) {
+                    return (a00 * (1 - tx) + a10 * tx) * (1 - tz) + (a01 * (1 - tx) + a11 * tx) * tz;
+                };
+                float px;
+                if (wholeDepthBaked)
+                    px = bl(c00.relDepth, c10.relDepth, c01.relDepth, c11.relDepth);
+                else
+                    px = RoofRelDepth(RoofParapetAt(x, z, r.x0, r.x1, r.z0, r.z1, r.windLocal.x, r.windLocal.z, r.parapetH),
+                                      bl(c00.bakedShelter, c10.bakedShelter, c01.bakedShelter, c11.bakedShelter),
+                                      bl(c00.keep, c10.keep, c01.keep, c11.keep));
+                worst = std::max(worst, std::fabs(px - RoofCausesAt(r, x, z).relDepth));
+            }
+            return worst;
+        };
+        const float eExact = bandError(false), eGrid = bandError(true);
+        std::printf("  roof band: per-pixel error %.4f, whole-depth-baked error %.4f (relative depth)\n", eExact, eGrid);
+        Check(eExact < 0.005f, "roof band: the per-pixel parapet term differs from the C++ reference");
+        Check(eGrid > 0.02f, "selftest roof band: baking the whole depth on the grid passed (the check cannot see steps)");
         bool mono = SnowCoverFromDepth(0.0f, 0.5f) == 0.0f && SnowCoverFromDepth(0.2f, 0.0f) == 1.0f;
         for (float d = 0.0f; d < 0.1f; d += 0.002f)
             mono = mono && SnowCoverFromDepth(d + 0.002f, 0.5f) >= SnowCoverFromDepth(d, 0.5f);

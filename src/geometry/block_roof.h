@@ -2,6 +2,7 @@
 // Shapes come from the fields in src/shared/roof_shared.h, which the shader (shaders/roof_floor.hlsli) reads too.
 #pragma once
 #include "geometry/mesh_builder.h"
+#include "shared/roof_shared.h"
 #include <vector>
 
 namespace sw::geo {
@@ -59,11 +60,18 @@ struct RoofSite
 };
 
 // The snow causes (roof_shared.h SnowDepthFromCauses inputs) at local plan point (x, z).
-struct RoofSnowCauses { float shelter = 0, exposure = 0, melt = 0, wear = 0; };
+struct RoofSnowCauses
+{
+    float shelter = 0, exposure = 0, melt = 0, wear = 0;   // the combined causes
+    float bakedShelter = 0, keep = 1;                      // the room / stack terms the grid carries
+    RoofParapet parapet{0, 0};                             // the parapet's, exact (roof_shared.h)
+    float relDepth = 0;                                    // RoofRelDepth, what the shader computes
+};
 RoofSnowCauses RoofCausesAt(const RoofSite& r, float x, float z);
 
-// Emits the membrane (MAT_ROOF) as a grid whose vertices carry the baked snow (panelPos = (relative depth from
-// SnowDepthFromCauses, melt), panelSize.y = 1 marks it baked). Leaves material / seed / flags reset as BuildPorchSteps.
+// Emits the membrane (MAT_ROOF) as a grid whose vertices carry the smooth snow terms (panelPos = (room / stack
+// shelter, keep), panelSize = (parapet height, 1 = baked), windowRect = the roof rect, extra = the local wind, uv =
+// roof-local x, z); snow.hlsli adds the parapet's exactly per pixel. Leaves material / seed / flags reset as BuildPorchSteps.
 void BuildRoofMembrane(MeshBuilder& b, const RoofSite& r);
 
 } // namespace sw::geo
