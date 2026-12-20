@@ -1048,6 +1048,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     if (lampShadowPending_) RenderLampShadow();  // once: static lamp and geometry, outside the timed passes
 
     checkpoint("lamp shadow");
+    if (desc_.warp) list_->SetPipelineState(psoShadow_.Get());
     stamp();
     // Pass 0: sun shadow map.
     Transition(shadowMap_.Get(), kSrvState, D3D12_RESOURCE_STATE_DEPTH_WRITE);
