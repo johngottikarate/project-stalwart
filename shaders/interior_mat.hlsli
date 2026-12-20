@@ -425,6 +425,24 @@ float4 ShadeTransparent(PixelIn pin, float3 V, float sunShadow, float3 albedo, f
     if (g.debugView == DEBUG_ALBEDO)
         return float4(albedo * 0.5, 0.5);
 
+    if (pin.material == MAT_GLASS && (pin.flags & VF_INNER_PANE) != 0u)
+    {
+        // Inner pane of a paired sash, always seen through the outer one: its reflection is a few percent of light
+        // the outer pane has already let through, and the outer pane's alpha already holds both panes' transmission
+        // (IM_PANE_TRANSMISSION). So: Fresnel against a sky mip and its own dust (offset from the outer pane's, so it
+        // shifts with parallax), no sun glint, no lamp mirrors, no draw-line normal.
+        float NoV = saturate(abs(dot(pin.Ng, V)));
+        float F = 0.04 + 0.96 * pow(1.0 - NoV, 5.0);
+        float4 wr = pin.windowRect;
+        float2 pp = pin.panelPos;
+        float e = min(min(pp.x - wr.x, wr.z - pp.x), min(pp.y - wr.y, wr.w - pp.y));
+        float dust = IM_GLASS_DUST + 0.08 * exp(-max(e, 0.0) / 0.05) + 0.03 * NoiseAA(pp * 2.0 + pin.seed * 7.0 + 3.1, 0.3, fp);
+        float3 R = reflect(-V, Nf);
+        float3 refl = camFront ? SkyRadiance(R, max(SkyMipCount() - 4.0, 0.0)) * lerp(URBAN_HORIZON_OCCL, 1.0, smoothstep(-0.05, 0.45, R.y))
+                               : 0.0;   // from the room, the outer pane mirrors the lamps
+        float3 dustLit = SkyRadiance(float3(0, 1, 0), max(SkyMipCount() - 3.0, 0.0)) * 0.3;
+        return float4(refl * F + dustLit * 0.5 * dust, saturate(1.0 - (1.0 - F) * (1.0 - dust)));
+    }
     if (pin.material == MAT_GLASS)
     {
         // Old drawn glass: faint horizontal draw lines bend the reflection (kept subtle).
