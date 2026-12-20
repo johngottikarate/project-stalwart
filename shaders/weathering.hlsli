@@ -219,7 +219,7 @@ void ShadePanelScan(inout PixelIn pin, uint set, float tileMeters, out float3 al
     ScanFrame frame = PanelScanFrame(pin.seed, across, base, pin.panelSize.x, pin.panelSize.y);
     // Continuous cast bands use two randomly offset crops and crossfade at the
     // cell boundaries. A 72 m parapet must not repeat every one scan width.
-    bool band = pin.panelSize.x < 0.1;
+    bool band = IsFacadeBand(pin.panelSize);   // shader_shared.h, shared with geomtest
     float axis = abs(pin.Ng.y) > 0.9 ? dot(pin.wpos.xz, float2(0.73, 0.68))
                                     : dot(pin.wpos, pin.T);
     float cell = floor(axis / 1.9);
