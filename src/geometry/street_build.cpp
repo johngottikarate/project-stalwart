@@ -12,6 +12,7 @@
 //                settled asphalt, darker asphalt repairs, the concrete bin pad, a muddy informal parking spot.
 // MAT_SNOW sub-kinds go to Vertex.extra.y (0 ploughed, 1 trodden, 2 water, 3 ice), read by street_mat.hlsli.
 // MAT_PAINTED_METAL colours use VF_ALBEDO_OVERRIDE (windowRect.rgb linear albedo, windowRect.a roughness).
+#include "geometry/block_roof.h"
 #include "geometry/slab_shade.h"
 #include "shared/light_desc.h"
 #include "geometry/street.h"
@@ -331,19 +332,26 @@ private:
         const V3 out = p.out, al = p.along;
         auto W = [&](float u, float y, float o) { return V3{p.door.x + al.x * u + out.x * o, y, p.door.z - 0.05f + out.z * o}; };
         const float hw = 0.5f * p.width;
-        // Landing and steps: one cast block per tread, each running back to the tower face.
-        b_.material = MAT_CONCRETE;
+        // Landing and steps: the block generator's precast steps (geometry/block_roof.cpp), worn from the same Footfall
+        // field as every other porch: dished treads, chipped or angle-edged nosings. No cheek walls here: the pram
+        // rails and the canopy posts stand beside the flight.
         b_.flags = 0;
-        b_.seed = rng_.Uniform();
         const float landOut = p.towerFront + p.landingDepth;
-        AxisBoxW(W(-hw, -0.05f, p.towerFront), W(hw, p.sill, landOut));
-        for (int r = 0; r + 1 < p.risers; ++r)
         {
-            const float front = p.footOut - p.tread * static_cast<float>(r);
-            AxisBoxW(W(-hw, -0.05f, p.towerFront + 0.01f), W(hw, p.pathTop + p.riser * static_cast<float>(r + 1), front));
+            PorchSteps ps;
+            ps.base = W(0.0f, p.pathTop, p.towerFront);
+            ps.right = al;
+            ps.out = out;
+            ps.halfWidth = hw;
+            ps.rise = p.riser;
+            ps.going = p.tread;
+            ps.landing = p.landingDepth;
+            ps.risers = p.risers;
+            ps.sink = 0.05f + p.pathTop;   // down to 5 cm below local ground, as the cast blocks were
+            ps.cheek = 0.0f;
+            ps.seed = rng_.Uniform();
+            BuildPorchSteps(b_, ps);
         }
-        // A chipped nosing on the top step (a missing wedge of concrete shows as a darker sunk block).
-        AxisBoxW(W(0.35f, p.sill - 0.035f, landOut - 0.12f), W(0.62f, p.sill - 0.005f, landOut + 0.004f));
 
         // Canopy: cast slab against the tower, roofing felt, steel drip edge, two steel posts, icicles.
         const float cu = p.canopyUnder, ct = p.canopyThick, cHalf = 0.5f * p.canopyWidth;

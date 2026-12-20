@@ -687,6 +687,23 @@ carries no hand-placed detail. The surface (scans, grit, slush, glints) is in `s
 **Checked:** streettest 107/107, layoutcheck pass (the walk to entrance_2 is clear), and BuildScene +0.36 s vs main
 (median of 8 interleaved runs).
 
+## 13. The hero porch on the shared precast steps (2026-12-19, claude-1, branch `shading/roofs-floors`)
+
+`Porch()` in `street_build.cpp` no longer builds the landing and steps from axis boxes with a darker sunk block for a
+chipped nosing. It calls `BuildPorchSteps` (`src/geometry/block_roof.cpp`), the generator the block porches use, with
+the plan's numbers: risers, riser, tread, landing depth and width. The blocks reach 5 cm below local ground, as the
+boxes did. It has no cheek walls, because the pram rails and the canopy posts stand beside this flight. The nosings,
+dished treads, painted angles and snow keep now come from the same footfall field as every other entrance, and the
+canopy, posts, rails and lights are unchanged.
+
+Verification:
+- streettest: 107 checks, 0 failed.
+- layoutcheck: passes.
+- run_tests: 26/26.
+
+layoutcheck first failed `walk_street_to_entrance_2` at the landing. Its ground ray skipped the steep face of the
+chipped arris and fell through the block. The fix is in layoutcheck (a [coordinator] hook commit), not in the porch.
+
 ## Ingenuity
 
 - **Reuse:** the parked cars (§11) build one height field of each car's top surfaces (`CarBuild::hfTop`, in `car_model.cpp`). That one field drives the settled snow (slope, rounded edges, a windscreen-base drift from its Laplacian), the draped tarpaulin, and the car's snow-catching footprint for a later snow system. The same `CarBuild` record carries wheel contacts, panel gaps and measured dimensions to `cartest`, and is ready for physics. The road spray is one function of wheel position (`RoadSpray` in `car_model.cpp`). It drives the scanned crust on the body and the slush colour of the tyres, and the same field could tell a snow or melt system where the car sheds slush when it drives off. The `asphalt_snow` scan serves the road's packed snow and the cars' grit film alike. The route is data, not just meshes. `StreetPlan` (`street_plan.cpp`) answers the ground height at any point analytically, and the plan emits `layoutPaths` for the car, the refuse truck and the walk to `entrance_2`, with steps and slopes, plus `layoutBoxes` for the bays, bin pad, turning area and 30 `snow_store` piles. `layoutcheck` already reads them. The same paths are ready-made routes for courtyard-life cars (scenery track), a snowplough or traffic system, and the `snow_store` boxes say where a snow-accumulation system should pile cleared snow (physics/weather, HANDOFF "Snow that actually builds up"). The ground skirts (`Ground::Skirts` in `scenery.cpp`) are built from the grid's own vertex cache, so the list of class-border edges with their two heights is a ready map of every ground ledge: physics can use it as collision ledges, layoutcheck as trip edges, and a snow or water system as the line where drift and run-off stop. The `PuddlePlane` records (§9) are the street's water discs: the same record drives the water mesh, the PPR mirror plane and its finite-disc test. Later it can also give tyre-splash and ripple spots, the boundary where snow melts into the water, and a footstep "wet" query, without searching the mesh. The puddle bowls (§10) are one analytic function (`StreetPlan::DriveY`) that sets the water level (spill height), the hidden water rim, the fine ground mesh and the streettest shoreline check, and the kind 2 shader reuses the road's own asphalt scan and wet model, so one change fixed the geometry, the PPR bound and the look together.
