@@ -680,6 +680,10 @@ Task log for the coordinator
 - **Selftest:** the 0.3 m block's arris is now chipped, and it still fails path.steps (the 30 cm kerb still blocks). A new
   two-step `chipped_step` flight with a chipped upper nosing passes. Mutation check: with the old `Ground()`, the selftest
   reports `path.steps expected 1, got 2: MISMATCH`, because it reads the 0.300 m step again.
-- **Not fixed:** the selftest's envelope still clips the riser corners of its synthetic steps (plain and chipped). The
-  envelope row is not in the expectations. Real paths put points at the risers and pass.
+- **path.envelope at steps (fixed, same commit series):** the envelope was wrong at risers. Each 0.25 m box ran its bottom
+  straight from one ground level to the next, so it cut the top of any step it crossed: the selftest's porch_step and
+  chipped_step both failed, and real paths passed only where the samples happened to line up with the risers. A piece
+  now ends at a ground step (> 3 cm between fine samples), and the step gets a level box at the higher ground. A planted
+  `low_beam` (a beam 1.9 m over a 2.2 m walk) is now the only envelope fault expected (`path.envelope 1`). Mutation check:
+  with the split turned off, the selftest reports `path.envelope expected 1, got 3: MISMATCH`.
 

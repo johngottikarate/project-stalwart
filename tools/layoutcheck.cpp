@@ -1190,7 +1190,9 @@ private:
                       const std::vector<Sample>& fine)
     {
         r_.Item("path.envelope");
-        // 0.25 m pieces (every 5th fine sample); box from ground + lift up to ground + clearHeight.
+        // 0.25 m pieces (up to 5 fine samples); box from ground + lift up to ground + clearHeight. A piece ends at a
+        // ground step (> 3 cm between fine samples), and the step itself gets a level box at the higher ground: a box
+        // whose bottom ran straight from one level to the next would cut the top of every step and riser in between.
         const float lift = lim.groundLift, h = path.clearHeight - lift, halfW = std::max(0.01f, 0.5f * path.width - pathShrinkH_);
         if (h <= 0.01f) return;
         size_t blocked = 0, runStart = 0;
@@ -1207,10 +1209,19 @@ private:
             runHits = 0;
             runSample.clear();
         };
-        for (size_t i = 0; i + 1 < fine.size(); i += 5)
+        auto jump = [&](size_t k) { return std::fabs(fine[k + 1].g - fine[k].g) > 0.03f; };
+        for (size_t i = 0, next = 0; i + 1 < fine.size(); i = next)
         {
-            size_t j = std::min(i + 5, fine.size() - 1);
-            V a{fine[i].p.x, fine[i].g + lift, fine[i].p.z}, b{fine[j].p.x, fine[j].g + lift, fine[j].p.z};
+            size_t j = i;
+            while (j < i + 5 && j + 1 < fine.size() && !jump(j)) ++j;
+            float ga = fine[i].g, gb = fine[j].g;
+            if (j == i)
+            {   // a step between samples i and i + 1: level at the higher side
+                j = i + 1;
+                ga = gb = std::max(fine[i].g, fine[j].g);
+            }
+            next = j;
+            V a{fine[i].p.x, ga + lift, fine[i].p.z}, b{fine[j].p.x, gb + lift, fine[j].p.z};
             V u = b - a;
             float len = Len(u);
             if (len < 1e-4f) continue;
@@ -1430,6 +1441,8 @@ SceneGeometry SelfTestScene()
     Quad(s, {20.025f, 0.3f, -1}, {20.025f, 0.3f, 1}, {22, 0.3f, 1}, {22, 0.3f, -1}, MAT_CONCRETE);
     Quad(s, {20, 0.15f, -1}, {20, 0.15f, 1}, {20, 0.22f, 1}, {20, 0.22f, -1}, MAT_CONCRETE);
     Quad(s, {20, 0.22f, -1}, {20, 0.22f, 1}, {20.025f, 0.3f, 1}, {20.025f, 0.3f, -1}, MAT_CONCRETE);
+    // A beam 1.9 m over the low_beam walk (clear height 2.2 m), facing down.
+    Quad(s, {-7.5f, 1.9f, -9}, {-6.5f, 1.9f, -9}, {-6.5f, 1.9f, -11}, {-7.5f, 1.9f, -11}, MAT_METAL);
     // 10 % ramp from x = -10 (y 0) to x = 0 (y 1) between z = 10 and 12.
     Quad(s, {-10, 0, 10}, {-10, 0, 12}, {0, 1, 12}, {0, 1, 10}, MAT_PAVING);
     auto box = [&](const char* name, const char* kind, V c, V h, float yaw = 0) {
@@ -1446,6 +1459,7 @@ SceneGeometry SelfTestScene()
     box("walkway", "clearance", {-1, 1, 1.2f}, {0.5f, 0.9f, 0.5f}, 30);                    // good
     s.layoutPaths.push_back({"sharp_corner", "car", {{-20, 0, -20}, {0, 0, -20}, {0, 0, -17}}, 3.5f, 2.0f});  // FAIL turning
     s.layoutPaths.push_back({"porch_step", "walk", {{6, 0, 0}, {10.012f, 0.26f, 0}, {11.5f, 0.3f, 0}}, 1.2f, 2.2f}); // FAIL steps
+    s.layoutPaths.push_back({"low_beam", "walk", {{-10, 0, -10}, {-4, 0, -10}}, 1.2f, 2.2f});                    // FAIL envelope
     s.layoutPaths.push_back({"chipped_step", "walk", {{16, 0, 0}, {19, 0.15f, 0}, {20.012f, 0.26f, 0}, {21.5f, 0.3f, 0}}, 1.0f, 2.1f}); // good
     s.layoutPaths.push_back({"steep_ramp", "accessible", {{-12, 0, 11}, {-0.5f, 0.95f, 11}}, 1.5f, 2.2f});    // FAIL slope
     s.layoutPaths.push_back({"open_walk", "walk", {{-25, 0, 20}, {-15, 0, 20}, {-5, 0, 25}}, 1.5f, 2.2f});    // good
@@ -1537,9 +1551,10 @@ int RunSelfTest(const Config& limits, bool verbose)
         rep.PrintDetails();
         rep.PrintSummary();
     }
+    // path.envelope: only low_beam's beam; the steps of porch_step and chipped_step must not read as obstacles.
     const Expect expect[] = {{"box.sanity", 0},    {"box.dimensions", -1}, {"box.containment", 1}, {"box.overlap", 1},
-                             {"box.clearance", 1}, {"box.support", 1},     {"path.sanity", 0},     {"path.steps", 1},
-                             {"path.slope", 1},    {"path.turning", -2}};
+                             {"box.clearance", 1}, {"box.support", 1},     {"path.sanity", 0},     {"path.envelope", 1},
+                             {"path.steps", 1},    {"path.slope", 1},      {"path.turning", -2}};
     int bad = 0;
     for (const Expect& e : expect)
     {
