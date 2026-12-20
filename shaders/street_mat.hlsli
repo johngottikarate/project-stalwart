@@ -100,12 +100,28 @@ void ShadePaintedMetal(PixelIn pin, inout float3 albedo, inout float rough, inou
     }
     float3 p = pin.wpos;
     float2 q = float2(p.x + p.z, p.y);                     // along the part and up (posts, rails, boxes)
-    // Chips: patchy noise, more of them with age.
+    // Rain shelter (shader_shared.h, Vertex): run-down needs run-off, so a covered piece gets no streaks; its paint
+    // still ages, by wear where people touch and kick it rather than by water.
+    bool unpanelled = pin.panelSize.x == 0.0 && pin.panelSize.y == 0.0;
+    float shelter = unpanelled ? saturate(pin.panelPos.y) : 0.0;
+    float kick = shelter * (1.0 - smoothstep(0.30, 0.50, pin.extra.x));               // shoes, 0-0.4 m
+    float handleQ = unpanelled ? pin.panelPos.x : 0.0;
+    float hand = handleQ != 0.0 ? shelter * smoothstep(0.80, 0.95, pin.extra.x) * (1.0 - smoothstep(1.50, 1.65, pin.extra.x)) *
+                                  (1.0 - smoothstep(0.08, 0.30, abs(q.x - handleQ))) : 0.0;
+    // Chips: patchy noise, more of them with age, and where boots and hands knock the paint off.
     float chip = Fbm(q * 6.0 + pin.seed * 37.0, 3) + 0.25 * VNoise(q * 31.0 + 3.0);
-    float rusty = smoothstep(0.80, 0.86, chip + 0.12 * g.age);
-    float3 rust = STREET_RUST * lerp(0.7, 1.25, VNoise(q * 55.0));
-    // Streaks: noise stretched vertically, hanging below the chips.
-    float streak = smoothstep(0.55, 0.9, VNoise(float2(q.x * 14.0, q.y * 0.9) + 5.0)) * 0.45;
+    float rusty = smoothstep(0.80, 0.86, chip + 0.12 * g.age + 0.10 * kick + 0.06 * hand);
+    // Under cover a chip shows grey primer and dry steel more than rust.
+    float3 rust = lerp(STREET_RUST, float3(0.13, 0.12, 0.11), 0.6 * shelter) * lerp(0.7, 1.25, VNoise(q * 55.0));
+    // Streaks: noise stretched vertically, hanging below the chips; none under cover.
+    float streak = smoothstep(0.55, 0.9, VNoise(float2(q.x * 14.0, q.y * 0.9) + 5.0)) * 0.45 * (1.0 - shelter);
+    // Sheltered enamel chalks evenly instead (a little lighter and greyer).
+    albedo = lerp(albedo, dot(albedo, float3(0.2126, 0.7152, 0.0722)) * 1.15 + 0.006, 0.15 * shelter * saturate(g.age + 0.5));
+    // Shoe marks low on the piece: dark rubber scuffs, smeared sideways.
+    albedo *= 1.0 - 0.35 * kick * smoothstep(0.50, 0.80, VNoise(float2(q.x * 9.0, q.y * 26.0) + pin.seed * 11.0));
+    // Hand grime round the handle: darker and burnished.
+    albedo = lerp(albedo, STREET_GRIME, 0.45 * hand);
+    rough = lerp(rough, 0.35, 0.5 * hand);
     albedo = lerp(albedo, lerp(albedo, rust, 0.55), streak);
     albedo = lerp(albedo, rust, rusty);
     rough = lerp(rough, 0.88, max(rusty, streak * 0.5));
