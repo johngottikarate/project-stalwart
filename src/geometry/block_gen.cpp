@@ -468,6 +468,8 @@ private:
         const float3 col = pick < 0.55f ? float3{0.085f, 0.036f, 0.033f} : pick < 0.75f ? float3{0.05f, 0.10f, 0.06f}
                          : pick < 0.90f ? float3{0.20f, 0.20f, 0.19f} : float3{0.035f, 0.035f, 0.035f};
         const float ground = At(w, o.u0, 0.0f, 0.0f).y;
+        const V3 hp = At(w, hx, o.v0 + 1.2f, leafD);
+        const float handleQ = hp.x + hp.z;                                         // ShadePaintedMetal's along-coordinate
         auto& vs = b_.mesh().vertices;
         for (size_t i = vBack; i < v0; ++i)
         {
@@ -480,6 +482,8 @@ private:
             vs[i].flags |= VF_ALBEDO_OVERRIDE;
             vs[i].windowRect = lock ? float4{0.42f, 0.42f, 0.40f, 0.45f} : float4{col.x, col.y, col.z, 0.55f};
             vs[i].extra.x = vs[i].pos.y - ground;                                   // road splash height
+            vs[i].panelSize = {0.0f, 0.0f};
+            vs[i].panelPos = {handleQ, 1.0f};   // fully sheltered (recess under the canopy), the handle's position
         }
     }
 
