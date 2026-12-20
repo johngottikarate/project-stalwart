@@ -443,4 +443,84 @@ void BuildPorchSteps(MeshBuilder& b, const PorchSteps& s, V3* boxMin, V3* boxMax
     if (boxMax) *boxMax = mx;
 }
 
+// ------------------------------------------------------------------ the roof membrane and its snow
+// Drift lengths after the snow-load codes' drift geometry (SP 20.13330.2016 annex B, ASCE 7 7.7-7.8: drift width
+// w = 4 hd, hd the drift height, itself below the obstruction's height): e-folding over 2-3 h in the lee and 1.2 h on
+// the windward side; the open field between is scoured to a thin crust.
+RoofSnowCauses RoofCausesAt(const RoofSite& r, float x, float z)
+{
+    RoofSnowCauses c;
+    const V3 w = r.windLocal;
+    float lee = 0.0f, windward = 0.0f, melt = 0.0f;
+    // parapets: edge outward normals and the distance in from each edge
+    const struct { float nx, nz, d; } edges[4] = {
+        {-1, 0, x - r.x0}, {1, 0, r.x1 - x}, {0, -1, z - r.z0}, {0, 1, r.z1 - z}};
+    for (const auto& e : edges)
+    {
+        const float facing = e.nx * w.x + e.nz * w.z;   // > 0: the wind leaves over this edge (downwind parapet)
+        const float d = std::max(e.d, 0.0f);
+        if (facing < 0.0f) lee = std::max(lee, -facing * RfExp(-d / (2.0f * r.parapetH)));
+        else windward = std::max(windward, 0.7f * facing * RfExp(-d / (1.2f * r.parapetH)));
+    }
+    for (const RoofObstacle& o : r.obstacles)
+    {
+        const float cx = 0.5f * (o.x0 + o.x1), cz = 0.5f * (o.z0 + o.z1);
+        const float hx = 0.5f * (o.x1 - o.x0), hz = 0.5f * (o.z1 - o.z0);
+        const float px = x - cx, pz = z - cz;
+        // along-wind and cross-wind coordinates, and the box's half extents in them
+        const float along = px * w.x + pz * w.z, cross = -px * w.z + pz * w.x;
+        const float ha = hx * std::fabs(w.x) + hz * std::fabs(w.z), hc = hx * std::fabs(w.z) + hz * std::fabs(w.x);
+        const float side = RfSat(1.0f - (std::fabs(cross) - hc) / std::max(0.6f * o.h, 0.2f));
+        if (along > ha) lee = std::max(lee, side * RfExp(-(along - ha) / (3.0f * o.h)));
+        else if (along < -ha) windward = std::max(windward, 0.7f * side * RfExp((along + ha) / (1.6f * o.h)));
+        // melt ring round a warm stack: distance to the box
+        if (o.heat > 0.0f)
+        {
+            const float dx = std::max(std::fabs(px) - hx, 0.0f), dz = std::max(std::fabs(pz) - hz, 0.0f);
+            melt = std::max(melt, o.heat * RfExp(-std::sqrt(dx * dx + dz * dz) / 0.6f));
+        }
+    }
+    c.shelter = RfSat(lee + windward);
+    c.exposure = RfSat(1.0f - 5.0f * c.shelter);
+    c.melt = melt;
+    return c;
+}
+
+void BuildRoofMembrane(MeshBuilder& b, const RoofSite& r)
+{
+    b.material = MAT_ROOF;
+    b.seed = r.seed;
+    b.panel = nullptr;
+    b.flags = 0;
+    const int nx = std::max(1, static_cast<int>(std::ceil((r.x1 - r.x0) / r.cell)));
+    const int nz = std::max(1, static_cast<int>(std::ceil((r.z1 - r.z0) / r.cell)));
+    std::vector<uint32_t> ids(static_cast<size_t>((nx + 1) * (nz + 1)));
+    std::vector<Vertex>& vs = b.mesh().vertices;
+    for (int j = 0; j <= nz; ++j)
+        for (int i = 0; i <= nx; ++i)
+        {
+            const float x = LerpF(r.x0, r.x1, static_cast<float>(i) / static_cast<float>(nx));
+            const float z = LerpF(r.z0, r.z1, static_cast<float>(j) / static_cast<float>(nz));
+            const uint32_t id = b.EmitUV({x, r.y, z}, kUp, {1, 0, 0}, {0, 0, 1}, x, z);
+            const RoofSnowCauses c = RoofCausesAt(r, x, z);
+            Vertex& v = vs[id];
+            v.panelPos = {SnowDepthFromCauses(c.shelter, c.exposure, c.melt, c.wear), c.melt};
+            v.panelSize = {0.0f, 1.0f};   // baked snow causes (snow.hlsli ApplySnow)
+            ids[static_cast<size_t>(j * (nx + 1) + i)] = id;
+        }
+    auto at = [&](int i, int j) { return ids[static_cast<size_t>(j * (nx + 1) + i)]; };
+    for (int j = 0; j < nz; ++j)
+        for (int i = 0; i < nx; ++i)
+        {
+            const float x0 = LerpF(r.x0, r.x1, static_cast<float>(i) / static_cast<float>(nx));
+            const float x1 = LerpF(r.x0, r.x1, static_cast<float>(i + 1) / static_cast<float>(nx));
+            const float z0 = LerpF(r.z0, r.z1, static_cast<float>(j) / static_cast<float>(nz));
+            const float z1 = LerpF(r.z0, r.z1, static_cast<float>(j + 1) / static_cast<float>(nz));
+            b.Tri(at(i, j), at(i + 1, j), at(i + 1, j + 1), {x0, r.y, z0}, {x1, r.y, z0}, {x1, r.y, z1}, kUp);
+            b.Tri(at(i, j), at(i + 1, j + 1), at(i, j + 1), {x0, r.y, z0}, {x1, r.y, z1}, {x0, r.y, z1}, kUp);
+        }
+    b.material = MAT_CONCRETE;
+    b.seed = 0;
+}
+
 } // namespace sw::geo

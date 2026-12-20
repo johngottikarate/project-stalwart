@@ -5,6 +5,7 @@
 // ground and d is depth behind the facade plane (positive into the building).
 #include "geometry/block_gen.h"
 #include "geometry/block_roof.h"
+#include "shared/roof_shared.h"
 #include "shared/light_desc.h"
 #include "geometry/interior_plan.h"
 #include "geometry/slab_shade.h"
@@ -936,11 +937,18 @@ private:
             b_.material = MAT_RUST_METAL;
             b_.Box(At(w, ua, Htop_ + ph_, -0.05f), At(w, ub, Htop_ + ph_ + 0.035f, 0.3f));
         }
-        b_.material = MAT_ROOF;
-        b_.seed = H(94, 0);
-        b_.maxCell = 1.0f;
-        b_.Rect({-L_ * 0.5f + 0.25f, Htop_, 0.25f}, {L_ * 0.5f - 0.25f, Htop_, D_ - 0.25f}, kUp);
-        b_.maxCell = 0.75f;
+        // The membrane is emitted after the roof furniture (BuildRoofMembrane, block_roof.cpp), which shelters, scours
+        // and melts its snow; the wind is the scene's (roof_shared.h) turned into this block's frame.
+        RoofSite site;
+        site.x0 = -L_ * 0.5f + 0.25f;
+        site.x1 = L_ * 0.5f - 0.25f;
+        site.z0 = 0.25f;
+        site.z1 = D_ - 0.25f;
+        site.y = Htop_;
+        site.parapetH = ph_;
+        site.windLocal = {b_.xf.c * SCENE_WIND_TO_X - b_.xf.s * SCENE_WIND_TO_Z, 0.0f,
+                          b_.xf.s * SCENE_WIND_TO_X + b_.xf.c * SCENE_WIND_TO_Z};
+        site.seed = H(94, 0);
 
         Rng rng(HashU(seed_, 4242));
         int antennas = 0;
@@ -957,6 +965,7 @@ private:
             b_.Box({sc - 1.68f, Htop_ + 2.4f, 0.82f}, {sc + 1.68f, Htop_ + 2.46f, 4.18f});
             b_.Box({sc - 0.45f, Htop_, 4.1f}, {sc + 0.45f, Htop_ + 1.9f, 4.14f}, F_NY | F_NZ);
             RecordSolid({sc - 1.68f, Htop_, 0.82f}, {sc + 1.68f, Htop_ + 2.46f, 4.18f});
+            site.obstacles.push_back({sc - 1.6f, 0.9f, sc + 1.6f, 4.1f, 2.4f, 0.0f});
             // Roof drain.
             float xd = 0.5f * (sx0 + sx1) + rng.Range(-2.0f, 2.0f);
             b_.Box({xd - 0.18f, Htop_, D_ * 0.5f - 0.18f}, {xd + 0.18f, Htop_ + 0.04f, D_ * 0.5f + 0.18f}, F_NY);
@@ -978,6 +987,7 @@ private:
                 b_.Box({x - 0.32f, Htop_ + h + 0.1f, z - 0.32f}, {x + 0.32f, Htop_ + h + 0.14f, z + 0.32f});
                 b_.Pole({x, Htop_ + h, z}, {x, Htop_ + h + 0.1f, z}, 0.04f, 0.04f, 6, false, false);
                 RecordSolid({x - 0.32f, Htop_, z - 0.32f}, {x + 0.32f, Htop_ + h + 0.14f, z + 0.32f});
+                site.obstacles.push_back({x - 0.25f, z - 0.25f, x + 0.25f, z + 0.25f, h, 1.0f});   // warm flat air
             }
             // Bent TV antennas.
             int na = rng.IRange(0, 2);
@@ -990,6 +1000,7 @@ private:
                 V3 top = base + V3{rng.Range(-0.25f, 0.25f), h, rng.Range(-0.25f, 0.25f)};
                 b_.material = MAT_CONCRETE;
                 b_.Box({x - 0.15f, Htop_, z - 0.15f}, {x + 0.15f, Htop_ + 0.2f, z + 0.15f}, F_NY);
+                site.obstacles.push_back({x - 0.15f, z - 0.15f, x + 0.15f, z + 0.15f, 0.2f, 0.0f});
                 b_.material = MAT_RUST_METAL;
                 b_.seed = rng.Uniform();
                 b_.Pole(base + V3{0, 0.2f, 0}, top, 0.025f, 0.017f, 6, false, true);
@@ -1009,6 +1020,7 @@ private:
                 }
             }
         }
+        BuildRoofMembrane(b_, site);
         ResetState();
     }
 };

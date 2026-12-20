@@ -261,6 +261,47 @@ int main()
     CHECKW(AngleProudOk(withAngle.mesh, why), "angle_proud: ");
     Check(!AngleProudOk(BuildOne(0.61f, 0x80000000u).mesh, why), "selftest angle_proud: a porch without angles passed");
 
+    // ---- roof snow from causes (RoofCausesAt, SnowDepthFromCauses, SnowCoverFromDepth)
+    {
+        RoofSite r;
+        r.x0 = -20; r.x1 = 20; r.z0 = 0; r.z1 = 12; r.y = 0; r.parapetH = 0.9f;
+        r.windLocal = Normalize(V3{SCENE_WIND_TO_X, 0, SCENE_WIND_TO_Z});
+        r.obstacles.push_back({-1.6f, 4.0f, 1.6f, 7.0f, 2.4f, 0.0f});     // a machine room
+        r.obstacles.push_back({10.0f, 6.0f, 10.5f, 6.5f, 1.0f, 1.0f});    // a warm vent stack
+        const V3 trueWind = r.windLocal;
+        auto leeOk = [trueWind](const RoofSite& q) {
+            // downwind of the machine room (the scene's wind) the snow is sheltered, upwind it is not
+            V3 c{0, 0, 5.5f}, w = trueWind;
+            float lee = RoofCausesAt(q, c.x + w.x * 3.5f, c.z + w.z * 3.5f).shelter;
+            float up = RoofCausesAt(q, c.x - w.x * 5.0f, c.z - w.z * 5.0f).shelter;
+            float far = RoofCausesAt(q, c.x + w.x * 12.0f, c.z + w.z * 12.0f).shelter;
+            return lee > 0.3f && lee > up + 0.15f && lee > far;
+        };
+        auto meltOk = [](const RoofSite& q) {
+            return RoofCausesAt(q, 10.8f, 6.25f).melt > 0.4f && RoofCausesAt(q, 13.0f, 6.25f).melt < 0.05f;
+        };
+        Check(leeOk(r), "roof lee: no drift in the lee of the machine room");
+        Check(meltOk(r), "roof melt: no ring round the warm stack, or one that reaches 2.5 m");
+        RoofSite rev = r;
+        rev.windLocal = -r.windLocal;
+        Check(!leeOk(rev), "selftest roof lee: the wind blowing the other way passed");
+        RoofSite cold = r;
+        cold.obstacles[1].heat = 0.0f;
+        Check(!meltOk(cold), "selftest roof melt: a cold stack passed");
+        // the open field is scoured thinner than the lee drift, and melt and wear only thin the snow
+        RoofSnowCauses open = RoofCausesAt(r, -12.0f, 6.0f);   // 8 m in from the west parapet, upwind of the room
+        float dOpen = SnowDepthFromCauses(open.shelter, open.exposure, open.melt, open.wear);
+        float dLee = SnowDepthFromCauses(1, 0, 0, 0), dMelt = SnowDepthFromCauses(0.3f, 0.2f, 0.8f, 0.0f);
+        std::printf("  roof depth: open %.3f (shelter %.3f exposure %.3f), lee %.3f, melted %.3f\n", dOpen, open.shelter,
+                    open.exposure, dLee, dMelt);
+        Check(dOpen < 0.5f && dLee > 2.0f && dMelt < SnowDepthFromCauses(0.3f, 0.2f, 0.0f, 0.0f),
+              "snow depth: open field not scoured, lee not deepened, or melt not thinning");
+        bool mono = SnowCoverFromDepth(0.0f, 0.5f) == 0.0f && SnowCoverFromDepth(0.2f, 0.0f) == 1.0f;
+        for (float d = 0.0f; d < 0.1f; d += 0.002f)
+            mono = mono && SnowCoverFromDepth(d + 0.002f, 0.5f) >= SnowCoverFromDepth(d, 0.5f);
+        Check(mono, "snow cover: not 0 on bare roof, 1 under deep snow, and monotone in depth");
+    }
+
     // ---- determinism
     bool same = a.mesh.vertices.size() == b.mesh.vertices.size() && a.mesh.indices == b.mesh.indices &&
                 std::memcmp(a.mesh.vertices.data(), b.mesh.vertices.data(), a.mesh.vertices.size() * sizeof(Vertex)) == 0;

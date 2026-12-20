@@ -37,4 +37,31 @@ struct NosingWear { float chip = 0, round = 0, dish = 0, spall = 0; };
 NosingWear PorchNosingWear(const PorchSteps& s, int k, float across);
 uint32_t PorchAngleMask(const PorchSteps& s);
 
+// A flat roof inside its parapets, in the builder's local frame (before b.xf). Obstacles stand on the membrane and
+// shelter snow in their lee or melt it round them; the parapets are obstacles along the four edges.
+struct RoofObstacle
+{
+    float x0, z0, x1, z1;  // plan box (local m)
+    float h;               // height above the membrane (m)
+    float heat = 0;        // 0..1: warm air leaking out (vent stacks over the flats); melts a ring round it
+};
+struct RoofSite
+{
+    float x0, x1, z0, z1;  // membrane rectangle, local
+    float y;               // membrane height, local
+    float parapetH;        // parapet height above the membrane
+    V3 windLocal;          // SCENE_WIND_TO in this frame (unit, y = 0)
+    std::vector<RoofObstacle> obstacles;
+    float cell = 0.5f;     // grid spacing (m): drift and melt gradients live at this scale
+    float seed = 0;
+};
+
+// The snow causes (roof_shared.h SnowDepthFromCauses inputs) at local plan point (x, z).
+struct RoofSnowCauses { float shelter = 0, exposure = 0, melt = 0, wear = 0; };
+RoofSnowCauses RoofCausesAt(const RoofSite& r, float x, float z);
+
+// Emits the membrane (MAT_ROOF) as a grid whose vertices carry the baked snow (panelPos = (relative depth from
+// SnowDepthFromCauses, melt), panelSize.y = 1 marks it baked). Leaves material / seed / flags reset as BuildPorchSteps.
+void BuildRoofMembrane(MeshBuilder& b, const RoofSite& r);
+
 } // namespace sw::geo
