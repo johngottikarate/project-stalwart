@@ -1247,8 +1247,9 @@ void Renderer::WaitForFence(uint64_t value)
 {
     if (value == 0 || fence_->GetCompletedValue() >= value) return;
     SW_CHECK(fence_->SetEventOnCompletion(value, fenceEvent_));
-    if (WaitForSingleObject(fenceEvent_, 10000) != WAIT_OBJECT_0)
-        CheckDeviceRemoved(E_FAIL, "GPU fence wait (10 s timeout)");
+    const DWORD timeout = desc_.warp ? 90000 : 10000;
+    if (WaitForSingleObject(fenceEvent_, timeout) != WAIT_OBJECT_0)
+        CheckDeviceRemoved(E_FAIL, desc_.warp ? "WARP fence wait (90 s timeout)" : "GPU fence wait (10 s timeout)");
 }
 
 void Renderer::DrainBeforeRelease() noexcept
@@ -1257,10 +1258,16 @@ void Renderer::DrainBeforeRelease() noexcept
     const uint64_t marker = ++fenceCounter_;
     const HRESULT reason = device_->GetDeviceRemovedReason();
     const HRESULT signal = SUCCEEDED(reason) ? queue_->Signal(fence_.Get(), marker) : reason;
-    const HRESULT event = SUCCEEDED(signal) ? fence_->SetEventOnCompletion(marker, fenceEvent_) : signal;
-    if (SUCCEEDED(event) && WaitForSingleObject(fenceEvent_, 10000) == WAIT_OBJECT_0 &&
+    // A previous fence wait may still have a signal pending on the ordinary event.
+    const HANDLE drainEvent = SUCCEEDED(signal) ? CreateEventW(nullptr, FALSE, FALSE, nullptr) : nullptr;
+    const HRESULT event = drainEvent ? fence_->SetEventOnCompletion(marker, drainEvent) :
+        (FAILED(signal) ? signal : HRESULT_FROM_WIN32(GetLastError()));
+    if (SUCCEEDED(event) && WaitForSingleObject(drainEvent, 10000) == WAIT_OBJECT_0 &&
         SUCCEEDED(device_->GetDeviceRemovedReason()) && fence_->GetCompletedValue() >= marker)
+    {
+        CloseHandle(drainEvent);
         return;
+    }
 
     Log("ERROR: GPU queue could not be drained before release (signal 0x%08X, event 0x%08X, device 0x%08X). Exiting with resources retained.",
         static_cast<unsigned>(signal), static_cast<unsigned>(event),

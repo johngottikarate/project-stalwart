@@ -548,6 +548,7 @@ int Run(const fs::path& exeDir)
             if (args.hero >= 0.0f) view.heroWindowOn = args.hero;  // camera stays the Director's unless a view is active
             const int warmupFrames = args.warmup > 1 ? 1 : 0;
             double cpuSum = 0;
+            const double captureStart = args.warp ? NowSeconds() : 0.0;
             for (int i = 0; i < args.warmup; ++i)
             {
                 const bool measure = i >= warmupFrames;
@@ -561,7 +562,12 @@ int Run(const fs::path& exeDir)
             std::vector<uint8_t> pixels;
             uint32_t w = 0, h = 0;
             size_t pitch = 0;
+            if (args.warp)
+                Log("WARP CPU frame submission %.3f ms/frame", cpuSum * 1000.0 / (args.warmup - warmupFrames));
             renderer.ReadCapture(pixels, w, h, pitch);
+            if (args.warp)
+                Log("WARP GPU complete and read back in %.3f ms for %d frame(s)",
+                    (NowSeconds() - captureStart) * 1000.0, args.warmup);
             SavePngRgb(args.out, w, h, pixels.data(), pitch);
             Log("shot %d t=%.2f %ux%u -> %s (%s)", args.shot, args.time, w, h, Narrow(args.out).c_str(), director.Status().c_str());
             LogRenderTimings(renderer.AverageTimings());
