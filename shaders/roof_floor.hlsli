@@ -22,7 +22,12 @@ void ShadeTreadScan(PixelIn pin, uint set, float tileMeters, out float3 alb, out
     ScanFrame f = ScanUvFrame(pin.seed, SCAN_ALL);
     float2 base = float2(pin.uv.x, -pin.uv.y) / max(tileMeters, 0.01);
     bool steel = pin.windowRect.z > 1.5;
-    if (steel)
+    if (pin.windowRect.z > 2.5)
+    {   // the handrail: u along the pipe, v round it (block_roof.cpp swaps Tube's uv), the same rust scan
+        set = TEXSET_RUST;
+        base = pin.uv / TREAD_STEEL_TILE;
+    }
+    else if (steel)
     {   // The steel angle: rust from set 2 (rusty_metal_02), blotchy and without direction. Set 10's paint-over-rust
         // scan was tried first: its rust runs are longer than the 5 cm leg and read as a barcode in any orientation.
         // u along the nosing, v from the top of the horizontal leg back and down the vertical leg.
@@ -58,14 +63,34 @@ void TreadSteel(PixelIn pin, float h, float3 scan, inout float3 albedo, inout fl
     float3 mean = TexSetMap(TEXSET_RUST, TEXMAP_ALBEDO).SampleLevel(sWrap, float2(0.5, 0.5), 16.0).rgb;
     float grain = clamp(dot(scan, lumW) / max(dot(mean, lumW), 0.02), 0.7, 1.25);
     float3 paintCol = float3(0.50, 0.34, 0.035) * grain;   // weathered yellow enamel (sRGB about 190, 160, 50)
-    float bare = top * smoothstep(0.45, 0.85, footTop) * (1.0 - paint);
-    albedo = lerp(lerp(scan, paintCol, paint), float3(0.45, 0.45, 0.46), bare);   // worn mild steel, F0 about 0.45
-    rough = lerp(lerp(rough, 0.55, paint), 0.42, bare);   // scuffed by grit, not polished
+    // Abraded steel: bright grey and rough, scratched by grit in every direction, so it reflects a broad cone of the sky
+    // rather than mirroring the dark ground; rust stays in the pits where water sits (the scan's low occlusion).
+    float bare = top * smoothstep(0.45, 0.85, footTop) * (1.0 - paint) * smoothstep(0.25, 0.55, h);
+    albedo = lerp(lerp(scan, paintCol, paint), float3(0.56, 0.56, 0.57), bare);   // mild steel, F0 about 0.56
+    rough = lerp(lerp(rough, 0.55, paint), 0.62, bare);
     metal = bare;
+}
+
+// The handrail: one coat of ochre enamel (the reference's) over set 2's rust, lost first in the pits; on top, where
+// hands slide along it, the film is rubbed thin to a polished steel line, most near the ends where hands grip.
+void TreadRail(PixelIn pin, float h, float3 scan, inout float3 albedo, inout float rough, inout float metal)
+{
+    const float3 lumW = float3(0.2126, 0.7152, 0.0722);
+    float3 mean = TexSetMap(TEXSET_RUST, TEXMAP_ALBEDO).SampleLevel(sWrap, float2(0.5, 0.5), 16.0).rgb;
+    float grain = clamp(dot(scan, lumW) / max(dot(mean, lumW), 0.02), 0.8, 1.15);
+    float paint = HeightBlend(1.0 - h, h, 0.88, 4.0);
+    float3 paintCol = float3(0.42, 0.27, 0.045) * grain;   // weathered ochre enamel
+    float top = smoothstep(0.75, 0.97, pin.Ng.y);
+    float grip = 0.55 + 0.45 * smoothstep(0.6, 0.0, min(pin.panelPos.x, 0.6));   // hands land near the foot first
+    float rub = top * grip * paint * (0.6 + 0.4 * VNoise(float2(pin.panelPos.x * 9.0, pin.seed * 31.0)));
+    albedo = lerp(lerp(scan, paintCol, paint), float3(0.60, 0.59, 0.57), rub);
+    rough = lerp(lerp(rough, 0.5, paint), 0.32, rub);
+    metal = rub;
 }
 
 void TreadWear(PixelIn pin, float h, float3 scan, inout float3 albedo, inout float rough, inout float metal, inout float3 N)
 {
+    if (pin.windowRect.z > 2.5) { TreadRail(pin, h, scan, albedo, rough, metal); return; }
     if (pin.windowRect.z > 1.5) { TreadSteel(pin, h, scan, albedo, rough, metal); return; }
     float across = pin.panelPos.x, toNosing = max(pin.panelPos.y, 0.0);
     float halfWidth = pin.panelSize.x, going = pin.panelSize.y;

@@ -775,15 +775,28 @@ Roofs are not started yet. This section covers the walked floors.
   three failed fixes of one giveaway, the angle's scan. Set 10's rust streaks are longer than the 5 cm leg and read as a
   barcode in every orientation; set 2 fixed it in r7.
 
-### Restart point
-Round 8 on the steps, the coordinator's giveaways in order:
-1. bare steel reads black;
-2. the handrail is a flat strip with stripes;
-3. the walked-line snow still sits in blotches;
-4. the cheek walls are unpainted;
-5. then the albedo at 2/10/30 m with `review/windows/albedo_exact.py`.
+### Round 8 (the coordinator's five giveaways)
+1. **Bare steel:** abraded steel is now bright grey (0.56) and rough (0.62), not a near-black mirror of the ground. Rust
+   stays in the scan's pits.
+2. **Handrail:** a 12-sided pipe on 10-sided posts. It is now `MAT_TREAD` kind 3 (`TreadRail`) with u along the pipe: one
+   ochre film over rust, rubbed to polished steel on top where hands slide, most near the foot. `ShadePaintedMetal`'s
+   world-space chips had made bands round the thin pipe; that file is the street track's and was not changed.
+3. **Snow on the walked line:** `TreadSnowKeep` now saturates at footfall 0.3, and `ApplySnow` greys what is left
+   (slush ≥ 1 - keep). The line is trodden grey or bare. Snow stays toward the step ends, and as patches about 0.6 m off
+   the axis, where footfall is about 0.1.
+4. **Cheek walls:** `VF_FACADE` puts them on the plinth's own scan and peeling paint (`BuildingCastConcrete`).
+5. **Tread mean albedo, exact through the post chain:**
+   - Method: `review/windows/albedo_exact.py`, with five builds forcing the tread concrete to 0, .25, .5, .75 and 1.
+   - Views: `tread_d2`, `tread_d10` and `tread_d30`, the entrance_3 landing at 70° down.
+   - Result (luminance): 0.2729 at 2 m, 0.2739 at 10 m, 0.2737 at 30 m. The spread is 0.4 % (budget 2 %), within the
+     cited 0.20-0.40.
+   - Renders: `review/shading/sidebyside/roofs/r8/albedo/`.
 
-Then the roof: measure the bare fraction first.
+Sheets: `review/shading/sidebyside/roofs/r8/`.
+
+### Restart point
+The steps are reported to the coordinator after round 8. Next is the roof: measure the bare fraction from above in snow
+first, then set 17 on MAT_ROOF and the membrane, parapet, drain, exit and vent geometry.
 
 ## Ingenuity (phase 2b, walked floors)
 - **Reuse:** one footfall field (`src/shared/roof_shared.h`, compiled as both C++ and HLSL) drives:
@@ -802,4 +815,4 @@ Then the roof: measure the bare fraction first.
 
 Task log for the coordinator
 
-- 2026-12-19 7:55 PM CT · claude-1 · shading + geometry · walked floors r7: MAT_TREAD, footfall-driven nosings, painted angles, snow keep · 26/26 tests · max +0.139 ms GPU at 1600x900, BuildScene +0.37 s · `docs/agent-reports/shading.md`
+- 2026-12-19 7:55 PM CT · claude-1 · shading + geometry · walked floors r7: MAT_TREAD, footfall-driven nosings, painted angles, snow keep · 26/26 tests · max +0.139 ms GPU at 1600x900 (r6), BuildScene +0.37 s, tread albedo spread 0.4 % at 2/10/30 m · `docs/agent-reports/shading.md`
