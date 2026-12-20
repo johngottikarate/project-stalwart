@@ -794,6 +794,14 @@ Roofs are not started yet. This section covers the walked floors.
 
 Sheets: `review/shading/sidebyside/roofs/r8/`.
 
+**Cheek walls, final (r8c).** The cheeks carry `VF_FACADE` with the band marker. `ShadePanelScan` now decides
+"band" through `IsFacadeBand` (shader_shared.h), the predicate geomtest also uses. The cheeks take the plinth's band
+path: its scan and peeling paint. Confirming render: `review/shading/sidebyside/roofs/r8c/sheet_rf_steps_3.png`. That
+is one render, not a new round.
+
+GPU: the round-8 5-run perfab was disturbed (3-5 ms spread on one view), so r6's +0.139 ms maximum stands until the
+pre-landing re-time on a quiet machine.
+
 ### Restart point
 The steps are reported to the coordinator after round 8. Next is the roof: measure the bare fraction from above in snow
 first, then set 17 on MAT_ROOF and the membrane, parapet, drain, exit and vent geometry.
