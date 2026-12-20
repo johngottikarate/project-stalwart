@@ -10,6 +10,7 @@
 //     [--ppr PLANE|off]                            mirrored puddles on that SceneGeometry::PuddlePlane id, or off
 //   any mode:
 //     [--d3d-debug [on|gpu|off]]                   D3D12 debug layer (bare: on; gpu adds GPU-based validation),
+//     [--adapter warp]                            use the Windows software D3D12 adapter,
 //                                                  messages and a "D3D12 debug: N errors, M warnings" line in
 //                                                  stalwart.log; overrides [render] d3d_debug (default off)
 #include "common.h"
@@ -53,6 +54,7 @@ struct Args
     std::string switches;    // --switch living=0,street=1
     std::string ppr;         // --ppr <PuddlePlane id> | off (overrides [ppr] enabled and plane)
     std::string d3dDebug;    // --d3d-debug [on|gpu|off] (overrides [render] d3d_debug)
+    bool warp = false;
 };
 
 bool g_interactive = false;  // windowed mode: also show errors in a message box
@@ -114,6 +116,12 @@ Args ParseArgs()
         else if (k == L"--drop-circuit") { a.dropCircuit = Narrow(need(i, L"--drop-circuit")); ++i; }
         else if (k == L"--switch") { a.switches = Narrow(need(i, L"--switch")); ++i; }
         else if (k == L"--ppr") { a.ppr = Narrow(need(i, L"--ppr")); ++i; }
+        else if (k == L"--adapter")
+        {
+            if (need(i, L"--adapter") != L"warp") Fail("--adapter expects warp");
+            a.warp = true;
+            ++i;
+        }
         else if (k == L"--d3d-debug")
         {
             // The value is optional: take the next argument only if it is a mode, so "--d3d-debug --view x" works.
@@ -460,6 +468,7 @@ int Run(const fs::path& exeDir)
     rd.vsync = !args.shotMode && !args.noVsync;
     rd.ppr = settings.pprEnabled;
     rd.d3dDebug = settings.d3dDebug;
+    rd.warp = args.warp;
     Renderer renderer;
     renderer.Init(window.Handle(), rd);
 

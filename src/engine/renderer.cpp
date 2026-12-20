@@ -201,17 +201,30 @@ void Renderer::CreateDevice()
     for (UINT i = 0;; ++i)
     {
         ComPtr<IDXGIAdapter1> a;
-        if (factory_->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&a)) == DXGI_ERROR_NOT_FOUND)
+        if (desc_.warp)
+            SW_CHECK(factory_->EnumWarpAdapter(IID_PPV_ARGS(&a)));
+        else if (factory_->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&a)) == DXGI_ERROR_NOT_FOUND)
             break;
         DXGI_ADAPTER_DESC1 ad = {};
         a->GetDesc1(&ad);
-        if (ad.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
+        if (!desc_.warp && (ad.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
         ComPtr<ID3D12Device> dev;
-        if (FAILED(D3D12CreateDevice(a.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev)))) continue;
+        const HRESULT create = D3D12CreateDevice(a.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev));
+        if (desc_.warp && FAILED(create))
+            Fail("WARP D3D12 device creation at feature level 12_0 failed: " + HrText(create));
+        if (FAILED(create)) continue;
 
         D3D12_FEATURE_DATA_SHADER_MODEL sm = {D3D_SHADER_MODEL_6_6};
-        if (FAILED(dev->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm))) || sm.HighestShaderModel < D3D_SHADER_MODEL_6_6)
+        const HRESULT shaderModel = dev->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm));
+        if (desc_.warp && FAILED(shaderModel))
+            Fail("WARP shader model 6.6 capability query failed: " + HrText(shaderModel));
+        if (FAILED(shaderModel) || sm.HighestShaderModel < D3D_SHADER_MODEL_6_6)
         {
+            if (desc_.warp)
+            {
+                Log("WARP highest shader model: 0x%x", static_cast<unsigned>(sm.HighestShaderModel));
+                Fail("WARP lacks shader model 6.6");
+            }
             Log("adapter %s lacks shader model 6.6, skipping", Narrow(ad.Description).c_str());
             continue;
         }
@@ -225,12 +238,17 @@ void Renderer::CreateDevice()
         fl.pFeatureLevelsRequested = levels;
         device_->CheckFeatureSupport(D3D12_FEATURE_FEATURE_LEVELS, &fl, sizeof(fl));
         D3D12_FEATURE_DATA_D3D12_OPTIONS opt = {};
-        device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &opt, sizeof(opt));
+        const HRESULT options = device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &opt, sizeof(opt));
+        if (desc_.warp && FAILED(options))
+            Fail("WARP resource binding capability query failed: " + HrText(options));
         Log("adapter: %s, %llu MB VRAM, max feature level 0x%x, resource binding tier %d", adapterName_.c_str(),
             static_cast<unsigned long long>(ad.DedicatedVideoMemory >> 20), fl.MaxSupportedFeatureLevel,
             static_cast<int>(opt.ResourceBindingTier));
         if (opt.ResourceBindingTier < D3D12_RESOURCE_BINDING_TIER_3)
+        {
+            if (desc_.warp) Fail("WARP lacks resource binding tier 3 for directly indexed heaps");
             Log("warning: resource binding tier < 3; directly indexed heaps may not work");
+        }
         debugLog_.Attach(device_.Get());
         return;
     }

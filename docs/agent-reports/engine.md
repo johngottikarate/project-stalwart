@@ -418,3 +418,9 @@ All four candidate medians were at or below main. Individual pairs varied, inclu
 Restart from `engine/bc7` in `../stalwart-bc7`, now based on `926ce21` (#70). Build with `tools\build.cmd build-bc7`. The allocation, cold/warm latency, GPU timing and look sheets describe the 21-set #69 comparison. The CPU scan logs and GPU batch scripts are in `build-bc7`. The 1:1 images, executable logs and GPU timing JSON are under `review/engine/sidebyside/bc7/` in the shared checkout. The warm readiness budget remains missed, and the coordinator accepted that measured miss at 4:55 PM CT.
 
 The coordinator can update the two format comments in `src/shared/texset_shared.h` during integration: albedo uses BC7 sRGB with RGBA8 sRGB fallback, and ARM uses linear BC7 with linear RGBA8 fallback. Descriptor slots and shader sampling need no change.
+
+## WARP startup smoke
+
+`--adapter warp` uses the Windows software adapter through DXGI, then takes the regular device and renderer initialization path. The default high-performance hardware enumeration retains its existing selection and capability rules. A requested WARP device reports the feature-level creation error, the shader model result or the binding tier if it cannot meet the renderer's requirements. [Microsoft DXGI EnumWarpAdapter reference](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/nf-dxgi1_4-idxgifactory4-enumwarpadapter)
+
+Milestone (a) restart point: `engine/warp-smoke` at the #72 base, built into `build-warp-smoke`. The normal-asset probe is queued through `tools/gpu_lock.py` with output `build-warp-smoke/warp-normal.png`. Its working config is a copy of the tracked scene config with absolute paths into the shared asset cache. Read `build-warp-smoke/stalwart.log` after the launch.
