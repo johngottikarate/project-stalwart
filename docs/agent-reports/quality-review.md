@@ -669,3 +669,17 @@ Task log for the coordinator
 - **`spectest` is planned.** The option table at `docs/agent-reports/specular.md:191` names it, and `docs/tracks.json:293` and `:300` reserve the source and registry section. The checkout has neither `tools/spectest.cpp` nor `[test.spectest]` in `tools/tests.cfg`. The existing `lighttest` and bulb-profile script cover different checks.
 - **`luminance` is accepted but unwired.** `HANDOFF.md:83` advertises it, `src/engine/frame_setup.cpp:227` accepts the name, and `src/shared/shader_shared.h:126` reserves the ID. The post shader's debug branches at `shaders/post.hlsl:96`–`105` have no false-color luminance path. Treat filenames containing `__luminance` as unverified debug output until the shader implements the view.
 - **`posttest` exists.** The “future” wording at `docs/agent-reports/post.md:296` and missing-file note at `HANDOFF.md:167` are stale. The source is present and `tools/tests.cfg:105` registers it. This review did not rerun it.
+
+## layoutcheck: chipped edges count as ground (2026-12-19, claude-1, [coordinator] hook)
+
+- **Fault:** `Ground()` dropped every triangle with n.y <= 0.35. A down ray that hit the steep face of a chipped nosing
+  went on through the hollow block to the pavement, so `walk_street_to_entrance_2` read a 0.374 m step and a blocked
+  envelope at the new precast landing.
+- **Fix:** a steep first hit counts as the edge of a walkable top when an up-facing surface lies within 5 cm above it and
+  4 cm behind it (opposite the face's horizontal normal). Anything else is a wall, and the ray goes on as before.
+- **Selftest:** the 0.3 m block's arris is now chipped, and it still fails path.steps (the 30 cm kerb still blocks). A new
+  two-step `chipped_step` flight with a chipped upper nosing passes. Mutation check: with the old `Ground()`, the selftest
+  reports `path.steps expected 1, got 2: MISMATCH`, because it reads the 0.300 m step again.
+- **Not fixed:** the selftest's envelope still clips the riser corners of its synthetic steps (plain and chipped). The
+  envelope row is not in the expectations. Real paths put points at the risers and pass.
+
