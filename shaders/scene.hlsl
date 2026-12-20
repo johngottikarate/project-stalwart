@@ -170,6 +170,8 @@ float4 PSMain(VSOut i) : SV_Target
         ShadeBuildingMetal(pin, buildingMetal, texAlb, tn, arm);
     else if (i.material == MAT_FRAME && textured)
         ShadeFrameScan(pin, texAlb, tn, arm);   // painted-wood scan, grain along each member (weathering.hlsli)
+    else if (i.material == MAT_PVC_FRAME && textured)
+        ShadePvcScan(pin, texAlb, tn, arm);     // the scan's low-frequency colour only (weathering.hlsli)
     else if (textured)
     {
         uint set = uint(m.texSet);
@@ -220,6 +222,8 @@ float4 PSMain(VSOut i) : SV_Target
     {
         if (i.material == MAT_FRAME)
             ShadeFrame(pin, texAlb, arm.gb, albedo, rough, metal);
+        if (i.material == MAT_PVC_FRAME)
+            ShadePvc(pin, albedo, rough);
         if (i.material == MAT_BARK)
             ShadeBark(pin, albedo, rough, V);
         if (i.material == MAT_STATUE)
