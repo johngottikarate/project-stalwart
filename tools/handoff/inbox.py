@@ -185,6 +185,38 @@ def wait(root, agent, timeout_min=60.0, poll_s=5.0, peek=False):
         time.sleep(max(0.05, min(poll_s, deadline - time.monotonic())))
 
 
+def open_tasks(root, agent):
+    """(path, current step) of every handoff/live/TASK-*.md this agent owns that is not done."""
+    found = []
+    for path in sorted((root / "handoff" / "live").glob("TASK*.md")):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        owner = re.search(r"^Owner:\s*(\S+)", text, re.M)
+        state = re.search(r"^Status:\s*(\w+)", text, re.M)
+        if not owner or owner.group(1).lower() != agent or (state and state.group(1).lower() in ("done", "paused")):
+            continue
+        step = text.split("## Current step", 1)[1].strip().split("\n", 1)[0] if "## Current step" in text else ""
+        found.append((path.relative_to(root).as_posix(), step))
+    return found
+
+
+def nothing_new(root, agent):
+    """What an empty inbox says. Codex read "nothing new" as "wait for a new task" and sat idle for an hour with
+    an open task (2026-12-19): an empty inbox points at the work instead."""
+    tasks = open_tasks(root, agent)
+    if not tasks:
+        return (f"inbox: nothing new for {agent}, and no open task in handoff/live/ names you as Owner. "
+                f"Ask the coordinator: inbox.py send --to coordinator --from {agent} \"<question>\"")
+    lines = [f"inbox: nothing new for {agent}. That is not a reason to wait: carry on with your open task"
+             + ("s" if len(tasks) > 1 else "") + ":"]
+    for path, step in tasks:
+        lines.append(f"  {path}" + (f": {step[:200]}" if step else ""))
+    lines.append("You wait (inbox.py wait) only after sending a report.")
+    return "\n".join(lines)
+
+
 def status(root):
     lines = []
     for a in AGENTS:
@@ -203,6 +235,13 @@ def selftest():
     with tempfile.TemporaryDirectory() as t:
         root = pathlib.Path(t)
         check("empty inbox has nothing", take(root, "claude-3") == "" and unread(root, "claude-3") == [])
+        live = root / "handoff" / "live"
+        live.mkdir(parents=True)
+        (live / "TASK-warp.md").write_text("# WARP\n\nStatus: active\nOwner: codex (engine)\n\n## Current step\n\n5:25 PM CT. Branch made.\n", encoding="utf-8")
+        (live / "TASK-old.md").write_text("# Old\n\nStatus: done\nOwner: codex (engine)\n", encoding="utf-8")
+        check("an empty inbox points at the open task", "TASK-warp.md: 5:25 PM CT. Branch made." in nothing_new(root, "codex")
+              and "TASK-old" not in nothing_new(root, "codex") and "not a reason to wait" in nothing_new(root, "codex"))
+        check("no open task: ask the coordinator", "Ask the coordinator" in nothing_new(root, "claude-1"))
         p1 = send(root, "claude-3", "claude-2", "First: stop round 6.")
         p2 = send(root, "claude-3", "owner", "Second: the owner's word.")
         send(root, "codex", "claude-2", "For codex only.")
@@ -306,7 +345,7 @@ def main():
         agent = resolve_agent(a.agent, strict=True)
         if not agent:
             raise SystemExit("inbox: say which agent (--agent claude-3) or set STALWART_ACCOUNT")
-        print(take(root, agent, a.peek) or f"inbox: nothing new for {agent}")
+        print(take(root, agent, a.peek) or nothing_new(root, agent))
     elif a.cmd == "wait":
         agent = resolve_agent(a.agent, strict=True)
         if not agent:
@@ -314,7 +353,8 @@ def main():
         print(f"inbox: waiting for a message to {agent} (up to {a.timeout:g} min) since {now_ct()}", flush=True)
         text = wait(root, agent, a.timeout, a.poll, a.peek)
         if not text:
-            print(f"inbox: no message for {agent} after {a.timeout:g} min ({now_ct()}); carry on, or wait again")
+            print(f"inbox: no message for {agent} after {a.timeout:g} min ({now_ct()}).")
+            print(nothing_new(root, agent))
             return 2
         print(text)
     elif a.cmd == "status":
