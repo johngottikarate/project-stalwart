@@ -24,8 +24,10 @@ constexpr float kGap = 0.012f; // clearance between attached objects and the con
 
 // OBox-style skip bits for CellBox (axes x = right, y = up, z = depth into the wall).
 constexpr uint32_t kSkipLeft = 1u << 0, kSkipRight = 1u << 1, kSkipBottom = 1u << 2, kSkipTop = 1u << 3;
-constexpr uint32_t kSkipBack = 1u << 5;  // the face toward the wall (normal = -outward)
-constexpr uint32_t kSkipFront = 1u << 4; // the outward face
+// CellBox's z axis is s.normal (outward) while d runs into the wall, so OBox's bit 4 (-z) is the face toward the wall
+// and bit 5 (+z) the outward face. These two were swapped until 2026-12-19: every kSkipBack box lost its front face.
+constexpr uint32_t kSkipBack = 1u << 4;  // the face toward the wall (normal = -outward)
+constexpr uint32_t kSkipFront = 1u << 5; // the outward face
 
 // ---- mirror of shaders/noise.hlsli HashF, so MAT_FRAME seeds can be picked for a paint colour ----
 uint32_t ShaderHashU(uint32_t x)
