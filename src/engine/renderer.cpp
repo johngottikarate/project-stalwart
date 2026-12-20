@@ -1004,8 +1004,6 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
         const uint64_t marker = ++fenceCounter_;
         Log("WARP pass %s submitted at fence %llu", pass, static_cast<unsigned long long>(marker));
         CheckDeviceRemoved(queue_->Signal(fence_.Get(), marker), "WARP pass signal");
-        WaitForFence(marker);
-        Log("WARP pass %s completed fence %llu", pass, static_cast<unsigned long long>(marker));
         // A closed list can be reset without resetting its allocator.
         SW_CHECK(list_->Reset(allocators_[slot].Get(), nullptr));
         bindFrame();
