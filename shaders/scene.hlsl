@@ -8,6 +8,7 @@
 #include "life.hlsli"     // facade/courtyard-life agents: ShadeCloth
 #include "interior_mat.hlsli" // interior track: modelled rooms, transparent glass
 #include "street_mat.hlsli"   // street track: painted metal, snow banks
+#include "roof_floor.hlsli"   // shading track: roofs and walked floors (MAT_TREAD)
 
 struct VSOut
 {
@@ -152,6 +153,7 @@ float4 PSMain(VSOut i) : SV_Target
     float3 texAlb = 1.0;
     float3 tn = float3(0, 0, 1);
     float3 arm = float3(1.0, 1.0, 0.0);
+    float treadH = 0.5;   // MAT_TREAD: the scan's height, for TreadWear
     float facadeRoof = pin.wpos.z > FAR_BLOCK_SPLIT_Z ? ROOF_Y_FAR : ROOF_Y_MAIN;
     bool facadeMastic = i.material == MAT_SEALANT && (i.flags & VF_INDOOR) == 0u &&
                         abs(Ng.y) < 0.1 && pin.wpos.y >= 1.15 && pin.wpos.y <= facadeRoof;
@@ -172,6 +174,8 @@ float4 PSMain(VSOut i) : SV_Target
         ShadeFrameScan(pin, texAlb, tn, arm);   // painted-wood scan, grain along each member (weathering.hlsli)
     else if (i.material == MAT_PVC_FRAME && textured)
         ShadePvcScan(pin, texAlb, tn, arm);     // the scan's low-frequency colour only (weathering.hlsli)
+    else if (i.material == MAT_TREAD && textured)
+        ShadeTreadScan(pin, uint(m.texSet), m.tileMeters, texAlb, tn, arm, treadH);
     else if (textured)
     {
         uint set = uint(m.texSet);
@@ -242,6 +246,9 @@ float4 PSMain(VSOut i) : SV_Target
             else
                 WeatherGenericConcrete(pin, albedo, rough);
         }
+
+        if (i.material == MAT_TREAD)
+            TreadWear(pin, treadH, texAlb, albedo, rough, metal, N);
 
         if (m.kind == KIND_SEALANT)
         {   // tar-like joint sealant, glossy when wet
