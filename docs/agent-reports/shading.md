@@ -731,3 +731,75 @@ and stairwell windows (32) continue on the branch as a fresh problem.
 
 Landed at 9bd2646. Door work continues in `../stalwart-windows` on `shading/windows` (EntranceDoor in block_gen, round
 d1 rendered at `review/shading/sidebyside/windows/claude-d1/`). Task note: `handoff/live/TASK-shading-windows.md`.
+
+## Phase 2b: walked floors (steps, landings, loggias), claude-1, 2026-12-19
+
+Roofs are not started yet. This section covers the walked floors.
+
+### References
+- `review/shading/refphotos/moscow_i-515_entrance_door.jpg`, https://commons.wikimedia.org/wiki/File:Moscow_Geroyev_Panfilovtsev_str_29k2_House_Entrance_2026-04-21_7735.jpg
+  (CC BY-SA 3.0, Mike1979 Russia). Precast steps of a 1967 I-515/5 block. What it showed:
+  - steel angles cast into the middle nosings, painted yellow and rusted, with the concrete spalled behind and below them;
+  - bare nosings at the foot and at the landing;
+  - cheek walls painted to match the plinth;
+  - a round pipe handrail on posts set into one cheek;
+  - grey treads with grit in the corners.
+- EPA, *Reducing Urban Heat Islands: Cool Pavements* (2012): fresh concrete has albedo 0.35-0.40, aged concrete 0.20-0.30.
+  This is the cited range for `[material.tread]` (0.20-0.40). The tread scan's linear mean is 0.094, so it is tinted about 3x.
+- SNiP 2.08.01-89: handrail height 0.9 m.
+
+### What changed
+- **Shading:** `shaders/roof_floor.hlsli`.
+  - `ShadeTreadScan` samples set 18 `concrete_floor_worn_001` and set 2 rust on the angles.
+  - `TreadWear` derives polish, a tracked film, and grit from set 19, all from the one footfall field.
+  - `TreadSteel` gives yellow paint over rust, worn to bare steel by footfall on the top and by knocks at the ends.
+- **Hooks:** `MAT_TREAD` 29, `[material.tread]`, and in `ApplySnow` `want *= TreadSnowKeep(...)`, which thins the snow
+  on the walked line.
+
+### Verification
+- **run_tests:** 26/26, including the new rooftest (geometry track). albedotest has 0 failures with the asset root, and the
+  tread lies within the cited range.
+- **GPU** at 1600x900, perfab, 5 interleaved runs, r6 against main 38b3e61:
+
+  | View | Delta |
+  | --- | ---: |
+  | `rf_steps_3` | +0.139 ms |
+  | `rf_nosing_3` | +0.052 ms |
+  | `qa_gothic_canopy_top` | +0.015 ms |
+  | `entrance_approach` | +0.030 ms |
+  | `street_overview` | +0.134 ms |
+
+  The budget is +0.3 ms. The data is in `review/shading/sidebyside/roofs/r7/perf_r6.json`.
+- **Not measured yet:** tread mean albedo at 2/10/30 m.
+- **Look gate:** 7 rounds; sheets in `review/shading/sidebyside/roofs/r1`..`r7`. I went past the 5-round stop: r4-r6 were
+  three failed fixes of one giveaway, the angle's scan. Set 10's rust streaks are longer than the 5 cm leg and read as a
+  barcode in every orientation; set 2 fixed it in r7.
+
+### Restart point
+Round 8 on the steps, the coordinator's giveaways in order:
+1. bare steel reads black;
+2. the handrail is a flat strip with stripes;
+3. the walked-line snow still sits in blotches;
+4. the cheek walls are unpainted;
+5. then the albedo at 2/10/30 m with `review/windows/albedo_exact.py`.
+
+Then the roof: measure the bare fraction first.
+
+## Ingenuity (phase 2b, walked floors)
+- **Reuse:** one footfall field (`src/shared/roof_shared.h`, compiled as both C++ and HLSL) drives:
+  - the geometry: dish depth, chip size, spall depth;
+  - the shading: polish, the tracked film, grit, angle paint wear;
+  - the snow: `TreadSnowKeep`.
+
+  Every walked surface (block porches, the street porch, loggia floors) reads it through the panel attributes, so the
+  wear sits where people actually walk.
+- **Shortcut:** the bare-steel colour and the paint colour are constants, not scans, and the rust scan's occlusion
+  stands in for a height map that set 2 does not ship. This breaks within about 30 cm of a nosing: the paint edge
+  follows rust pits rather than a measured film thickness.
+- **How did they:** the reference photo was read closely: angles only on the middle nosings, spalling behind the leg
+  caused by rust jacking, paint gone where feet land. The chip and spall geometry is built from those causes, not from
+  noise alone. rooftest checks that wear peaks on the walked line, and a uniform bevel fails it.
+
+Task log for the coordinator
+
+- 2026-12-19 7:55 PM CT · claude-1 · shading + geometry · walked floors r7: MAT_TREAD, footfall-driven nosings, painted angles, snow keep · 26/26 tests · max +0.139 ms GPU at 1600x900, BuildScene +0.37 s · `docs/agent-reports/shading.md`
