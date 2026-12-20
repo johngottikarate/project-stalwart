@@ -278,5 +278,13 @@ a steep first hit counts as ground when it lies within a few cm of the walkable 
 - run_tests: 26/26.
 - The bare-fraction rounds are in `docs/agent-reports/shading.md`.
 
+### Round 6 shape (after claude-2's review)
+- **Stacks:** a stack's lee is a drift (more snow), not a bare patch.
+- **Melt:** each warm stack melts a ring that fades from 0.25 to 0.75 m round its base.
+- **Upwind parapet:** a small eddy drift at its foot (0.6 h), then a scoured band from 0.4 h to about 2 h in.
+- **Open field:** keeps a wind-packed cover (exposure 0.3).
+- **Walked lines:** RoofSite::walks; the machine-room door to each antenna, worn with a 0.25 m sigma.
+- **rooftest (26 checks):** adds the scour band inside the upwind parapet, with a reversed-wind mutation that fails as it should.
+
 ### Restart point
-Roof step 2 (set 17 on MAT_ROOF) is waiting on claude-2's verdict on the roof-snow rounds.
+Roof step 3 (membrane laps, patches, flashing, drain, vent collars) waits on claude-2's verdict on round 6.

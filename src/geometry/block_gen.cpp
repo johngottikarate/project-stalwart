@@ -966,6 +966,7 @@ private:
             b_.Box({sc - 0.45f, Htop_, 4.1f}, {sc + 0.45f, Htop_ + 1.9f, 4.14f}, F_NY | F_NZ);
             RecordSolid({sc - 1.68f, Htop_, 0.82f}, {sc + 1.68f, Htop_ + 2.46f, 4.18f});
             site.obstacles.push_back({sc - 1.6f, 0.9f, sc + 1.6f, 4.1f, 2.4f, 0.0f});
+            site.walks.push_back({sc, 4.35f, sc, 6.5f});   // out of the machine-room door (it faces +z)
             // Roof drain.
             float xd = 0.5f * (sx0 + sx1) + rng.Range(-2.0f, 2.0f);
             b_.Box({xd - 0.18f, Htop_, D_ * 0.5f - 0.18f}, {xd + 0.18f, Htop_ + 0.04f, D_ * 0.5f + 0.18f}, F_NY);
@@ -1001,6 +1002,7 @@ private:
                 b_.material = MAT_CONCRETE;
                 b_.Box({x - 0.15f, Htop_, z - 0.15f}, {x + 0.15f, Htop_ + 0.2f, z + 0.15f}, F_NY);
                 site.obstacles.push_back({x - 0.15f, z - 0.15f, x + 0.15f, z + 0.15f, 0.2f, 0.0f});
+                site.walks.push_back({sc, 6.5f, x, z});   // the technician's line to the antenna
                 b_.material = MAT_RUST_METAL;
                 b_.seed = rng.Uniform();
                 b_.Pole(base + V3{0, 0.2f, 0}, top, 0.025f, 0.017f, 6, false, true);

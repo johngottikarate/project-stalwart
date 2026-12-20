@@ -52,6 +52,8 @@ struct RoofSite
     float parapetH;        // parapet height above the membrane
     V3 windLocal;          // SCENE_WIND_TO in this frame (unit, y = 0)
     std::vector<RoofObstacle> obstacles;
+    struct Walk { float ax, az, bx, bz; };
+    std::vector<Walk> walks;   // trodden lines (the exit door to the antennas the technicians tend)
     float cell = 0.5f;     // grid spacing (m): drift and melt gradients live at this scale
     float seed = 0;
 };

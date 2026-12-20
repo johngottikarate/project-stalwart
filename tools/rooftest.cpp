@@ -288,14 +288,20 @@ int main()
         RoofSite cold = r;
         cold.obstacles[1].heat = 0.0f;
         Check(!meltOk(cold), "selftest roof melt: a cold stack passed");
-        // the open field is scoured thinner than the lee drift, and melt and wear only thin the snow
-        RoofSnowCauses open = RoofCausesAt(r, -12.0f, 6.0f);   // 8 m in from the west parapet, upwind of the room
-        float dOpen = SnowDepthFromCauses(open.shelter, open.exposure, open.melt, open.wear);
+        // the band in from the upwind (west) parapet is scoured thin, the open field keeps a packed cover, the lee of a
+        // room drifts deep, and melt and wear only thin the snow
+        auto depthAt = [](const RoofSite& q, float x, float z) {
+            RoofSnowCauses k = RoofCausesAt(q, x, z);
+            return SnowDepthFromCauses(k.shelter, k.exposure, k.melt, k.wear);
+        };
+        auto scourOk = [&](const RoofSite& q) { return depthAt(q, -18.5f, 6.0f) < 0.35f; };   // 1.5 m in from the west parapet
+        float dBand = depthAt(r, -18.5f, 6.0f), dOpen = depthAt(r, -12.0f, 6.0f);
         float dLee = SnowDepthFromCauses(1, 0, 0, 0), dMelt = SnowDepthFromCauses(0.3f, 0.2f, 0.8f, 0.0f);
-        std::printf("  roof depth: open %.3f (shelter %.3f exposure %.3f), lee %.3f, melted %.3f\n", dOpen, open.shelter,
-                    open.exposure, dLee, dMelt);
-        Check(dOpen < 0.5f && dLee > 2.0f && dMelt < SnowDepthFromCauses(0.3f, 0.2f, 0.0f, 0.0f),
-              "snow depth: open field not scoured, lee not deepened, or melt not thinning");
+        std::printf("  roof depth: scour band %.3f, open %.3f, full lee %.3f, melted %.3f\n", dBand, dOpen, dLee, dMelt);
+        Check(scourOk(r), "roof scour: no scoured band inside the upwind parapet");
+        Check(!scourOk(rev), "selftest roof scour: the wind blowing the other way passed");
+        Check(dOpen > 0.45f && dOpen < 1.0f && dLee > 2.0f && dMelt < SnowDepthFromCauses(0.3f, 0.2f, 0.0f, 0.0f),
+              "snow depth: open field not a packed cover, lee not deepened, or melt not thinning");
         bool mono = SnowCoverFromDepth(0.0f, 0.5f) == 0.0f && SnowCoverFromDepth(0.2f, 0.0f) == 1.0f;
         for (float d = 0.0f; d < 0.1f; d += 0.002f)
             mono = mono && SnowCoverFromDepth(d + 0.002f, 0.5f) >= SnowCoverFromDepth(d, 0.5f);

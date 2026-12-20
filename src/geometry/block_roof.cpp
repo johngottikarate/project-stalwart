@@ -445,44 +445,57 @@ void BuildPorchSteps(MeshBuilder& b, const PorchSteps& s, V3* boxMin, V3* boxMax
 
 // ------------------------------------------------------------------ the roof membrane and its snow
 // Drift lengths after the snow-load codes' drift geometry (SP 20.13330.2016 annex B, ASCE 7 7.7-7.8: drift width
-// w = 4 hd, hd the drift height, itself below the obstruction's height): e-folding over 2-3 h in the lee and 1.2 h on
-// the windward side; the open field between is scoured to a thin crust.
+// w = 4 hd, hd the drift height below the obstruction's): the lee of a room or stack e-folds over 3 h, the windward
+// drift against the downwind parapet over 1.2 h. Over the upwind parapet the flow separates and reattaches a few
+// parapet heights in: a small eddy drift at its foot, then a scoured band. Between, the open field keeps a wind-packed
+// cover (exposure 0.3). Warm stacks melt a ring about 0.5-1 m round their base; the exit's walked line is trodden.
 RoofSnowCauses RoofCausesAt(const RoofSite& r, float x, float z)
 {
     RoofSnowCauses c;
     const V3 w = r.windLocal;
-    float lee = 0.0f, windward = 0.0f, melt = 0.0f;
-    // parapets: edge outward normals and the distance in from each edge
+    const float hp = std::max(r.parapetH, 0.2f);
+    float shelter = 0.0f, scour = 0.0f, melt = 0.0f, wear = 0.0f;
     const struct { float nx, nz, d; } edges[4] = {
         {-1, 0, x - r.x0}, {1, 0, r.x1 - x}, {0, -1, z - r.z0}, {0, 1, r.z1 - z}};
     for (const auto& e : edges)
     {
-        const float facing = e.nx * w.x + e.nz * w.z;   // > 0: the wind leaves over this edge (downwind parapet)
+        const float facing = e.nx * w.x + e.nz * w.z;   // < 0: the wind comes in over this edge (upwind parapet)
         const float d = std::max(e.d, 0.0f);
-        if (facing < 0.0f) lee = std::max(lee, -facing * RfExp(-d / (2.0f * r.parapetH)));
-        else windward = std::max(windward, 0.7f * facing * RfExp(-d / (1.2f * r.parapetH)));
+        if (facing < 0.0f)
+        {
+            shelter = std::max(shelter, -facing * RfExp(-d / (0.6f * hp)));                          // eddy drift
+            scour = std::max(scour, -facing * RfSmooth(0.4f * hp, 1.4f * hp, d) * RfExp(-std::max(d - 2.0f * hp, 0.0f) / (2.0f * hp)));
+        }
+        else
+            shelter = std::max(shelter, 0.7f * facing * RfExp(-d / (1.2f * hp)));                    // windward drift
     }
     for (const RoofObstacle& o : r.obstacles)
     {
         const float cx = 0.5f * (o.x0 + o.x1), cz = 0.5f * (o.z0 + o.z1);
         const float hx = 0.5f * (o.x1 - o.x0), hz = 0.5f * (o.z1 - o.z0);
         const float px = x - cx, pz = z - cz;
-        // along-wind and cross-wind coordinates, and the box's half extents in them
         const float along = px * w.x + pz * w.z, cross = -px * w.z + pz * w.x;
         const float ha = hx * std::fabs(w.x) + hz * std::fabs(w.z), hc = hx * std::fabs(w.z) + hz * std::fabs(w.x);
         const float side = RfSat(1.0f - (std::fabs(cross) - hc) / std::max(0.6f * o.h, 0.2f));
-        if (along > ha) lee = std::max(lee, side * RfExp(-(along - ha) / (3.0f * o.h)));
-        else if (along < -ha) windward = std::max(windward, 0.7f * side * RfExp((along + ha) / (1.6f * o.h)));
-        // melt ring round a warm stack: distance to the box
+        if (along > ha) shelter = std::max(shelter, side * RfExp(-(along - ha) / (3.0f * o.h)));
+        else if (along < -ha) shelter = std::max(shelter, 0.7f * side * RfExp((along + ha) / (1.2f * o.h)));
         if (o.heat > 0.0f)
         {
             const float dx = std::max(std::fabs(px) - hx, 0.0f), dz = std::max(std::fabs(pz) - hz, 0.0f);
-            melt = std::max(melt, o.heat * RfExp(-std::sqrt(dx * dx + dz * dz) / 0.6f));
+            melt = std::max(melt, o.heat * RfSmooth(0.75f, 0.25f, std::sqrt(dx * dx + dz * dz)));
         }
     }
-    c.shelter = RfSat(lee + windward);
-    c.exposure = RfSat(1.0f - 5.0f * c.shelter);
+    for (const RoofSite::Walk& k : r.walks)
+    {
+        const float vx = k.bx - k.ax, vz = k.bz - k.az, l2 = std::max(vx * vx + vz * vz, 1e-6f);
+        const float t = RfSat(((x - k.ax) * vx + (z - k.az) * vz) / l2);
+        const float dx = x - (k.ax + vx * t), dz = z - (k.az + vz * t);
+        wear = std::max(wear, 0.85f * RfExp(-(dx * dx + dz * dz) / (2.0f * 0.25f * 0.25f)));
+    }
+    c.shelter = RfSat(shelter);
+    c.exposure = RfSat(0.3f + 0.9f * scour - 1.5f * c.shelter);
     c.melt = melt;
+    c.wear = wear;
     return c;
 }
 
