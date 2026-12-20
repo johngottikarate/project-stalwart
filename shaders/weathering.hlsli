@@ -608,15 +608,48 @@ void ShadeFrame(PixelIn pin, float3 texAlbedo, float2 island, inout float3 albed
     float edge = max(fwidth(field), 0.02);
     float near = saturate((field - t) / (2.0 * edge) + 0.5);
     float bareMask = pick < 0.82 ? lerp(near, FramePeelCoverage(t), far) : 1.0;
-    // Inside the paint islands only a fine craze shows (the scan's cracks, softened); the grain shows where it's bare.
+    // The surviving film is 30 years old: greyed by dirt, crazed, and packed with dirt in the concave corners
+    // (wooden_window_peeling_paint.jpg). The crazing is the scan's own crack detail: inside a paint island, the texels
+    // whose fine colour reads as wood are the scan's cracks and pinholes, filled here with dark dirt. Both are linear
+    // in the mip-filtered texel, so they average out at distance without shifting the mean.
     float lum = Luma(texAlbedo);
     float fineWood = FrameWoodMask(texAlbedo);
-    float3 enamel = paint * (1.0 - 0.18 * fineWood) * clamp(lum / 0.035, 0.92, 1.08);
+    float3 film = paint * lerp(1.0, 0.80, saturate(age - 0.4)) * float3(1.0, 0.99, 0.95);   // grey-brown grime film
+    float3 enamel = lerp(film * clamp(lum / 0.035, 0.92, 1.08), float3(0.10, 0.095, 0.085), 0.75 * fineWood);
+    enamel *= lerp(0.62, 1.0, smoothstep(0.35, 0.90, pin.ao));     // dirt in the rebates and corners (baked AO)
     float3 wood = lerp(texAlbedo / max(lum, 1e-3) * 0.34, float3(0.36, 0.35, 0.33), 0.85) * clamp(lum / 0.10, 0.6, 1.4);
     albedo = lerp(enamel, wood, bareMask);
     albedo *= lerp(0.80, 1.0, saturate(fromSill / 0.09));           // dirt on the bottom rail against the glass
     rough = lerp(pick < 0.5 ? 0.45 : 0.55, 0.88, bareMask);
     metal = 0.0;
+}
+
+// ---- PVC replacement windows (MAT_PVC_FRAME) -----------------------------------------------
+// Extruded white PVC is nearly featureless at window scale: its faint striations run along the extrusion and are
+// below what the eye sees past a metre. Set 15 (a moulded plastic tank) carries moulding lines that would read as
+// tile seams across the members, so only its low-frequency colour and roughness are used (mip 6, about 3 cm), as
+// the variation of dirt and sheen. UV ageing yellows the profile where it takes sun and water: the sill rail and
+// up-facing faces (LBNL: weathered white PVC 0.55-0.71 against 0.80 new; [material.pvc_frame]).
+static const float PVC_TILE = 0.98;   // [material.pvc_frame] tile (m)
+
+void ShadePvcScan(PixelIn pin, out float3 alb, out float3 normal, out float3 arm)
+{
+    float2 uv = float2(pin.uv.x, -pin.uv.y) / PVC_TILE + pin.seed * 3.1;
+    Texture2D albMap = TexSetMap(TEXSET_PVC, TEXMAP_ALBEDO);
+    alb = albMap.SampleLevel(sWrap, uv, 6.0).rgb;
+    normal = float3(0, 0, 1);
+    arm = TexSetMap(TEXSET_PVC, TEXMAP_ARM).SampleLevel(sWrap, uv, 6.0).rgb;
+}
+
+void ShadePvc(PixelIn pin, inout float3 albedo, inout float rough)
+{
+    float4 w = pin.windowRect;
+    bool inWindow = w.z - w.x > 0.05;
+    float fromSill = inWindow ? max(pin.panelPos.y - w.y, 0.0) : 1.0;
+    float age = HashF(pin.seed + 0.41);
+    float yellow = saturate((0.35 + 0.65 * age) * max(exp(-fromSill / 0.12), 0.7 * saturate(pin.Ng.y * 2.0)));
+    albedo *= lerp(float3(1.0, 1.0, 1.0), float3(0.97, 0.92, 0.80), yellow);
+    rough = saturate(rough * lerp(1.0, 1.2, yellow));
 }
 
 // ---- bark (MAT_BARK) ------------------------------------------------------------------
