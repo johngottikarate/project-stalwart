@@ -334,6 +334,10 @@ void BuildCheeksAndRail(MeshBuilder& b, const PorchSteps& s)
     auto topAt = [&](float o) { return o <= s.landing ? yLand : LerpF(yLand, yFoot, (o - s.landing) / (reach - s.landing)); };
     b.material = MAT_CONCRETE;
     b.panel = nullptr;
+    // Cast with the plinth and painted with it (the reference): VF_FACADE puts them on the plinth's own scan and
+    // peeling paint (weathering.hlsli BuildingCastConcrete / ShadePanelScan), as one continuous band.
+    const uint32_t flags0 = b.flags;
+    b.flags |= VF_FACADE;
     for (int side = 0; side < 2; ++side)
     {
         const float sg = side == 0 ? -1.0f : 1.0f;
@@ -360,10 +364,11 @@ void BuildCheeksAndRail(MeshBuilder& b, const PorchSteps& s)
         b.Quad(P(aIn, s.landing, yLand), P(aOut, s.landing, yLand), P(aOut, reach, yFoot), P(aIn, reach, yFoot), slopeN);
         b.Quad(P(aIn, reach, 0.0f), P(aOut, reach, 0.0f), P(aOut, reach, yFoot), P(aIn, reach, yFoot), s.out);
     }
+    b.flags = flags0;
 
     // Handrail: a 42 mm pipe 0.9 m above the pitch line (SNiP 2.08.01-89: 0.9 m), level over the landing, on three
-    // 32 mm posts set into the cheek top. Painted ochre like the reference's; the paint colour rides the albedo
-    // override (MAT_PAINTED_METAL, street_mat.hlsli).
+    // 32 mm posts set into the cheek top. MAT_TREAD kind 3 (roof_floor.hlsli TreadRail): one ochre enamel film over
+    // rust, u along the pipe (panelPos.x, metres from its foot) and v round it, rubbed thin on top where hands slide.
     const float side = Hash01(static_cast<uint64_t>(s.seed * 16777216.0f), 91) < 0.5f ? -1.0f : 1.0f;
     const float a = side * (s.halfWidth + 0.5f * s.cheek);
     const float yRail = s.rise * static_cast<float>(s.risers) + 0.9f;
@@ -373,18 +378,23 @@ void BuildCheeksAndRail(MeshBuilder& b, const PorchSteps& s)
     };
     const float oFoot = reach - 0.12f, oTop = s.landing, oBack = 0.25f;
     const size_t v0 = b.mesh().vertices.size();
-    b.material = MAT_PAINTED_METAL;
+    b.material = MAT_TREAD;
     b.seed = std::fmod(s.seed * 5.3f, 1.0f);
     std::vector<V3> rail{P(a, oFoot + 0.02f, railY(oFoot) - 0.06f), P(a, oFoot, railY(oFoot)), P(a, oTop, railY(oTop)),
                          P(a, oBack, railY(oBack)), P(a, oBack - 0.02f, railY(oBack) - 0.06f)};
-    b.Tube(rail, {0.021f, 0.021f, 0.021f, 0.021f, 0.021f}, 8, true, true);
+    b.Tube(rail, {0.021f, 0.021f, 0.021f, 0.021f, 0.021f}, 12, true, true);
     for (float o : {oFoot, oTop, oBack})
-        b.Pole(P(a, o, topAt(o) - 0.05f), P(a, o, railY(o) - 0.015f), 0.016f, 0.016f, 8, false, false);
+        b.Pole(P(a, o, topAt(o) - 0.05f), P(a, o, railY(o) - 0.015f), 0.016f, 0.016f, 10, false, false);
     std::vector<Vertex>& vs = b.mesh().vertices;
     for (size_t i = v0; i < vs.size(); ++i)
     {
-        vs[i].flags |= VF_ALBEDO_OVERRIDE;
-        vs[i].windowRect = {0.42f, 0.27f, 0.045f, 0.55f};   // weathered ochre enamel (reference rail), roughness 0.55
+        Vertex& v = vs[i];
+        const float along = v.uv.y, round = v.uv.x;   // Tube and Pole emit (arc, length)
+        v.uv = {along, round};
+        v.panelPos = {along, 0.0f};
+        v.panelSize = {1.0f, 1.0f};
+        v.extra.y = 0.0f;
+        v.windowRect = {0.0f, 0.0f, 3.0f, 1.0f};   // traffic 0 (no footfall, full snow), kind 3
     }
 }
 } // namespace

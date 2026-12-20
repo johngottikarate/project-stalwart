@@ -162,6 +162,7 @@ bool AngleProudOk(const Mesh& m, std::string& why)
         if (v.material != MAT_TREAD || v.normal.y < 0.9f) continue;
         int k = static_cast<int>(v.windowRect.y + 0.5f);
         if (k != 0) continue;
+        if (v.windowRect.z > 2.5f) continue;   // the handrail (kind 3)
         if (v.windowRect.z > 1.5f) { steelTop = std::max(steelTop, v.pos.y); continue; }   // the steel's top: end vertices only
         if (std::fabs(v.panelPos.x) > 0.15f) continue;
         else if (v.windowRect.z > 0.5f && v.panelPos.y > 0.049f && v.panelPos.y < 0.06f) concrete = std::min(concrete, v.pos.y);
