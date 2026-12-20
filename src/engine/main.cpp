@@ -10,9 +10,9 @@
 //     [--ppr PLANE|off]                            mirrored puddles on that SceneGeometry::PuddlePlane id, or off
 //   any mode:
 //     [--d3d-debug [on|gpu|off]]                   D3D12 debug layer (bare: on; gpu adds GPU-based validation),
-//     [--adapter warp]                            use the Windows software D3D12 adapter,
 //                                                  messages and a "D3D12 debug: N errors, M warnings" line in
 //                                                  stalwart.log; overrides [render] d3d_debug (default off)
+//     [--adapter warp]                            use the Windows software D3D12 adapter
 #include "common.h"
 #include "frame_setup.h"
 #include "image_io.h"
@@ -26,6 +26,7 @@
 #include <atomic>
 #include <barrier>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <mutex>
 #include <thread>
@@ -470,72 +471,78 @@ int Run(const fs::path& exeDir)
     rd.d3dDebug = settings.d3dDebug;
     rd.warp = args.warp;
     Renderer renderer;
-    renderer.Init(window.Handle(), rd);
-
-    // The textures go up while the scene is built: this thread waits for the loader's workers, then uploads (about
-    // 1 GB with 14 sets), and the main thread does not touch the renderer until it joins (only PprReady, Width and
-    // Height are read). Startup then costs max(BuildScene, load + upload) instead of their sum.
-    std::string textureError;
-    std::jthread textureUpload([&] {
-        try
-        {
-            std::vector<TextureData> texSets;
-            TextureData sky;
-            loader.Finish(texSets, sky);
-            renderer.UploadTextures(std::move(texSets), std::move(sky));
-        }
-        catch (const std::exception& e)
-        {
-            textureError = e.what();
-        }
-    });
-
-    double t = NowSeconds();
-    if (!args.dropCircuit.empty() && !args.shotMode) Fail("--drop-circuit requires a fixed-time capture");
-    const uint32_t droppedCircuit = args.dropCircuit.empty() ? 0u : LightCircuitFromName(args.dropCircuit);
-    if (droppedCircuit == LIGHT_CHANNEL_HERO) settings.heroSwitch = 0.0f;
-    SceneGeometry scene = BuildScene(cfg, droppedCircuit);
-    Log("BuildScene: %zu vertices, %zu triangles, %zu lights, %zu markers in %.0f ms", scene.mesh.vertices.size(),
-        scene.mesh.indices.size() / 3, scene.lights.size(), scene.markers.size(), (NowSeconds() - t) * 1000.0);
-    for (uint32_t idx : scene.mesh.indices)
-        if (idx >= scene.mesh.vertices.size()) Fail("BuildScene returned an index out of range");
-    // Mirrored puddles: the one active plane ([ppr] plane, a SceneGeometry::PuddlePlane id).
-    const SceneGeometry::PuddlePlane* pprPlane = settings.pprEnabled ? FindPuddlePlane(scene, settings.pprPlane) : nullptr;
-    if (settings.pprEnabled)
-    {
-        if (pprPlane)
-            Log("ppr: plane %s at (%.3f, %.4f, %.3f), radius %.3f m%s", pprPlane->id.c_str(), pprPlane->center.x,
-                pprPlane->center.y, pprPlane->center.z, pprPlane->radius, renderer.PprReady() ? "" : " (renderer not ready: off)");
-        else
-        {
-            std::string ids;
-            for (const auto& p : scene.puddles) ids += (ids.empty() ? "" : ", ") + p.id;
-            Log("ppr: off: [ppr] plane = '%s' is not a puddle of this scene (%s)", settings.pprPlane.c_str(), ids.c_str());
-        }
-    }
-    auto withPpr = [&](FrameConstants fc) {
-        fc.ppr = BuildPprFrame(pprPlane, renderer.PprReady(), settings.debugView, fc.viewProj, fc.cameraPos,
-                               renderer.Width(), renderer.Height());
-        return fc;
-    };
-
-    Director director;
-    director.Load(cfg, scene);
-    Log("Director: %d shots", director.ShotCount());
-
-    const double textureWait = NowSeconds();
-    textureUpload.join();
-    if (!textureError.empty()) Fail(textureError);
-    Log("textures ready: the main thread waited %.0f ms for them after the scene", (NowSeconds() - textureWait) * 1000.0);
-    renderer.UploadScene(scene, materials);
-
-    XMFLOAT4X4 sunViewProj;
-    XMStoreFloat4x4(&sunViewProj, FitSunViewProj(XMLoadFloat3(&settings.sunDir), scene.boundsMin, scene.boundsMax, settings.shadowMapSize));
-    const LightCounts lightCounts = CountLights(scene.lights);
-    Log("startup complete in %.0f ms", (NowSeconds() - tStart) * 1000.0);
-
     try
     {
+        renderer.Init(window.Handle(), rd);
+
+        // The textures go up while the scene is built: this thread waits for the loader's workers, then uploads (about
+        // 1 GB with 14 sets), and the main thread does not touch the renderer until it joins (only PprReady, Width and
+        // Height are read). Startup then costs max(BuildScene, load + upload) instead of their sum.
+        std::exception_ptr textureError;
+        std::jthread textureUpload([&] {
+            try
+            {
+                std::vector<TextureData> texSets;
+                TextureData sky;
+                loader.Finish(texSets, sky);
+                renderer.UploadTextures(std::move(texSets), std::move(sky));
+            }
+            catch (const std::exception& e)
+            {
+                Log("ERROR during texture upload: %s", e.what());
+                textureError = std::current_exception();
+            }
+            catch (...)
+            {
+                Log("ERROR during texture upload: unknown exception");
+                textureError = std::current_exception();
+            }
+        });
+
+        double t = NowSeconds();
+        if (!args.dropCircuit.empty() && !args.shotMode) Fail("--drop-circuit requires a fixed-time capture");
+        const uint32_t droppedCircuit = args.dropCircuit.empty() ? 0u : LightCircuitFromName(args.dropCircuit);
+        if (droppedCircuit == LIGHT_CHANNEL_HERO) settings.heroSwitch = 0.0f;
+        SceneGeometry scene = BuildScene(cfg, droppedCircuit);
+        Log("BuildScene: %zu vertices, %zu triangles, %zu lights, %zu markers in %.0f ms", scene.mesh.vertices.size(),
+            scene.mesh.indices.size() / 3, scene.lights.size(), scene.markers.size(), (NowSeconds() - t) * 1000.0);
+        for (uint32_t idx : scene.mesh.indices)
+            if (idx >= scene.mesh.vertices.size()) Fail("BuildScene returned an index out of range");
+        // Mirrored puddles: the one active plane ([ppr] plane, a SceneGeometry::PuddlePlane id).
+        const SceneGeometry::PuddlePlane* pprPlane = settings.pprEnabled ? FindPuddlePlane(scene, settings.pprPlane) : nullptr;
+        if (settings.pprEnabled)
+        {
+            if (pprPlane)
+                Log("ppr: plane %s at (%.3f, %.4f, %.3f), radius %.3f m%s", pprPlane->id.c_str(), pprPlane->center.x,
+                    pprPlane->center.y, pprPlane->center.z, pprPlane->radius, renderer.PprReady() ? "" : " (renderer not ready: off)");
+            else
+            {
+                std::string ids;
+                for (const auto& p : scene.puddles) ids += (ids.empty() ? "" : ", ") + p.id;
+                Log("ppr: off: [ppr] plane = '%s' is not a puddle of this scene (%s)", settings.pprPlane.c_str(), ids.c_str());
+            }
+        }
+        auto withPpr = [&](FrameConstants fc) {
+            fc.ppr = BuildPprFrame(pprPlane, renderer.PprReady(), settings.debugView, fc.viewProj, fc.cameraPos,
+                                   renderer.Width(), renderer.Height());
+            return fc;
+        };
+
+        Director director;
+        director.Load(cfg, scene);
+        Log("Director: %d shots", director.ShotCount());
+
+        const double textureWait = NowSeconds();
+        textureUpload.join();
+        if (textureError) std::rethrow_exception(textureError);
+        Log("textures ready: the main thread waited %.0f ms for them after the scene", (NowSeconds() - textureWait) * 1000.0);
+        renderer.UploadScene(scene, materials);
+
+        XMFLOAT4X4 sunViewProj;
+        XMStoreFloat4x4(&sunViewProj, FitSunViewProj(XMLoadFloat3(&settings.sunDir), scene.boundsMin, scene.boundsMax, settings.shadowMapSize));
+        const LightCounts lightCounts = CountLights(scene.lights);
+        Log("startup complete in %.0f ms", (NowSeconds() - tStart) * 1000.0);
+
         uint64_t frameIndex = 0;
         if (args.shotMode)
         {
@@ -618,12 +625,12 @@ int Run(const fs::path& exeDir)
     }
     catch (const std::exception& e)
     {
-        Log("ERROR during frame or capture: %s", e.what());
+        Log("ERROR during renderer startup, frame or capture: %s", e.what());
         throw;
     }
     catch (...)
     {
-        Log("ERROR during frame or capture: unknown exception");
+        Log("ERROR during renderer startup, frame or capture: unknown exception");
         throw;
     }
 }
