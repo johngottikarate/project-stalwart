@@ -836,7 +836,19 @@ first, then set 17 on MAT_ROOF and the membrane, parapet, drain, exit and vent g
 | roof4 | 1.2-5 cm hides | 15.4 % | 2.4 % |
 | roof5 | soft blend, scour 5x | 12.3 % | 3.1 % |
 
-The bare fraction converges, but at about half the reference, and the transition stays low. Part of the reason: the
+| roof6 | set 17 + shape (scour band, stack drift, 0.5-1 m melt rings, walked lines) | 12.9 % | 4.3 % |
+
+**Target corrected after round 5 (claude-2):** the cropped near roof in the spb photo is a pitched standing-seam metal
+roof, where snow slides off between the seams. The flat roofs in the same photo are almost wholly white. The target for
+a flat bitumen roof in late winter is 5-15 % bare: a feathered scour band at the upwind parapet, small melt rings at the
+warm stacks, and the walked line to the exit. Round 6 meets it at 12.9 %. A known miss: the band's edge shows the
+0.5 m bake grid as steps from above. A finer grid or a per-pixel cause evaluation would fix it.
+
+**Set 17 on MAT_ROOF:** tarred_gravel at a 2.2 m tile. The scan's own mean is (0.053, 0.046, 0.038), dark and warm
+from the binder stain. It is tinted to a neutral 0.10, inside a 0.05-0.15 range that runs from the asphalt binder
+(fresh 0.04, worn 0.12, Lagarde) to a light mineral dressing. albedotest: 0 failures.
+
+Before round 6: the bare fraction converged, but at about half the reference, and the transition stays low. Part of the reason: the
 reference's bare roof is light metal sheet, so its luminance classes don't map onto our near-black bitumen. The
 tarred-gravel scan (step 2) changes the bare albedo. Renders are in `review/shading/sidebyside/roofs/roof1`..`roof5`.
 
