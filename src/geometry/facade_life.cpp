@@ -971,13 +971,17 @@ private:
                 MatP(MAT_PVC_FRAME, seed, 0);
                 if (sash)
                 {
-                    CellBox(s, a, iy0, d0 - 0.006f, a + st, iy1, d0 + 0.04f, kSkipBack);
-                    CellBox(s, c - st, iy0, d0 - 0.006f, c, iy1, d0 + 0.04f, kSkipBack);
-                    CellBox(s, a + st, iy0, d0 - 0.006f, c - st, iy0 + st, d0 + 0.04f, kSkipBack);
-                    CellBox(s, a + st, iy1 - st, d0 - 0.006f, c - st, iy1, d0 + 0.04f, kSkipBack);
+                    // A tilt-turn sash laps 8 mm over the frame and mullion and stands 12 mm proud of them, so its
+                    // outline is a step edge with a shadow under it (a flush 2 mm step read as a dashed sliver).
+                    const float lap = 0.008f, sf = d0 - 0.016f;
+                    float la = a - lap, lc = c + lap, ly0 = iy0 - lap, ly1 = iy1 + lap;
+                    CellBox(s, la, ly0, sf, a + st, ly1, d0 + 0.04f, kSkipBack);
+                    CellBox(s, c - st, ly0, sf, lc, ly1, d0 + 0.04f, kSkipBack);
+                    CellBox(s, a + st, ly0, sf, c - st, iy0 + st, d0 + 0.04f, kSkipBack);
+                    CellBox(s, a + st, iy1 - st, sf, c - st, ly1, d0 + 0.04f, kSkipBack);
                     // handle on the meeting side, at mid height (tilt-turn)
                     float hx = side == 1 ? a + st * 0.5f : c - st * 0.5f;
-                    CellBox(s, hx - 0.01f, 0.5f * (iy0 + iy1) - 0.07f, d0 - 0.03f, hx + 0.01f, 0.5f * (iy0 + iy1) + 0.02f, d0 - 0.006f, kSkipBack);
+                    CellBox(s, hx - 0.01f, 0.5f * (iy0 + iy1) - 0.07f, sf - 0.024f, hx + 0.01f, 0.5f * (iy0 + iy1) + 0.02f, sf, kSkipBack);
                     ia += st;
                     ic -= st;
                     iy0 += st;
@@ -996,6 +1000,7 @@ private:
             // New white powder-coated steel drip sill over the old concrete one (the PVC white, no wood grain).
             Mat(MAT_PVC_FRAME, seed, 0);
             CellBox(s, s.x0 - 0.03f, s.y0 + kGap, -0.1f, s.x1 + 0.03f, s.y0 + kGap + 0.008f, 0.04f);
+            CellBox(s, s.x0 - 0.03f, s.y0 + kGap - 0.02f, -0.1f, s.x1 + 0.03f, s.y0 + kGap, -0.094f, kSkipTop);   // drip edge
             UseOf(r) |= U_REVEAL;
             ++st_.pvc;
         }
