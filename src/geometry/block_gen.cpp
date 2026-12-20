@@ -417,6 +417,72 @@ private:
         }
     }
 
+    // Steel podyezd door at the back of the entrance recess (row 34; moscow_i-515_entrance_door.jpg, I-515/5,
+    // 1967): a welded angle frame, a narrow fixed panel and one wide leaf hinged on the far jamb, of painted sheet
+    // steel folded at the edges. The leaf laps 15 mm over the fixed panel and stands proud of it, so the meeting is
+    // a step edge. Fittings as in the photo: a vertical pull handle on stand-offs by the meeting edge, three hinges,
+    // an overhead closer, a code-lock box on the fixed panel. Painted metal (street_mat.hlsli): chips, rust, splash.
+    void EntranceDoor(const Wall& w, const UVRect& o, float leafD, uint64_t key)
+    {
+        b_.facade = false;
+        b_.material = MAT_PAINTED_METAL;
+        b_.seed = H(key, 11);
+        b_.flags = 0;
+        const size_t vBack = b_.mesh().vertices.size();
+        b_.Rect(At(w, o.u0, o.v0, leafD), At(w, o.u1, o.v1, leafD), w.N);        // the unlit vestibule behind
+        const size_t v0 = b_.mesh().vertices.size();
+        const float fw = 0.05f, fd = 0.05f;                                         // 50 x 50 angle frame
+        Bar(w, o.u0, o.v0, o.u0 + fw, o.v1, leafD - fd, leafD, SIDE_R);
+        Bar(w, o.u1 - fw, o.v0, o.u1, o.v1, leafD - fd, leafD, SIDE_L);
+        Bar(w, o.u0 + fw, o.v1 - fw, o.u1 - fw, o.v1, leafD - fd, leafD, SIDE_B);
+        const bool fixedLeft = H(key, 12) < 0.6;
+        const float fixedW = 0.38f, a0 = o.u0 + fw, a1 = o.u1 - fw, top = o.v1 - fw;
+        const float split = fixedLeft ? a0 + fixedW : a1 - fixedW;
+        // Fixed panel, set back; the leaf, proud and lapping over it. Both run 1 cm behind the angle frame and stop
+        // 5 mm above the threshold, so no gap thinner than a pixel opens anywhere (a 15 mm gap read as dashes).
+        // The leaf is one folded sheet, as in the photo: no rim bars, whose 3 mm sides also broke into dashes.
+        Bar(w, fixedLeft ? a0 - 0.01f : split, o.v0 + 0.005f, fixedLeft ? split : a1 + 0.01f, top + 0.01f,
+            leafD - 0.025f, leafD - 0.005f);
+        const float l0 = fixedLeft ? split - 0.015f : a0 - 0.01f, l1 = fixedLeft ? a1 + 0.01f : split + 0.015f;
+        const float lf = leafD - 0.035f;                                            // leaf face
+        Bar(w, l0, o.v0 + 0.005f, l1, top + 0.01f, lf, leafD - 0.008f);
+        const float rf = lf;
+        // Pull handle by the meeting edge: a 25 mm bar on two stand-offs, 6.4 cm proud of the leaf (the
+        // clear doorway geomtest and layoutcheck's walk path both stop there; the old handle sat at 6.5 cm).
+        const float hx = fixedLeft ? l0 + 0.09f : l1 - 0.09f;
+        const float hf = leafD - 0.064f, hb = leafD - 0.052f;                     // handle bar front and back
+        Bar(w, hx - 0.01f, 1.0f, hx + 0.01f, 1.03f, hb, rf, SIDE_ALL);
+        Bar(w, hx - 0.01f, 1.42f, hx + 0.01f, 1.45f, hb, rf, SIDE_ALL);
+        Bar(w, hx - 0.0125f, 0.95f, hx + 0.0125f, 1.50f, hf, hb, SIDE_ALL);
+        // Hinges on the far jamb, the closer at the head on the hinge side.
+        const float hu = fixedLeft ? l1 : l0;
+        for (float hv : {o.v0 + 0.28f, 0.5f * (o.v0 + top), top - 0.30f})
+            Bar(w, hu - 0.018f, hv - 0.06f, hu + 0.018f, hv + 0.06f, lf - 0.02f, lf + 0.01f, SIDE_ALL);
+        const float cx0 = fixedLeft ? l1 - 0.36f : l0 + 0.06f;
+        Bar(w, cx0, top - 0.10f, cx0 + 0.30f, top - 0.04f, leafD - 0.064f, rf, SIDE_ALL);
+        const size_t vLock = b_.mesh().vertices.size();
+        const float kx = fixedLeft ? a0 + 0.5f * fixedW : a1 - 0.5f * fixedW;     // code-lock box
+        Bar(w, kx - 0.06f, 1.30f, kx + 0.06f, 1.48f, leafD - 0.058f, leafD - 0.025f, SIDE_ALL);
+        // Paint: mostly the brown of the photo, some green, grey or black; the lock box is bare aluminium-grey.
+        const float pick = H(key, 13);
+        const float3 col = pick < 0.55f ? float3{0.085f, 0.036f, 0.033f} : pick < 0.75f ? float3{0.05f, 0.10f, 0.06f}
+                         : pick < 0.90f ? float3{0.20f, 0.20f, 0.19f} : float3{0.035f, 0.035f, 0.035f};
+        const float ground = At(w, o.u0, 0.0f, 0.0f).y;
+        auto& vs = b_.mesh().vertices;
+        for (size_t i = vBack; i < v0; ++i)
+        {
+            vs[i].flags |= VF_ALBEDO_OVERRIDE;
+            vs[i].windowRect = float4{0.015f, 0.015f, 0.015f, 0.9f};
+        }
+        for (size_t i = v0; i < vs.size(); ++i)
+        {
+            const bool lock = i >= vLock;
+            vs[i].flags |= VF_ALBEDO_OVERRIDE;
+            vs[i].windowRect = lock ? float4{0.42f, 0.42f, 0.40f, 0.45f} : float4{col.x, col.y, col.z, 0.55f};
+            vs[i].extra.x = vs[i].pos.y - ground;                                   // road splash height
+        }
+    }
+
     // Balcony door: frame, solid lower panel, glazed upper part.
     void DoorJoinery(const Wall& w, const UVRect& o, float dF, const Flat& fl, uint32_t extraFlags)
     {
@@ -685,13 +751,7 @@ private:
                 b_.material = MAT_CONCRETE;
                 b_.Rect(At(w, tu0, sv0, -P), At(w, tu1, sv1, -P), w.N, {{At(w, door.u0, door.v0, -P), At(w, door.u1, door.v1, -P)}});
                 Reveal(w, door, -P, leafD);
-                // Entrance door (two steel leaves) at the back of the recess.
-                b_.facade = false;
-                b_.material = MAT_RUST_METAL;
-                b_.Rect(At(w, door.u0, door.v0, leafD), At(w, door.u1, door.v1, leafD), w.N);
-                Bar(w, door.u0 + 0.05f, door.v0, cu - 0.006f, door.v1 - 0.05f, leafD - 0.04f, leafD);
-                Bar(w, cu + 0.006f, door.v0, door.u1 - 0.05f, door.v1 - 0.05f, leafD - 0.04f, leafD);
-                Bar(w, cu - 0.12f, 1.0f, cu - 0.09f, 1.2f, leafD - 0.065f, leafD - 0.04f); // handle
+                EntranceDoor(w, door, leafD, key);
                 ResetState();
                 if (isMain_) AddMarker("entrance_" + std::to_string(sec), At(w, cu, 1.5f, 0.08f), w.N);
                 if (std::find(streetPorch_.begin(), streetPorch_.end(), sec) != streetPorch_.end())
