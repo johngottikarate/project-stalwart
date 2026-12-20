@@ -4,6 +4,7 @@
 // Every facade is described by a Wall: u runs to the right as seen from outside, v is height above
 // ground and d is depth behind the facade plane (positive into the building).
 #include "geometry/block_gen.h"
+#include "geometry/block_roof.h"
 #include "shared/light_desc.h"
 #include "geometry/interior_plan.h"
 #include "geometry/slab_shade.h"
@@ -496,7 +497,24 @@ private:
         b_.facade = false;
         b_.flags = VF_LOGGIA;
         b_.Rect(At(w, op.u0, v0, parT), At(w, op.u1, op.v0, parT), -w.N); // parapet back
-        b_.Rect(At(w, op.u0, v0, parT), At(w, op.u1, v0, Ld_), kUp);       // floor slab
+        {   // floor slab: walked concrete (MAT_TREAD), worn most at the balcony door's threshold (roof_shared.h)
+            const float dc = op.u0 + 0.575f;   // the door's centre (door below)
+            PanelMap fm;
+            fm.origin = At(w, dc, v0, Ld_);
+            fm.right = w.R;
+            fm.up = w.N;
+            fm.normal = kUp;
+            fm.w = std::max(dc - op.u0, op.u1 - dc);
+            fm.h = Ld_ - parT;
+            fm.wx0 = 0.15f;   // traffic: one flat's balcony
+            fm.wy1 = 1.0f;
+            const uint32_t mat = b_.material;
+            b_.panel = &fm;
+            b_.material = MAT_TREAD;
+            b_.Rect(At(w, op.u0, v0, parT), At(w, op.u1, v0, Ld_), kUp);
+            b_.material = mat;
+            b_.panel = &pm;
+        }
         b_.flags = VF_LOGGIA | VF_NO_SNOW;
         b_.Rect(At(w, op.u0, op.v1, 0), At(w, op.u1, op.v1, Ld_), -kUp);   // soffit of the slab above
         b_.flags = VF_LOGGIA;
@@ -678,12 +696,16 @@ private:
                 if (std::find(streetPorch_.begin(), streetPorch_.end(), sec) != streetPorch_.end())
                     continue;  // the street track builds this porch (geometry/street*.cpp)
                 // Steps (three risers), canopy slab, bulb.
+                {   // precast steps with worn nosings (block_roof.cpp); same 2.5 m x 1.7 m footprint as before
+                    PorchSteps ps;
+                    ps.base = At(w, cu, 0, -P);
+                    ps.right = w.R;
+                    ps.out = w.N;
+                    ps.seed = H(tkey, 6);
+                    BuildPorchSteps(b_, ps);
+                }
                 b_.material = MAT_CONCRETE;
                 b_.seed = H(tkey, 6);
-                uint32_t back = FaceBitOf(-w.N) | F_NY;
-                b_.Box(At(w, cu - 1.25f, 0, -P - 1.1f), At(w, cu + 1.25f, 0.45f, -P), back);
-                b_.Box(At(w, cu - 1.25f, 0, -P - 1.4f), At(w, cu + 1.25f, 0.30f, -P - 1.1f), back);
-                b_.Box(At(w, cu - 1.25f, 0, -P - 1.7f), At(w, cu + 1.25f, 0.15f, -P - 1.4f), back);
                 b_.Box(At(w, cu - canHalf, canUnder, -P - canOut), At(w, cu + canHalf, canTop, -P), FaceBitOf(-w.N) | F_NY);
                 b_.flags = VF_NO_SNOW;
                 b_.Rect(At(w, cu - canHalf, canUnder, -P - canOut), At(w, cu + canHalf, canUnder, -P), -kUp);

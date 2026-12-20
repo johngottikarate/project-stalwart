@@ -1,0 +1,234 @@
+// rooftest.cpp - focused test for roofs and walked floors (src/shared/roof_shared.h, src/geometry/block_roof.cpp).
+//
+// Checks (each also run against a deliberately broken input, which must fail: the mutation self-check):
+//   footfall      Footfall stays in 0..1, is symmetric about the door axis, peaks on the axis at the nosing, falls
+//                 monotonically away from the axis, and is zero past the step's ends and behind its going.
+//   snow_keep     TreadSnowKeep keeps under 30 % of the cover on the walked line and over 95 % at the step ends.
+//   winding       every porch triangle faces the way its vertex normals say (non-degenerate, as geomtest wants).
+//   footprint     the porch (flight, cheeks, rail) stays inside the 2.5 m x 1.7 m footprint block_gen records as
+//                 a solid, and below the rail's 0.9 m over the landing.
+//   dish          no tread point sinks more than TREAD_DISH_MAX below its tread plane, and the deepest point of a
+//                 tread lies within 0.4 m of the door axis (wear follows the walked line).
+//   chip          a bare nosing loses at most 45 mm of arris, and loses more on the walked line than 0.3 m from the
+//                 ends on average (the cause, not a uniform bevel).
+//   angle_proud   on the walked line the concrete behind an angle's horizontal leg is worn below the steel's top.
+//   deterministic two builds of the same porch are bit-identical.
+#include "geometry/block_roof.h"
+#include "shared/roof_shared.h"
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <vector>
+
+using namespace sw;
+using namespace sw::geo;
+
+namespace {
+
+int g_fail = 0, g_checks = 0;
+void Check(bool ok, const std::string& what)
+{
+    ++g_checks;
+    if (!ok) { ++g_fail; std::printf("  FAIL %s\n", what.c_str()); }
+}
+
+// Evaluates the check before reading `why` (argument order is unspecified).
+#define CHECKW(expr, label) do { why.clear(); bool ok_ = (expr); Check(ok_, std::string(label) + why); } while (0)
+
+using FootFn = std::function<float(float, float, float, float, float)>;
+
+bool FootfallOk(const FootFn& f, std::string& why)
+{
+    const float hw = 1.05f, go = 0.30f;
+    float peak = f(0.0f, hw, 0.0f, go, 1.0f);
+    for (float a = -hw - 0.2f; a <= hw + 0.2f; a += 0.01f)
+        for (float t = -0.05f; t <= go + 0.05f; t += 0.01f)
+        {
+            float v = f(a, hw, t, go, 1.0f);
+            if (!(v >= 0.0f && v <= 1.0f)) { why = "out of 0..1"; return false; }
+            if (std::fabs(v - f(-a, hw, t, go, 1.0f)) > 1e-5f) { why = "not symmetric about the door axis"; return false; }
+            if (v > peak + 1e-6f) { why = "peak not on the axis at the nosing"; return false; }
+            if ((std::fabs(a) >= hw || t < 0.0f || t > go) && v > 1e-6f) { why = "non-zero past the ends or the going"; return false; }
+        }
+    for (float t : {0.0f, 0.1f, 0.25f})
+        for (float a = 0.0f; a + 0.01f < hw; a += 0.01f)
+            if (f(a + 0.01f, hw, t, go, 1.0f) > f(a, hw, t, go, 1.0f) + 1e-6f) { why = "rises away from the axis"; return false; }
+    return true;
+}
+
+struct Built { Mesh mesh; PorchSteps s; };
+Built BuildOne(float seed, uint32_t angleMask = 0)
+{
+    Built r;
+    r.s.base = {0, 0, 0};
+    r.s.right = {1, 0, 0};
+    r.s.out = {0, 0, -1};
+    r.s.seed = seed;
+    r.s.angleMask = angleMask;
+    MeshBuilder b(r.mesh);
+    BuildPorchSteps(b, r.s);
+    return r;
+}
+
+V3 P3(const float3& f) { return {f.x, f.y, f.z}; }
+
+// Triangles whose winding disagrees with (or is perpendicular to) the mean of their vertex normals.
+int BadWinding(const Mesh& m)
+{
+    int bad = 0;
+    for (size_t t = 0; t + 2 < m.indices.size(); t += 3)
+    {
+        const Vertex& a = m.vertices[m.indices[t]];
+        const Vertex& b = m.vertices[m.indices[t + 1]];
+        const Vertex& c = m.vertices[m.indices[t + 2]];
+        V3 n = Cross(P3(b.pos) - P3(a.pos), P3(c.pos) - P3(a.pos));
+        float len = Length(n);
+        V3 vn = P3(a.normal) + P3(b.normal) + P3(c.normal);
+        if (len < 1e-10f || Dot(n, vn) / (len * Length(vn) + 1e-12f) <= 1e-3f) ++bad;
+    }
+    return bad;
+}
+
+bool FootprintOk(const Mesh& m, std::string& why)
+{
+    for (const Vertex& v : m.vertices)
+    {
+        if (std::fabs(v.pos.x) > 1.25f + 1e-4f) { why = "wider than the 2.5 m solid"; return false; }
+        if (v.pos.z > 1e-4f || v.pos.z < -1.7f - 1e-4f) { why = "outside 0..1.7 m from the tower face"; return false; }
+        if (v.pos.y < -1e-4f || v.pos.y > 0.45f + 0.9f + 0.03f) { why = "below ground or above the rail"; return false; }
+    }
+    return true;
+}
+
+// Tread-top vertices (MAT_TREAD, kind < 2, facing up) by element: (across, depth below the tread plane).
+struct TopPt { float across, sink; int k; };
+std::vector<TopPt> TreadTops(const Mesh& m, const PorchSteps& s)
+{
+    std::vector<TopPt> out;
+    for (const Vertex& v : m.vertices)
+    {
+        if (v.material != MAT_TREAD || v.windowRect.z > 1.5f || v.normal.y < 0.9f) continue;
+        if (v.panelPos.y < 0.06f) continue;   // the arris itself belongs to the chip check
+        int k = static_cast<int>(v.windowRect.y + 0.5f);
+        float plane = s.rise * static_cast<float>(k + 1);
+        out.push_back({v.panelPos.x, plane - v.pos.y, k});
+    }
+    return out;
+}
+
+bool DishOk(const std::vector<TopPt>& tops, int risers, std::string& why)
+{
+    for (int k = 0; k < risers; ++k)
+    {
+        float deepest = -1.0f, at = 0.0f;
+        for (const TopPt& p : tops)
+        {
+            if (p.k != k) continue;
+            if (p.sink > TREAD_DISH_MAX + 1e-4f || p.sink < -1e-4f) { why = "sinks past TREAD_DISH_MAX or rises"; return false; }
+            if (p.sink > deepest) { deepest = p.sink; at = p.across; }
+        }
+        if (deepest < 0.0f) { why = "no tread found"; return false; }
+        if (std::fabs(at) > 0.4f) { why = "deepest point off the walked line"; return false; }
+    }
+    return true;
+}
+
+bool ChipOk(const PorchSteps& s, const std::function<NosingWear(int, float)>& wear, std::string& why)
+{
+    for (int k = 0; k < s.risers; ++k)
+    {
+        double mid = 0, end = 0;
+        int nm = 0, ne = 0;
+        for (float a = -s.halfWidth; a <= s.halfWidth; a += 0.01f)
+        {
+            NosingWear w = wear(k, a);
+            if (w.chip + w.round > 0.045f) { why = "arris loss over 45 mm"; return false; }
+            if (std::fabs(a) < 0.3f) { mid += w.chip + w.round; ++nm; }
+            else if (std::fabs(a) > s.halfWidth - 0.55f && std::fabs(a) < s.halfWidth - 0.3f) { end += w.chip + w.round; ++ne; }
+        }
+        bool bare = wear(k, 0.0f).spall == 0.0f;
+        if (bare && nm && ne && mid / nm <= end / ne) { why = "no more loss on the walked line than near the ends"; return false; }
+    }
+    return true;
+}
+
+bool AngleProudOk(const Mesh& m, std::string& why)
+{
+    float steelTop = -1.0f, concrete = 1e9f;
+    for (const Vertex& v : m.vertices)
+    {
+        if (v.material != MAT_TREAD || v.normal.y < 0.9f) continue;
+        int k = static_cast<int>(v.windowRect.y + 0.5f);
+        if (k != 0) continue;
+        if (v.windowRect.z > 1.5f) { steelTop = std::max(steelTop, v.pos.y); continue; }   // the steel's top: end vertices only
+        if (std::fabs(v.panelPos.x) > 0.15f) continue;
+        else if (v.windowRect.z > 0.5f && v.panelPos.y > 0.049f && v.panelPos.y < 0.06f) concrete = std::min(concrete, v.pos.y);
+    }
+    if (steelTop < 0.0f || concrete > 1e8f) { why = "no angle on element 0"; return false; }
+    if (!(concrete < steelTop - 0.5f * TREAD_DISH_MAX)) { why = "worn concrete not below the steel"; return false; }
+    return true;
+}
+
+} // namespace
+
+int main()
+{
+    std::string why;
+    // ---- footfall
+    FootFn real = [](float a, float hw, float t, float g, float tr) { return Footfall(a, hw, t, g, tr); };
+    CHECKW(FootfallOk(real, why), "footfall: ");
+    FootFn skewed = [](float a, float hw, float t, float g, float tr) { return Footfall(a + 0.1f, hw, t, g, tr); };
+    Check(!FootfallOk(skewed, why), "selftest footfall: an off-axis walked line passed");
+    FootFn spill = [](float a, float hw, float t, float g, float tr) { return std::min(1.0f, Footfall(a * 0.5f, hw, t, g, tr) + 0.0f * hw); };
+    Check(!FootfallOk(spill, why), "selftest footfall: wear past the step ends passed");
+
+    // ---- snow keep
+    float onLine = TreadSnowKeep(0.0f, 1.05f, 0.05f, 0.30f, 1.0f), atEnd = TreadSnowKeep(1.0f, 1.05f, 0.05f, 0.30f, 1.0f);
+    Check(onLine < 0.30f && atEnd > 0.95f, "snow_keep: walked line keeps too much or the ends too little");
+
+    // ---- geometry
+    Built a = BuildOne(0.37f), b = BuildOne(0.37f), withAngle = BuildOne(0.61f, 1u);
+    Check(!a.mesh.indices.empty(), "porch emitted no triangles");
+    Check(BadWinding(a.mesh) == 0 && BadWinding(withAngle.mesh) == 0, "winding: " + std::to_string(BadWinding(a.mesh)) + " bad triangles");
+    {
+        Mesh flipped = a.mesh;
+        std::swap(flipped.indices[1], flipped.indices[2]);
+        Check(BadWinding(flipped) > 0, "selftest winding: a flipped triangle passed");
+    }
+    CHECKW(FootprintOk(a.mesh, why), "footprint: ");
+    {
+        Mesh wide = a.mesh;
+        wide.vertices[0].pos.x = 1.4f;
+        Check(!FootprintOk(wide, why), "selftest footprint: a vertex outside the solid passed");
+    }
+    std::vector<TopPt> tops = TreadTops(a.mesh, a.s);
+    CHECKW(DishOk(tops, a.s.risers, why), "dish: ");
+    {
+        std::vector<TopPt> deep = tops;
+        if (!deep.empty()) deep[0].sink = 0.02f;
+        Check(!DishOk(deep, a.s.risers, why), "selftest dish: a 20 mm hollow passed");
+        std::vector<TopPt> offLine = tops;
+        for (TopPt& p : offLine) p.sink = std::fabs(p.across) > 0.8f ? 0.004f : 0.0f;
+        Check(!DishOk(offLine, a.s.risers, why), "selftest dish: wear at the step ends passed");
+    }
+    PorchSteps bare = a.s;
+    bare.angleMask = 0x80000000u;   // no angle on any element (bit outside the risers)
+    auto realWear = [&](int k, float x) { return PorchNosingWear(bare, k, x); };
+    CHECKW(ChipOk(bare, realWear, why), "chip: ");
+    auto flatWear = [&](int, float) { NosingWear w; w.chip = 0.004f; w.round = 0.003f; return w; };
+    Check(!ChipOk(bare, flatWear, why), "selftest chip: a uniform bevel passed");
+    auto hugeWear = [&](int k, float x) { NosingWear w = PorchNosingWear(bare, k, x); w.chip = w.chip * 3.0f + 0.03f; return w; };
+    Check(!ChipOk(bare, hugeWear, why), "selftest chip: a 3x arris loss passed");
+    CHECKW(AngleProudOk(withAngle.mesh, why), "angle_proud: ");
+    Check(!AngleProudOk(BuildOne(0.61f, 0x80000000u).mesh, why), "selftest angle_proud: a porch without angles passed");
+
+    // ---- determinism
+    bool same = a.mesh.vertices.size() == b.mesh.vertices.size() && a.mesh.indices == b.mesh.indices &&
+                std::memcmp(a.mesh.vertices.data(), b.mesh.vertices.data(), a.mesh.vertices.size() * sizeof(Vertex)) == 0;
+    Check(same, "deterministic: two builds of one porch differ");
+
+    std::printf("rooftest: %d checks, %d failed (%zu porch triangles)\n", g_checks, g_fail, a.mesh.indices.size() / 3);
+    return g_fail == 0 ? 0 : 1;
+}

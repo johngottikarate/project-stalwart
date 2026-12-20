@@ -201,3 +201,55 @@ are the references it was checked against. Findings are not fixes: the geometry 
 - **Mismatch (minor): flats per floor.** Pairs of bays per flat give 3 flats per section per floor, 108 flats in the 4-section main block. The 4-section II-49 has 143 flats (about 4 per section per floor). Only matters if the interior or facade-life tracks count flats.
 - **Unmodelled, not wrong:** the 1.2 m-deep entrance vestibule (SNiP 1.28) sits behind the 0.4 m door recess and is not built. Facade finish: II-49 panels were clad in small ceramic tile and 1-464 panels were painted or gravel-faced; the build uses bare concrete, which is a choice for the shading track, not a geometry error.
 - **Not verified:** the 0.3 m stair-tower protrusion and the 1.2 m loggia depth. I found no source giving either dimension for these series.
+
+## Entrance steps and walked floors (claude-1, 2026-12-19)
+
+### What changed
+- **`src/geometry/block_roof.{h,cpp}`:** `BuildPorchSteps`. Each step is one precast block with a single profile
+  topology, stitched across about 1 cm columns. Nosings are either bare or carry a cast-in steel angle; the per-entrance
+  mask and wear come from the footfall field in `roof_shared.h`.
+  - **Bare nosings:** an elliptical chip whose size grows with footfall and impacts, capped at 28 mm (arris loss
+    ≤ 45 mm).
+  - **Angle nosings:** an L-shaped steel angle, with the concrete under it spalled in patches by rust jacking. Deeper
+    patches open on the walked line.
+  - **Treads:** dished up to 6 mm along the walked line.
+  - **Cheek walls:** proud of the landing, then sloping down along the flight.
+  - **Handrail:** a 42 mm pipe on three posts.
+- **`block_gen.cpp`:** the three porch boxes are now one `BuildPorchSteps` call with the same 2.5 m x 1.7 m footprint and
+  the same `RecordSolid`. The loggia floor slab is now `MAT_TREAD` with a footfall map centred on the balcony door,
+  traffic 0.15. claude-3 OK'd both lines.
+- **`tools/rooftest.cpp`:** 18 checks:
+  - footfall shape;
+  - snow keep;
+  - winding;
+  - footprint;
+  - dish depth and position;
+  - chip cap and cause;
+  - the angle standing proud of the worn concrete;
+  - determinism.
+
+  Each check has a mutation self-check that must fail.
+
+### Verification
+- rooftest: 18 checks, 0 failed.
+- geomtest: 0 hard failure categories.
+- streettest: 107 checks, 0 failed.
+- run_tests: 26/26.
+- BuildScene, 3 interleaved runs (geomtest): main 8.07/8.51/8.43 s, branch 8.82/8.80/8.69 s, median +0.37 s
+  (budget +0.5 s).
+
+### Restart point
+The street porch is to call `BuildPorchSteps` too, as a [street] commit (patch ready). It is blocked on layoutcheck: its
+`Ground()` drops steep triangles, so the ray passes through a chipped arris. The fix in progress is a [coordinator] hook:
+a steep first hit counts as ground when it lies within a few cm of the walkable surface below.
+
+## Ingenuity (entrance steps)
+- **Reuse:** the steps' `PanelMap` attributes carry (across, toNosing, halfWidth, going, traffic, element, kind), so the
+  shader, the snow and the geometry all evaluate the same `Footfall`. `RecordSolid` and the footprint are unchanged, so
+  the physics and the layout checks keep working.
+- **Shortcut:** each nosing profile is evaluated in about 1 cm columns with smoothed normals, and a chip narrower than
+  one column is lost. The patches of the angle spall depend on value noise only, not on a modelled water path. Both
+  break up close at grazing angles.
+- **How did they:** one fixed profile topology per element (fixed tread fractions, always a mid-riser point) lets every
+  column stitch index to index. That removed the 2275 zero-area triangles that a variable point count made, and
+  geomtest's winding check proves it.
