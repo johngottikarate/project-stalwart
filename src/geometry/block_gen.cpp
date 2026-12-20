@@ -371,7 +371,7 @@ private:
         Bar(w, mid - mw, o.v0 + bf, mid + mw, o.v1 - bf, dF, dF + bd, SIDE_L | SIDE_R);
         const bool hasVent = (o.v1 - o.v0) > 1.0f;
         const int ventSide = H(key, 7) < 0.5f ? 0 : 1;
-        const uint32_t gf = fl.glassFlags | extraFlags;
+        uint32_t gf = fl.glassFlags | extraFlags;   // the inner layer adds VF_INNER_PANE
         // A sash ring of stiles inside [a0,a1]x[b0,b1] (front f0, back f1), its beads, and the glass at depth g.
         // Only the open edges are emitted; `proud` keeps the outer edges too (the fortochka stands 4 mm out).
         auto glazed = [&](float a0, float b0, float a1, float b1, float f0, float f1, float g, float stile, bool proud)
@@ -392,6 +392,7 @@ private:
         for (int layer = 0; layer < (modelled ? 2 : 1); ++layer)
         {
             const float dz = layer * inner;
+            gf = fl.glassFlags | extraFlags | (layer ? VF_INNER_PANE : 0u);
             for (int side = 0; side < 2; ++side)
             {
                 float a0 = side == 0 ? o.u0 + bf : mid + mw;
