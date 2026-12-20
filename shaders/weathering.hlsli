@@ -658,7 +658,13 @@ void ShadePvc(PixelIn pin, inout float3 albedo, inout float rough)
     float age = HashF(pin.seed + 0.41);
     float yellow = saturate((0.35 + 0.65 * age) * max(exp(-fromSill / 0.12), 0.7 * saturate(pin.Ng.y * 2.0)));
     albedo *= lerp(float3(1.0, 1.0, 1.0), float3(0.97, 0.92, 0.80), yellow);
-    rough = saturate(rough * lerp(1.0, 1.2, yellow));
+    // Grey grime: the baked AO is lowest where a member meets the gasket and in the inner corners, which is where
+    // dust packs on a profile; rain carries it to the bottom rail and the bottom corners. Grey, not brown: urban
+    // soot on a smooth plastic.
+    float grime = (0.4 + 0.6 * age) * saturate((1.0 - smoothstep(0.45, 0.95, pin.ao)) + 0.6 * exp(-fromSill / 0.06));
+    albedo = lerp(albedo, albedo * float3(0.62, 0.62, 0.63), saturate(grime));
+    // Gloss: the scan's low-frequency roughness (ShadePvcScan) already varies it; the grime dulls the sheen.
+    rough = saturate(rough * lerp(1.0, 1.2, yellow) + 0.25 * grime);
 }
 
 // ---- bark (MAT_BARK) ------------------------------------------------------------------
