@@ -216,7 +216,8 @@ are the references it was checked against. Findings are not fixes: the geometry 
   - **Cheek walls:** proud of the landing, then sloping down along the flight.
   - **Handrail:** a 42 mm pipe on three posts. In round 8 it became `MAT_TREAD` kind 3 with u along the pipe, a 12-sided
     pipe on 10-sided posts.
-  - **Cheek walls (round 8):** they carry `VF_FACADE`, so they take the plinth's scan and paint.
+  - **Cheek walls (round 8):** they carry `VF_FACADE`, so they take the plinth's scan and paint, and each has its own
+    cast-panel map (along the cheek and up), which geomtest's `facade_panel` requires.
 - **`block_gen.cpp`:** the three porch boxes are now one `BuildPorchSteps` call with the same 2.5 m x 1.7 m footprint and
   the same `RecordSolid`. The loggia floor slab is now `MAT_TREAD` with a footfall map centred on the balcony door,
   traffic 0.15. claude-3 OK'd both lines.

@@ -334,14 +334,24 @@ void BuildCheeksAndRail(MeshBuilder& b, const PorchSteps& s)
     auto topAt = [&](float o) { return o <= s.landing ? yLand : LerpF(yLand, yFoot, (o - s.landing) / (reach - s.landing)); };
     b.material = MAT_CONCRETE;
     b.panel = nullptr;
-    // Cast with the plinth and painted with it (the reference): VF_FACADE puts them on the plinth's own scan and
-    // peeling paint (weathering.hlsli BuildingCastConcrete / ShadePanelScan), as one continuous band.
+    // Painted with the plinth (the reference): VF_FACADE puts them on the plinth's scan and peeling paint
+    // (weathering.hlsli BuildingCastConcrete / ShadePanelScan). Each cheek is its own cast panel: along the cheek
+    // and up, so its faces share one scan frame (geomtest facade_panel wants every facade vertex on a panel).
     const uint32_t flags0 = b.flags;
+    const PanelMap* panel0 = b.panel;
     b.flags |= VF_FACADE;
+    PanelMap cp;
     for (int side = 0; side < 2; ++side)
     {
         const float sg = side == 0 ? -1.0f : 1.0f;
         const float aIn = sg * s.halfWidth, aOut = sg * (s.halfWidth + s.cheek);
+        cp.origin = P(aIn, 0.0f, 0.0f);
+        cp.right = s.out;
+        cp.up = kUp;
+        cp.normal = s.right * sg;
+        cp.w = reach;
+        cp.h = yLand;
+        b.panel = &cp;
         b.seed = std::fmod(s.seed * 3.7f + 0.31f * static_cast<float>(side), 1.0f);
         // the side faces: a pentagon in (out, y), the wall end skipped (it stands against the tower)
         const float po[5] = {0.0f, reach, reach, s.landing, 0.0f};
@@ -365,6 +375,7 @@ void BuildCheeksAndRail(MeshBuilder& b, const PorchSteps& s)
         b.Quad(P(aIn, reach, 0.0f), P(aOut, reach, 0.0f), P(aOut, reach, yFoot), P(aIn, reach, yFoot), s.out);
     }
     b.flags = flags0;
+    b.panel = panel0;
 
     // Handrail: a 42 mm pipe 0.9 m above the pitch line (SNiP 2.08.01-89: 0.9 m), level over the landing, on three
     // 32 mm posts set into the cheek top. MAT_TREAD kind 3 (roof_floor.hlsli TreadRail): one ochre enamel film over
