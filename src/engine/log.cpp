@@ -93,11 +93,12 @@ void ThrowHr(HRESULT hr, const char* expr, const char* file, int line)
     const char* base = file;
     for (const char* p = file; *p; ++p)
         if (*p == '\\' || *p == '/') base = p + 1;
-    throw EngineError(std::string(expr) + " failed: " + HrText(hr) + " at " + base + ":" + std::to_string(line));
+    Fail(std::string(expr) + " failed: " + HrText(hr) + " at " + base + ":" + std::to_string(line));
 }
 
 void Fail(const std::string& message)
 {
+    Log("ERROR: %s", message.c_str());
     throw EngineError(message);
 }
 

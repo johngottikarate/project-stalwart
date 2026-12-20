@@ -534,75 +534,92 @@ int Run(const fs::path& exeDir)
     const LightCounts lightCounts = CountLights(scene.lights);
     Log("startup complete in %.0f ms", (NowSeconds() - tStart) * 1000.0);
 
-    uint64_t frameIndex = 0;
-    if (args.shotMode)
+    try
     {
-        if (args.shot < 0 || args.shot >= director.ShotCount())
-            Fail("--shot " + std::to_string(args.shot) + " is out of range (0.." + std::to_string(director.ShotCount() - 1) + ")");
-        director.Seek(args.shot, args.time);
-        ViewOverride view;
-        if (!args.view.empty()) view = ReadView(cfg, args.view, scene);
-        else if (!args.camera.empty()) view = ParseCameraArg(args.camera);
-        if (args.hero >= 0.0f) view.heroWindowOn = args.hero;  // camera stays the Director's unless a view is active
-        const int warmupFrames = args.warmup > 1 ? 1 : 0;
-        double cpuSum = 0;
-        for (int i = 0; i < args.warmup; ++i)
+        uint64_t frameIndex = 0;
+        if (args.shotMode)
         {
-            const bool measure = i >= warmupFrames;
-            const double f0 = measure ? NowSeconds() : 0;
-            director.Update(0.0, InputState{});
-            FrameConstants fc = withPpr(BuildFrameConstants(settings, director, sunViewProj, lightCounts, renderer.Width(),
-                                                            renderer.Height(), frameIndex++, view));
-            renderer.RenderFrame(fc, i == args.warmup - 1, measure);
-            if (measure) cpuSum += NowSeconds() - f0;
+            if (args.shot < 0 || args.shot >= director.ShotCount())
+                Fail("--shot " + std::to_string(args.shot) + " is out of range (0.." + std::to_string(director.ShotCount() - 1) + ")");
+            director.Seek(args.shot, args.time);
+            ViewOverride view;
+            if (!args.view.empty()) view = ReadView(cfg, args.view, scene);
+            else if (!args.camera.empty()) view = ParseCameraArg(args.camera);
+            if (args.hero >= 0.0f) view.heroWindowOn = args.hero;  // camera stays the Director's unless a view is active
+            const int warmupFrames = args.warmup > 1 ? 1 : 0;
+            double cpuSum = 0;
+            for (int i = 0; i < args.warmup; ++i)
+            {
+                const bool measure = i >= warmupFrames;
+                const double f0 = measure ? NowSeconds() : 0;
+                director.Update(0.0, InputState{});
+                FrameConstants fc = withPpr(BuildFrameConstants(settings, director, sunViewProj, lightCounts, renderer.Width(),
+                                                                renderer.Height(), frameIndex++, view));
+                renderer.RenderFrame(fc, i == args.warmup - 1, measure);
+                if (measure) cpuSum += NowSeconds() - f0;
+            }
+            std::vector<uint8_t> pixels;
+            uint32_t w = 0, h = 0;
+            size_t pitch = 0;
+            renderer.ReadCapture(pixels, w, h, pitch);
+            SavePngRgb(args.out, w, h, pixels.data(), pitch);
+            Log("shot %d t=%.2f %ux%u -> %s (%s)", args.shot, args.time, w, h, Narrow(args.out).c_str(), director.Status().c_str());
+            LogRenderTimings(renderer.AverageTimings());
+            Log("CPU frame submission %.3f ms/frame (includes Director update, slot waits and Present)",
+                cpuSum * 1000.0 / (args.warmup - warmupFrames));
+            return 0;
         }
-        std::vector<uint8_t> pixels;
-        uint32_t w = 0, h = 0;
-        size_t pitch = 0;
-        renderer.ReadCapture(pixels, w, h, pitch);
-        SavePngRgb(args.out, w, h, pixels.data(), pitch);
-        Log("shot %d t=%.2f %ux%u -> %s (%s)", args.shot, args.time, w, h, Narrow(args.out).c_str(), director.Status().c_str());
+
+        Gamepad pad;
+        double prev = NowSeconds(), titleTimer = 0;
+        int titleFrames = 0;
+        while (window.PumpMessages())
+        {
+            if (window.TakeResized()) renderer.Resize(window.ClientWidth(), window.ClientHeight());
+            if (window.Minimized()) { Sleep(16); prev = NowSeconds(); continue; }
+            const double now = NowSeconds();
+            const double dt = std::min(now - prev, 0.25);
+            prev = now;
+
+            InputState input = window.TakeInput();
+            pad.Poll(now);
+            pad.Apply(input);
+            director.Update(dt, input);
+            FrameConstants fc = withPpr(BuildFrameConstants(settings, director, sunViewProj, lightCounts, renderer.Width(),
+                                                            renderer.Height(), frameIndex++));
+            renderer.RenderFrame(fc, false);
+
+            titleTimer += dt;
+            ++titleFrames;
+            if (titleTimer >= 0.5)
+            {
+                wchar_t extra[112];
+                swprintf_s(extra, L"  |  %.1f fps  |  GPU %.2f ms%s", titleFrames / titleTimer,
+                           renderer.LastGpuMilliseconds(), pad.Connected() ? L"  |  pad" : L"");
+                window.SetTitle(Widen(director.Status()) + extra);
+                titleTimer = 0;
+                titleFrames = 0;
+            }
+        }
+        renderer.WaitIdle();
+        Log("exit after %llu frames", static_cast<unsigned long long>(frameIndex));
         LogRenderTimings(renderer.AverageTimings());
-        Log("CPU frame submission %.3f ms/frame (includes Director update, slot waits and Present)",
-            cpuSum * 1000.0 / (args.warmup - warmupFrames));
         return 0;
     }
-
-    Gamepad pad;
-    double prev = NowSeconds(), titleTimer = 0;
-    int titleFrames = 0;
-    while (window.PumpMessages())
+    catch (const EngineError&)
     {
-        if (window.TakeResized()) renderer.Resize(window.ClientWidth(), window.ClientHeight());
-        if (window.Minimized()) { Sleep(16); prev = NowSeconds(); continue; }
-        const double now = NowSeconds();
-        const double dt = std::min(now - prev, 0.25);
-        prev = now;
-
-        InputState input = window.TakeInput();
-        pad.Poll(now);
-        pad.Apply(input);
-        director.Update(dt, input);
-        FrameConstants fc = withPpr(BuildFrameConstants(settings, director, sunViewProj, lightCounts, renderer.Width(),
-                                                        renderer.Height(), frameIndex++));
-        renderer.RenderFrame(fc, false);
-
-        titleTimer += dt;
-        ++titleFrames;
-        if (titleTimer >= 0.5)
-        {
-            wchar_t extra[112];
-            swprintf_s(extra, L"  |  %.1f fps  |  GPU %.2f ms%s", titleFrames / titleTimer,
-                       renderer.LastGpuMilliseconds(), pad.Connected() ? L"  |  pad" : L"");
-            window.SetTitle(Widen(director.Status()) + extra);
-            titleTimer = 0;
-            titleFrames = 0;
-        }
+        throw; // Fail logged the error before unwinding.
     }
-    renderer.WaitIdle();
-    Log("exit after %llu frames", static_cast<unsigned long long>(frameIndex));
-    LogRenderTimings(renderer.AverageTimings());
-    return 0;
+    catch (const std::exception& e)
+    {
+        Log("ERROR during frame or capture: %s", e.what());
+        throw;
+    }
+    catch (...)
+    {
+        Log("ERROR during frame or capture: unknown exception");
+        throw;
+    }
 }
 
 } // namespace
