@@ -93,7 +93,9 @@ using uint4 = DirectX::XMUINT4;
 #define MAT_SNOW        26   // ploughed banks, trodden and compacted snow, slush
 #define MAT_PVC_FRAME   27   // white PVC replacement window profile, casings, plastic flower boxes
 #define MAT_PLYWOOD     28   // plywood boards over broken panes, grey-weathered outdoors
-#define MAT_COUNT       29
+// Roofs and walked floors (shaders/roof_floor.hlsli; fields in src/shared/roof_shared.h).
+#define MAT_TREAD       29   // walked precast concrete: entrance steps, landings, loggia floors (set 18)
+#define MAT_COUNT       30
 
 // MaterialGPU.kind
 #define KIND_OPAQUE      0u

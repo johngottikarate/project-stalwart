@@ -76,7 +76,8 @@
         "shaders/life.hlsli",
         "tools/albedotest.cpp",
         "shaders/snow.hlsli",
-        "tools/snowtest.cpp"
+        "tools/snowtest.cpp",
+        "shaders/roof_floor.hlsli"
       ],
       "sections": {
         "data/scene.cfg": [
@@ -93,7 +94,8 @@
           "material.dirt",
           "material.statue",
           "material.paving",
-          "material.cloth"
+          "material.cloth",
+          "material.tread"
         ],
         "tools/tests.cfg": [
           "test.albedotest",
@@ -113,7 +115,9 @@
         "src/geometry/ao_bake.*",
         "tools/geomtest.cpp",
         "tools/aotest.cpp",
-        "tools/scenetracktest.cpp"
+        "tools/scenetracktest.cpp",
+        "src/geometry/block_roof.*",
+        "tools/rooftest.cpp"
       ],
       "sections": {
         "data/scene.cfg": [
@@ -124,7 +128,8 @@
         "tools/tests.cfg": [
           "test.geomtest",
           "test.aotest",
-          "test.scenetracktest"
+          "test.scenetracktest",
+          "test.rooftest"
         ]
       }
     },
