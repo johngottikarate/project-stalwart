@@ -81,6 +81,7 @@ public:
         sections_ = std::max(1, cfg.Int(sec, "sections", 4));
         bps_ = std::max(1, cfg.Int(sec, "bays_per_section", 6));
         W_ = std::max(2.0f, cfg.Num(sec, "panel_width", 3.0f));
+        pvcChance_ = cfg.Num("facade_life", "pvc_window_chance", 0.22f);   // decided here: a PVC window has no GOST box
         D_ = std::max(6.0f, cfg.Num(sec, "depth", 12.0f));
         plinth_ = cfg.Num(sec, "plinth_height", 1.2f);
         ph_ = cfg.Num(sec, "parapet_height", 0.9f);
@@ -165,6 +166,7 @@ private:
     float facing_;
     int floors_, sections_, bps_, nb_;
     float fh_, W_, D_, plinth_, ph_, sw_, Ld_, L_, Htop_;
+    float pvcChance_ = 0.22f;
     std::vector<int> pattern_;
     float glazedChance_, litChance_, curtainChance_;
     int stairBay_;
@@ -453,7 +455,10 @@ private:
         PanelSlab(w, u0, v0, W_, fh_, {o});
         Reveal(w, o, 0.0f, 0.22f);
         Sill(w, o, 0.0f);
-        WindowJoinery(w, o, 0.12f, fl, key, 0);
+        // A PVC replacement takes out the whole wooden box (facade_life fits the PVC window), so its opening gets no
+        // joinery. Never the hero window or the modelled rooms' windows.
+        bool pvc = !fl.hero && (fl.glassFlags & VF_REAL_INTERIOR) == 0u && H(key, 0x5CC) < pvcChance_;
+        if (!pvc) WindowJoinery(w, o, 0.12f, fl, key, 0);
         if (fl.hero) AddMarker("hero_window", At(w, 0.5f * (o.u0 + o.u1), 0.5f * (o.v0 + o.v1), 0.155f), w.N);
         if (FacadeSlot* s = NewSlot(FacadeSlot::kWindow, w, u0, v0, W_, fh_, o, 0.0f))
         {
@@ -462,6 +467,7 @@ private:
             s->lit = (fl.glassFlags & VF_GLASS_LIT) != 0;
             s->curtain = (fl.glassFlags & VF_CURTAIN) != 0;
             s->hero = fl.hero;
+            s->pvc = pvc;
         }
         ResetState();
     }

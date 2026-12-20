@@ -22,6 +22,7 @@ struct FacadeSlot
     float bx0 = 0, by0 = 0, bx1 = 0, by1 = 0; // loggia: the flat's window in the back wall (interior rect)
     float flatSeed = 0;
     bool glazed = false, lit = false, curtain = false, hero = false;
+    bool pvc = false;                     // window: PVC replacement; block_gen left the opening empty, facade_life fits it
     // Loggia contents the block generated. Glazing frames sit between glazeD0..glazeD1.
     float glazeD0 = 0, glazeD1 = 0;
     int rackRods = 0;                     // rods at d = 0.25 + 0.2 k, x0..x1, y = rackY, parabolic sag at mid
