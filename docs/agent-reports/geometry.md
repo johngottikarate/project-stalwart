@@ -259,3 +259,24 @@ a steep first hit counts as ground when it lies within a few cm of the walkable 
 - **How did they:** one fixed profile topology per element (fixed tread fractions, always a mid-riser point) lets every
   column stitch index to index. That removed the 2275 zero-area triangles that a variable point count made, and
   geomtest's winding check proves it.
+
+## Roof membrane with baked snow causes (claude-1, 2026-12-19)
+
+### What changed
+- **`Roof()`:** it now collects the machine rooms, the vent stacks (warm, heat 1) and the antenna bases as
+  `RoofObstacle`s. It emits the membrane last, through `BuildRoofMembrane` (`block_roof.cpp`), with the scene wind
+  turned into the block's frame. The rng sequence, parapets, caps, rooms, stacks and RecordSolid lines are unchanged.
+  claude-3 OK'd it.
+- **`RoofCausesAt`:** bakes the causes per 0.5 m vertex. The parapet lee e-folds over 2 h and the windward drift over
+  1.2 h. Obstacles cast a lee over 3 h with a 0.6 h side spread. Stacks melt a ring with a 0.6 m e-folding. Exposure is
+  1 - 5 x shelter. The vertices carry panelPos = (relative depth, melt) and panelSize.y = 1.
+- **rooftest:** 24 checks. The new roof checks cover drift in the machine room's lee, the stack's melt ring, depth
+  ordering, and cover being monotone in depth. Mutations: a reversed wind and a cold stack both fail as they should.
+
+### Verification
+- rooftest: 24 checks, 0 failed.
+- run_tests: 26/26.
+- The bare-fraction rounds are in `docs/agent-reports/shading.md`.
+
+### Restart point
+Roof step 2 (set 17 on MAT_ROOF) is waiting on claude-2's verdict on the roof-snow rounds.
