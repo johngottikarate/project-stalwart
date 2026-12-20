@@ -247,6 +247,17 @@ struct DrawConstants
     uint c;
 };
 
+// A continuous cast band (the plinth, a porch's cheek walls) has no panel of its own: ShadePanelScan crossfades seeded
+// crops along it instead of framing one panel. One predicate for the shader and geomtest, so they cannot drift apart.
+// A VF_FACADE band vertex carries the marker panelSize = (FACADE_BAND_MARK, FACADE_BAND_MARK); geomtest's
+// facade_panel accepts no other facade vertex without a panel.
+#define FACADE_BAND_MARK 0.01f
+#ifdef __cplusplus
+inline bool IsFacadeBand(float2 size) { return size.x < 0.1f; }
+#else
+bool IsFacadeBand(float2 size) { return size.x < 0.1; }
+#endif
+
 #ifdef __cplusplus
 static_assert(sizeof(Vertex) == 112, "Vertex must be 112 bytes");
 static_assert(sizeof(MaterialGPU) == 48, "MaterialGPU must be 48 bytes");
