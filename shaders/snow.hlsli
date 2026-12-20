@@ -326,8 +326,13 @@ float ApplySnow(PixelIn pin, inout Surface s)
     if (cover + 0.15 < thr - 0.05) return 0.0;
     cover += (0.5 + 0.5 * SnowSimplex(xz.x * 3.0, xz.y * 3.0, 0x14u)) * 0.15;   // one octave is enough at 0.33 m
     float want = slope * smoothstep(thr - 0.05, thr + 0.07, cover);
-    if (pin.material == MAT_TREAD)   // roofs-floors hook: trodden off the walked line (roof_shared.h)
-        want *= TreadSnowKeep(pin.panelPos.x, pin.panelSize.x, pin.panelPos.y, pin.panelSize.y, pin.windowRect.x);
+    float trodden = 0.0;   // roofs-floors hook: trodden off the walked line, what is left compacted (roof_shared.h)
+    if (pin.material == MAT_TREAD)
+    {
+        float keep = TreadSnowKeep(pin.panelPos.x, pin.panelSize.x, pin.panelPos.y, pin.panelSize.y, pin.windowRect.x);
+        want *= keep;
+        trodden = 1.0 - keep;
+    }
     if (want <= 0.0) return 0.0;
     // The snow itself, cropped per object; it fills the surface's own hollows and joints first.
     ScanFrame f = ScanUvFrame(pin.seed + 0.31, SCAN_ALL);
@@ -338,7 +343,7 @@ float ApplySnow(PixelIn pin, inout Surface s)
     float lum = lerp(SNOW_ALB_LEDGE, SNOW_ALB_WORN, saturate(0.25 + 0.6 * (dn - 0.5)));
     // Where the cover is thin (the wanted cover, before the heights decide) it is grey, wet slush: patches have a
     // melting rim, not a cut edge.
-    float slush = 1.0 - smoothstep(0.2, 0.75, want);
+    float slush = max(1.0 - smoothstep(0.2, 0.75, want), trodden);
     float3 snowCol = a.alb * lum * float3(0.97, 0.99, 1.02) * lerp(1.0, 0.5, slush);
     s.albedo = lerp(s.albedo, saturate(snowCol), snow);
     s.rough = lerp(s.rough, lerp(a.rough, 0.4, slush), snow);

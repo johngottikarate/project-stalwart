@@ -64,15 +64,17 @@ RF_FN float NosingImpact(float across, float halfWidth)
 //   panelPos.x = across (m from the door axis), panelPos.y = toNosing (m back from the nosing line, 0 on the riser),
 //   panelSize  = (halfWidth, going), extra.y = depth below the tread's top plane (m, the riser's height below the arris),
 //   windowRect = (traffic, element index from the bottom, kind, element count); kind 0: concrete with a bare nosing,
-//   1: concrete under a steel angle, 2: the steel angle itself.
+//   1: concrete under a steel angle, 2: the steel angle itself, 3: the handrail and its posts (traffic 0; panelPos.x =
+//   metres along the pipe).
 #define TREAD_DISH_MAX 0.006f  // deepest hollow worn into a tread at Footfall 1 (m)
 
-// How much of the snow a tread keeps (the snow shader's cover scale): trodden off the walked line, where it thins to
-// compacted grey slush rather than ending at an edge; the ends of the steps and the back of each tread keep theirs.
+// How much of the snow a tread keeps (the snow shader's cover scale): trodden off the walked line, where what is left
+// is compacted grey slush (the snow shader greys it by 1 - keep) rather than an edge; the ends of the steps keep
+// theirs. Saturates at Footfall 0.3: a landing's middle (Footfall about 0.45) is walked over by every resident.
 RF_FN float TreadSnowKeep(float across, float halfWidth, float toNosing, float going, float traffic)
 {
     float trod = Footfall(across, halfWidth, toNosing < 0.0f ? 0.0f : toNosing, going, traffic);
-    return 1.0f - 0.85f * RfSmooth(0.0f, 0.6f, trod);
+    return 1.0f - 0.95f * RfSmooth(0.0f, 0.3f, trod);
 }
 
 #ifdef __cplusplus
