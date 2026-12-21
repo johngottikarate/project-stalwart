@@ -732,6 +732,62 @@ and stairwell windows (32) continue on the branch as a fresh problem.
 Landed at 9bd2646. Door work continues in `../stalwart-windows` on `shading/windows` (EntranceDoor in block_gen, round
 d1 rendered at `review/shading/sidebyside/windows/claude-d1/`). Task note: `handoff/live/TASK-shading-windows.md`.
 
+## Entrance doors and small facade parts (rows 21/34 and five parts), claude-1, 2026-12-21, branch `shading/windows`
+
+### References
+- Entrance door: File:Moscow Geroyev Panfilovtsev str 29k2 House Entrance 2026-04-21 7735.jpg, Mike1979 Russia, CC BY-SA 3.0
+  (`review/shading/refphotos/moscow_i-515_entrance_door.jpg`). The brown leaf is whole; the paint is gone only along the
+  folded edges, round the lock and at the hinges, down to dark metal.
+- Dishes: makers' sheets. Inverto 60 cm: zinc-phosphated steel, polyester powder coat, RAL 7035 light grey or RAL 7016
+  anthracite, https://inverto.tv/dish/311/60-cm-steel-ku-off-set-dish-antenna-with-easy-fit-arm. Triax TDS: galvanised
+  steel, polyester powder coat, same two colours, https://www.alltrade.co.uk/public/product/tds-pro-satellite-dish-leaflet-web.pdf.
+  So: a coat on steel, neither wood paint nor PVC. Read as search extracts, not as full pages.
+- Cables: Prysmian, "Effects of weathering on PVC cables", https://uk.prysmian.com/media/news/effects-of-weathering-on-pvc-cables:
+  PVC sheaths lose colour in the sun without other damage. The paler upper side is my reading of that, not a measurement.
+- Air conditioners: rust starts at fasteners, brackets and scratched coat, https://filterbuy.com/resources/air-conditioners/rust-on-ac-unit
+  (search extract). **No photo of a dish or an air conditioner is held**; two Commons candidates wait for the owner's yes.
+- Intercom layout, soil and straw colours: my estimates, no reference.
+
+### What changed
+- **Factory finishes** on MAT_PAINTED_METAL (`FINISH_*` in shader_shared.h, a negative panelSize.y): coated steel dulls and
+  rusts from set 10's own dark texels where the geometry marks exposure (rims, seams, screws, lower edges); plastic only
+  fades. Used by dishes, LNBs, air conditioners, their pipes and hoses, all facade cables, intercom and lamp bracket.
+- **Doors:** the sheets are cut 35 mm in from their edges, so panelPos.y carries the distance to the rim; knocks sit on
+  the rim, the kick band and the handle, over dark primer (was pale grey blotches over the whole leaf). All four stair
+  entrances of the main block are built by the same `EntranceDoor`.
+- **Air conditioners:** a real louvre opening with nine slats, a fan guard of rings, spokes and hub, a collar that closes
+  the gap behind the fan disc, two screws with rust runs. The old spokes lay behind the disc and were never visible.
+- **Dishes:** 40 segments instead of 16. **Flower boxes:** set 19 soil, straw stems. **Intercom:** keys, display, speaker.
+
+### Budgets (target | measured), main 9cc7712 against 3bb3cc5
+- GPU 1600x900, main + 0.3 ms (steadyab, 3 rounds): entrance_approach +0.032 (noise 0.147), street_porch +0.045 (0.121),
+  street_entry +0.059 (0.063), street_overview +0.075 (0.098). All within noise; all four are positive.
+- Door albedo, 2 % across distance: luminance 0.0278 / 0.0278 / 0.0282 at 2 / 10 / 30 m, +1.4 %. The inversion steps by
+  0.25, too coarse for a paint this dark: the comparison between distances holds, the absolute value does not (the paint
+  is set to 0.044).
+- BuildScene, main + 0.5 s: 8398 -> 8431 ms, +0.03 s (medians of 5 and 4 runs). Seven earlier runs of the set were dropped: my own
+  albedo renders ran beside them.
+- run_tests 27/27; build 0 warnings. No new test covers the finishes yet.
+
+### Giveaways left (round d5, the fifth; `review/shading/sidebyside/windows/claude-d5/`)
+1. Dish and air conditioner have not been judged against a photo.
+2. The dish face is very clean and even; the LNB is a plain box.
+3. The rust on the casing's left edge fades in spikes that all start at the same height.
+4. The soil could not be judged: snow fills the box in view (albedo debug, `claude-d5/check/`).
+5. The door is cleaner than the photo's: no stickers, no scorch marks, no dents.
+6. Flower stems keep the birch bark's dark dashes.
+
+### Restart point (doors)
+Waits for the coordinator's look verdict. Then balcony door 21, stairwell windows 32, canopy tops.
+
+## Ingenuity (doors and facade parts)
+- **Reuse:** the rusty_painted_metal scan and HeightBlend that rust the cars now rust every coated part of the facade, and
+  one vertex field, the marked exposure, says where. Cutting the door sheet gives the shader its rim distance for free.
+- **Shortcut:** plastic, the door's chips and the intercom keys are flat colour and noise, not scans. It breaks closer than
+  about 0.5 m, where a real cable shows print and a real key its engraving. The intercom's keys carry no digits.
+- **How did they:** powder coat is a thin skin over zinc, so it fails at cut edges and holes, not in the middle of a face.
+  The marks sit there because the factory cut, folded and drilled there.
+
 ## Phase 2b: walked floors (steps, landings, loggias), claude-1, 2026-12-19
 
 Roofs are not started yet. This section covers the walked floors.
