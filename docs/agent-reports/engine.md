@@ -525,7 +525,11 @@ The target (half of main's error) holds in 9 of 9 views on the edges multisampli
 
 The cost is the scene pass shading both sides of every triangle edge, so it is highest where triangles are smallest.
 
-- **Paid back: the sun map is drawn once.** The sun, the geometry and so the 4096 px shadow map never change, yet the map was redrawn every frame for 0.22 to 0.24 ms. It is now redrawn only when `sunViewProj` changes. @FINAL@
+- **Paid back: the sun map is drawn once.** The sun, the geometry and so the 4096 px shadow map never change, yet the map was redrawn every frame for 0.22 to 0.24 ms. It is now redrawn only when `sunViewProj` changes. With it, 1600x900, 3 rounds: `street_overview` 2.81 to 4.12 (+1.31, noise 0.29), `street_entry` 2.02 to 2.67 (+0.65, noise 0.15).
+
+**Open: `street_overview` is 0.12 ms (3 %) over the 4 ms budget**, all of it in the scene pass (2.45 to 3.93). The renderer already draws depth first, so this is not overdraw; the likely cause is small far triangles, each shaded on its own. Next step: split the pass's time into depth and shading, and by block, before changing anything.
+
+**Final look** (`review/aa/r4/`): the hero wall shows one set of cracks; its edge error to the 64-frame picture is 14.6 without anti-aliasing and 6.8 with it. Judged on stills by claude-1 (pass); shimmer in motion has not been judged. In the puddle the door seam stays darker than in the ideal picture.
 
 **Found by the reference: every wall panel mixed two crops.** Beside the hero window the 64-frame picture showed two sets of cracks. `PanelScanFrame` chose a panel's mirror with `floor((base + 1.6) / 2.8)`, and panel feet are at 1.2 + 2.8 k m, exactly on the step; a pixel rebuilds `base` from interpolated values, so rounding gave alternate rows of the mirrored crop. All 792 checked panels of both blocks were on the edge. The step now lies mid-storey, with the same intended crop per panel, and `albedotest` moves every panel's corner by 5 mm either way and requires the same crop (it fails 792 times with the old constant).
 
