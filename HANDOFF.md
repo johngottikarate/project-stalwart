@@ -51,7 +51,7 @@ New ideas go into the next milestone, not into this one, unless the owner asks f
 
 - #80 (last night's stopping point) had failed its WARP smoke at 4:12 AM CT and sat unseen for ten hours. It passed on a rerun and merged. The device removal is intermittent and its cause is open: codex's diagnostics are #81, its bounded submissions are `engine/warp-chunks`.
 - The owner picked anti-aliasing from the fresh-eyes review and gave a broad go-ahead for cleanup and inventive work. In progress on `engine/anti-aliasing` (`../stalwart-aa`): 4x MSAA that keeps puddle tags and glass right, a jitter-averaged reference picture to measure it against, `--batch` (many captures from one startup) and `--steady` (GPU timing at full clocks).
-- `inbox.py status` is now a board of what every agent is doing, and `resume.py` prints digests (`--full` for everything) and lists open pull requests, failed ones first. `gpu_lock.py` now uses the shared checkout's lock from every worktree: before, a run started inside a worktree without `--root` took a private lock beside another render.
+- `inbox.py status` is now a board of what every agent is doing, and `resume.py` prints digests (`--full` for everything) and lists open pull requests, failed ones first. `gpu_lock.py` now uses the shared checkout's lock from every worktree: before, a run started inside a worktree without `--root` took a private lock beside another render. Start builds and test suites with `gpu_lock.py cpu --who ... -- <command>`: they wait for timings, and timings wait for them.
 - Roofs (claude-1, r10b) and ground snow (claude-3, r5) are rendering their next rounds; the restart points below still hold.
 
 ## Milestone 2, the scene overhaul (started 2026-12-18)

@@ -89,7 +89,9 @@ Ingenuity (docs/WORKFLOW.md "How we build"): <what other system this work should
 Files you own: <list, as in docs/tracks.json>. Anything else is a contract request in your report.
 Task note: keep handoff/live/TASK-<track>.md current (template; Budgets as "target | measured"); checkpoint
 after each step with --agent <name> --track <track>.
-Build: cmd //c "tools\\build.cmd build-<track>". Captures: stalwart.exe --view/--camera ... --out review/<track>/...
+Build and test through python -I tools/gpu_lock.py cpu --who "<account> <what>" -- <command>: it waits for other
+agents' timings. Build command: cmd //c "tools\\build.cmd build-<track>". Put "timing" in --who when a GPU run measures time.
+Captures: stalwart.exe --view/--camera ... --out review/<track>/...
 GPU plan: <N> batches of about <M> min, each as one python -I tools/gpu_lock.py run --who "<account> <track> <what>"
 --estimate <M> -- <command>; read python -I tools/gpu_lock.py status first; never write GPU_BUSY yourself.
 Completion check: tools/<track>test.cpp (registered in tools/tests.cfg) checks <list>. Existing tests stay green.

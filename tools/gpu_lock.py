@@ -23,6 +23,12 @@ its own: it neither waits for it nor deletes it. So nesting cannot deadlock, and
 by the process that wrote it. The token names the holder's pid, so `status` and a STALLED message can say when a
 marker was left by a process that no longer runs (it is never deleted for you: tell the owner or its writer).
 
+CPU work and timings keep out of each other's way (2026-12-21: two agents compiled into a third one's BuildScene timing
+within a minute, each having read the board just before). Start every build and test suite as
+    python -I tools/gpu_lock.py cpu --who "<account> <what>" -- <command>
+It waits while the holder's --who says timing, BuildScene, perfab or quiet, and a `run` with such a --who first waits for
+the `cpu` commands already running. Each side writes its own mark before it looks for the other's, so neither can slip by.
+
 Module use (tracked tools):
     import gpu_lock
     with gpu_lock.hold(gpu_lock.marker_path(root), "texqa renders"):
@@ -43,6 +49,7 @@ from pathlib import Path
 
 TOKEN_ENV = "STALWART_GPU_TOKEN"
 DEFAULT_ESTIMATE_MIN = 5.0
+CPU_JOBS = 2   # builds and test suites use every core: four at once (2026-12-21) made each four times slower
 GAMES = {"cs2.exe", "csgo.exe", "valorant-win64-shipping.exe", "fortniteclient-win64-shipping.exe"}
 
 
@@ -219,6 +226,7 @@ def board(marker: Path) -> str:
         ahead += float(field(t, "est") or DEFAULT_ESTIMATE_MIN)
     if not live:
         lines.append("  queue empty")
+    lines += [f"  CPU work running: {t}" for _, t in cpu_marks(marker)]
     lines += [f"  stale ticket (process gone or pid reused, ignored): {t}" for t in stale]
     return "\n".join(lines)
 
@@ -285,13 +293,85 @@ def hold(marker: Path, who: str, **kw):
         release(marker, token)
 
 
+def wants_quiet(text: str | None) -> bool:
+    """A holder that measures time: other CPU work would change its numbers."""
+    return bool(text) and any(w in text.lower() for w in ("timing", "buildscene", "perfab", "quiet"))
+
+
+def mark_time(mark: Path) -> int:
+    """When a `cpu` command was started: its mark is named <pid>-<ns>.txt."""
+    tail = mark.stem.rpartition("-")[2]
+    return int(tail) if tail.isdigit() else 0
+
+
+def cpu_marks(marker: Path) -> list[tuple[Path, str]]:
+    """The `cpu` commands running now. The mark of a killed one is removed: this file wrote it and nothing else reads it."""
+    out = []
+    for p in sorted((marker.parent / "cpu_busy").glob("*.txt")):
+        text = read_marker(p)
+        if text and writer_alive(text):
+            out.append((p, text))
+        elif text:
+            p.unlink(missing_ok=True)
+    return out
+
+
+def wait_cpu_idle(marker: Path, max_wait_s: float = 600.0, poll_s: float = 2.0) -> bool:
+    """For a timing that has the GPU: let running `cpu` commands finish. False when one was still there at the end."""
+    end, told = time.time() + max_wait_s, False
+    while busy := cpu_marks(marker):
+        if not told:
+            print(f"{now_ct()} timing waits for CPU work to finish: {'; '.join(t for _, t in busy)}", flush=True)
+            told = True
+        if time.time() > end:
+            print(f"{now_ct()} WARNING: CPU work is still running; do not trust these timings", flush=True)
+            return False
+        time.sleep(poll_s)
+    return True
+
+
+def cmd_cpu(root: Path, who: str, command: list[str], cwd: Path | None = None, max_wait_s: float = 3600.0,
+            poll_s: float = 3.0) -> int:
+    """Run CPU-heavy work, never into somebody's timing."""
+    if not command:
+        sys.exit("gpu_lock cpu: give the command after --")
+    marker = marker_path(root)
+    mark = marker.parent / "cpu_busy" / f"{os.getpid()}-{time.time_ns()}.txt"
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    end, told = time.time() + max_wait_s, False
+    try:
+        while True:
+            mark.write_text(f"{who} pid={os.getpid()} since {now_ct()} t={time.time():.0f}", encoding="utf-8")   # first the mark, then the look
+            holder = read_marker(marker) or next((t for _, t, ok in tickets(marker) if ok), None)   # between two jobs: the next in line
+            quiet = wants_quiet(holder) and not held_by_us(marker) and writer_alive(holder)
+            # Marks sort by their start, so the oldest CPU_JOBS go first and the others keep their turn.
+            turn = sum(1 for p, _ in cpu_marks(marker) if mark_time(p) < mark_time(mark)) < CPU_JOBS
+            if not quiet and turn:
+                # No stdin: "cmd /c" typed in Git Bash becomes "cmd C:/", a prompt that waited nine minutes for a key
+                # (2026-12-21) and would have held every timing up. Without a keyboard it ends at once.
+                return subprocess.run(command, cwd=cwd or root, stdin=subprocess.DEVNULL).returncode
+            if quiet:
+                mark.unlink()
+            if not told:
+                print(f"{now_ct()} CPU work waits for " + (f"a timing: {holder}" if quiet else f"its turn ({CPU_JOBS} at a time)"), flush=True)
+                told = True
+            if time.time() > end:
+                print(f"{now_ct()} STALLED: no turn for CPU work in {max_wait_s / 60:.0f} min. Exit 3; nothing was run.", flush=True)
+                return 3
+            time.sleep(poll_s)
+    finally:
+        mark.unlink(missing_ok=True)
+
+
 def cmd_run(root: Path, who: str, command: list[str], max_wait_min: float | None, estimate_min: float,
             cwd: Path | None = None) -> int:
     if not command:
         sys.exit("gpu_lock run: give the command after --")
     marker = marker_path(root)
     with hold(marker, who, max_wait_min=max_wait_min, estimate_min=estimate_min):
-        return subprocess.run(command, cwd=cwd or root).returncode   # the child inherits STALWART_GPU_TOKEN
+        if wants_quiet(who):
+            wait_cpu_idle(marker)
+        return subprocess.run(command, cwd=cwd or root, stdin=subprocess.DEVNULL).returncode   # the child inherits STALWART_GPU_TOKEN
 
 
 # ------------------------------------------------------------------------------------------------ self-test
@@ -434,6 +514,49 @@ def selftest() -> int:
             late.kill()
             late.wait(10)
 
+    # CPU work and timings
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        marker = marker_path(root)
+        marker.parent.mkdir(parents=True)
+        env = {k: v for k, v in os.environ.items() if k != TOKEN_ENV}
+        say = [sys.executable, "-c", "print('ran')"]
+        mine = f"pid={os.getpid()} est=3 t={time.time():.0f}"
+        check(wants_quiet("claude-1 BuildScene A/B") and wants_quiet("roof 5-run timing") and not wants_quiet("roof r5 look (10 shots)"),
+              "a timing is told from a render by its --who")
+        marker.write_text(f"claude-1 roof look {mine}", encoding="utf-8")
+        check(cmd_cpu(root, "selftest", say, max_wait_s=0, poll_s=0.01) == 0, "CPU work runs beside a render")
+        marker.write_text(f"claude-1 BuildScene timing {mine}", encoding="utf-8")
+        check(cmd_cpu(root, "selftest", say, max_wait_s=0, poll_s=0.01) == 3, "CPU work never runs into a timing")
+        check(not cpu_marks(marker), "waiting CPU work leaves no mark that would hold the timing up")
+        saved = os.environ.get(TOKEN_ENV)
+        os.environ[TOKEN_ENV] = read_marker(marker) or ""
+        check(cmd_cpu(root, "selftest", say, max_wait_s=0, poll_s=0.01) == 0, "a timing's own CPU work does not wait on itself")
+        os.environ.pop(TOKEN_ENV) if saved is None else os.environ.__setitem__(TOKEN_ENV, saved)
+        marker.write_text("claude-1 BuildScene timing pid=999999 est=3 t=1", encoding="utf-8")
+        check(cmd_cpu(root, "selftest", say, max_wait_s=0, poll_s=0.01) == 0, "a dead timing holds nobody up")
+        marker.unlink()
+        ticket = write_ticket(marker, "claude-1 BuildScene timing", 3)
+        check(cmd_cpu(root, "selftest", say, max_wait_s=0, poll_s=0.01) == 3, "CPU work does not slip in between two jobs when a timing is next")
+        ticket.unlink()
+        ticket = write_ticket(marker, "claude-1 roof look", 3)
+        check(cmd_cpu(root, "selftest", say, max_wait_s=0, poll_s=0.01) == 0, "a render next in line does not hold CPU work up")
+        ticket.unlink()
+        busy = marker.parent / "cpu_busy" / "x.txt"
+        busy.write_text(f"claude-3 build {mine}", encoding="utf-8")
+        check(not wait_cpu_idle(marker, 0, 0.01), "a timing waits for a build that is already running")
+        check("CPU work running: claude-3 build" in board(marker), "the board shows running CPU work")
+        for i in range(CPU_JOBS):
+            (busy.parent / f"1-{i}.txt").write_text(f"claude-3 build {mine}", encoding="utf-8")
+        check(cmd_cpu(root, "selftest", say, max_wait_s=0, poll_s=0.01) == 3, "no more than CPU_JOBS heavy jobs at once")
+        for i in range(CPU_JOBS):
+            (busy.parent / f"1-{i}.txt").write_text("claude-3 build pid=999999 t=1", encoding="utf-8")
+        check(cmd_cpu(root, "selftest", say, max_wait_s=0, poll_s=0.01) == 0, "dead jobs take nobody's turn")
+        check(cmd_cpu(root, "selftest", [sys.executable, "-c", "import sys; sys.exit(9 if sys.stdin.read() == '' else 1)"],
+                      max_wait_s=0, poll_s=0.01) == 9, "a command that asks for a key gets the end of input, not a wait")
+        busy.write_text("claude-3 build pid=999999 t=1", encoding="utf-8")
+        check(wait_cpu_idle(marker, 0, 0.01), "a dead build holds no timing up")
+
     print(f"gpu_lock selftest: {'passed' if fails == 0 else 'FAILED'} ({fails} failing)")
     return 1 if fails else 0
 
@@ -455,14 +578,20 @@ def main() -> int:
     r.add_argument("--max-wait", type=float, default=None, help="minutes before STALLED (default 30, or the queue ahead + 15)")
     r.add_argument("--estimate", type=float, default=DEFAULT_ESTIMATE_MIN, help="minutes this batch needs (shown on the board)")
     r.add_argument("command", nargs=argparse.REMAINDER)
+    c = sub.add_parser("cpu", help="run a build or a test suite, but never into somebody's timing")
+    c.add_argument("--root", default="", help="run the command in this checkout (default: the current folder)")
+    c.add_argument("--who", required=True, help='who and what, e.g. "claude-2 build-aa"')
+    c.add_argument("command", nargs=argparse.REMAINDER)
     s = sub.add_parser("status")
     s.add_argument("--root", default="")
     a = ap.parse_args()
     if a.selftest:
         return selftest()
-    if a.cmd == "run":
+    if a.cmd in ("run", "cpu"):
         cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
         here = Path(a.root or ".").resolve()
+        if a.cmd == "cpu":
+            return cmd_cpu(shared_root(here), a.who, cmd, cwd=here)
         return cmd_run(shared_root(here), a.who, cmd, a.max_wait, a.estimate, cwd=here)
     if a.cmd == "status":
         print(board(marker_path(shared_root(a.root or "."))))
