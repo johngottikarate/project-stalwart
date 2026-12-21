@@ -102,8 +102,7 @@ private:
     void CheckDeviceRemoved(HRESULT hr, const char* what);
     bool CheckPprSupport();
     void CreatePprSizeDependent();
-    void RecordPpr(const FrameConstants& frame, D3D12_GPU_VIRTUAL_ADDRESS cb, const std::function<void()>& stamp,
-                   const std::function<void(const char*)>& checkpoint);
+    void RecordPpr(const FrameConstants& frame, D3D12_GPU_VIRTUAL_ADDRESS cb, const std::function<void()>& stamp);
 
     RendererDesc desc_;
     // Declared before every D3D12 object so it is destroyed last: messages raised while they are released still
