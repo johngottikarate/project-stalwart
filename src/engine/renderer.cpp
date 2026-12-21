@@ -970,6 +970,7 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
     ibv_.Format = DXGI_FORMAT_R32_UINT;
     indexCount_ = static_cast<uint32_t>(opaque.size());   // a triangle list: a multiple of 3
     transparentCount_ = static_cast<uint32_t>(scene.transparentIndices.size());
+    runs_ = BuildRuns(verts, opaque);
     reversedStart_ = static_cast<uint32_t>(opaque.size() + scene.transparentIndices.size());
     Log("uploaded %zu vertices, %zu indices, %zu materials, %zu lights (%.1f MB staging) in %.0f ms", verts.size(),
         inds.size(), materials.size(), scene.lights.size(), static_cast<double>(total) / 1048576.0, (NowSeconds() - t0) * 1000.0);
@@ -1244,10 +1245,16 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     {
         // Depth first, then shade only the fragment that stays (EQUAL): without it the scene shader ran 2.6 to 2.8
         // times per visible pixel in the rooms (docs/agent-reports/perf.md). Both draws are inside the "scene" timing.
+        // Only the stretches this camera can see (visible_runs.h), in list order; the shaded draw walks them backwards,
+        // because triangle t of the list is triangle (count - 1 - t) of the reversed copy.
+        VisibleRanges(runs_, MakeRunView(frame.viewProj, frame.cameraPos), visible_);
+        if (desc_.drawEverything) visible_.assign(1, {0, indexCount_ / 3});
         list_->SetPipelineState(psoScenePrepass_.Get());
-        list_->DrawIndexedInstanced(indexCount_, 1, 0, 0, 0);
+        for (const DrawRange& r : visible_) list_->DrawIndexedInstanced(3 * r.count, 1, 3 * r.first, 0, 0);
         list_->SetPipelineState(psoScene_.Get());
-        list_->DrawIndexedInstanced(indexCount_, 1, reversedStart_, 0, 0);   // reverse order: see UploadScene
+        for (size_t i = visible_.size(); i-- > 0;)
+            list_->DrawIndexedInstanced(3 * visible_[i].count, 1,
+                                        reversedStart_ + indexCount_ - 3 * (visible_[i].first + visible_[i].count), 0, 0);
     }
     stamp();
 

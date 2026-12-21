@@ -4,6 +4,7 @@
 #include "d3d_debug.h"
 #include "image_io.h"
 #include "interfaces.h"
+#include "visible_runs.h"
 #include <algorithm>
 #include <array>
 #include <functional>
@@ -26,6 +27,7 @@ struct RendererDesc
     bool  ppr = false;             // [ppr] enabled at creation: SceneHDR gets a UAV and the mirrored-puddle passes exist
     D3dDebugMode d3dDebug = D3dDebugMode::Off;  // [render] d3d_debug / --d3d-debug: the D3D12 debug layer (d3d_debug.h)
     bool warp = false;
+    bool drawEverything = false;   // --draw-all: no visible_runs.h, to compare pictures and time
     uint32_t msaa = 1;             // samples per pixel of the scene, sky and transparent passes (1 = the plain path)
 };
 
@@ -157,6 +159,8 @@ private:
     std::vector<ComPtr<ID3D12Resource>> textures_;
     ComPtr<ID3D12Resource> sky_;
     D3D12_INDEX_BUFFER_VIEW ibv_ = {};
+    std::vector<TriRun> runs_;       // the opaque triangles in short stretches, for skipping what the camera cannot see
+    std::vector<DrawRange> visible_; // this frame's stretches
     uint32_t indexCount_ = 0;        // opaque triangles: shadow and scene passes
     uint32_t transparentCount_ = 0;  // after them in the same buffer: transparent pass only
     uint32_t reversedStart_ = 0;     // after those: the opaque triangles in reverse order (shaded scene draw)

@@ -9,6 +9,7 @@
 //     [--hero 0|1]                                 force the hero window lamp off or on
 //     [--ppr PLANE|off]                            mirrored puddles on that SceneGeometry::PuddlePlane id, or off
 //     [--msaa 1|2|4|8]                             samples per pixel (overrides [render] msaa)
+//     [--draw-all]                                 draw what the camera cannot see too (same picture, for timing)
 //     [--jitter-average N]                         reference picture: the mean of N frames whose cameras are shifted by
 //                                                  sub-pixel offsets (aa_reference.h). It is what an ideal
 //                                                  anti-aliasing would show; never a picture of the running scene.
@@ -69,6 +70,7 @@ struct Args
     std::string d3dDebug;    // --d3d-debug [on|gpu|off] (overrides [render] d3d_debug)
     bool warp = false;
     int msaa = 0;            // --msaa (0 = [render] msaa)
+    bool drawAll = false;    // --draw-all
     int jitterAverage = 0;   // --jitter-average N (0 = off)
     double steady = 0.0;     // --steady S (0 = the plain frame average)
     std::wstring batch;      // --batch FILE
@@ -154,6 +156,7 @@ Args ParseArgs(const std::vector<std::wstring>& argv, Args a = {}, bool perCaptu
         else if (k == L"--drop-circuit") { a.dropCircuit = Narrow(need(i, L"--drop-circuit")); ++i; }
         else if (k == L"--switch") { a.switches = Narrow(need(i, L"--switch")); ++i; }
         else if (k == L"--ppr") { a.ppr = Narrow(need(i, L"--ppr")); ++i; }
+        else if (k == L"--draw-all") a.drawAll = true;
         else if (k == L"--msaa") { a.msaa = toInt(need(i, L"--msaa"), "--msaa"); ++i; }
         else if (k == L"--jitter-average") { a.jitterAverage = toInt(need(i, L"--jitter-average"), "--jitter-average"); ++i; }
         else if (k == L"--steady")
@@ -572,6 +575,7 @@ int Run(const fs::path& exeDir)
     rd.ppr = settings.pprEnabled;
     rd.d3dDebug = settings.d3dDebug;
     rd.warp = args.warp;
+    rd.drawEverything = args.drawAll;
     rd.msaa = args.msaa ? static_cast<uint32_t>(std::max(0, args.msaa)) : (args.warp ? 1u : settings.msaa);
     if (args.warp && !args.msaa && settings.msaa > 1)
         Log("msaa: 1 on the software adapter ([render] msaa = %u; --msaa overrides)", settings.msaa);
