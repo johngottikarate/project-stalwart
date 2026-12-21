@@ -512,8 +512,22 @@ The target (half of main's error) holds in 9 of 9 views on the edges multisampli
 
 - `msaa = 1` is byte-identical to main in 3 of 3 views, and `--batch` to a single run in 9 of 9 captures.
 - The debug layer at 4x logs 0 errors and 0 warnings. `aatest`: 28 checks. `aa_error.py` and `steadyab.py` have self-tests.
-- Memory: the 4x targets take 72 MB at 1600x900. @VRAM4K@
-- Cost: @COST@
+- Memory: the 4x targets take 80 MB at 1600x900 and 416 MB at 3840x2160 (my target was 400; the glow target is 32 of them).
+- Cost, `steadyab.py`, 3 rounds, 4x against off (the sun map still drawn every frame in both):
+
+| View | 1600x900, ms | 3840x2160, ms |
+| --- | ---: | ---: |
+| `street_entry` | 2.05 to 2.74 | 6.45 to 8.32 |
+| `street_overview` | 2.82 to 4.24 (+1.42) | 7.98 to 10.87 (+2.89) |
+| `hero_closeup` | 1.85 to 1.95 (within noise) | 6.41 to 7.18 |
+| `interior_living` | 1.48 to 1.73 | not timed |
+| shot 3 | 1.87 to 2.01 | not timed |
+
+The cost is the scene pass shading both sides of every triangle edge, so it is highest where triangles are smallest.
+
+- **Paid back: the sun map is drawn once.** The sun, the geometry and so the 4096 px shadow map never change, yet the map was redrawn every frame for 0.22 to 0.24 ms. It is now redrawn only when `sunViewProj` changes. @FINAL@
+
+**Found by the reference: every wall panel mixed two crops.** Beside the hero window the 64-frame picture showed two sets of cracks. `PanelScanFrame` chose a panel's mirror with `floor((base + 1.6) / 2.8)`, and panel feet are at 1.2 + 2.8 k m, exactly on the step; a pixel rebuilds `base` from interpolated values, so rounding gave alternate rows of the mirrored crop. All 792 checked panels of both blocks were on the edge. The step now lies mid-storey, with the same intended crop per panel, and `albedotest` moves every panel's corner by 5 mm either way and requires the same crop (it fails 792 times with the old constant).
 
 ## Hosted WARP device removal on PR #80
 
