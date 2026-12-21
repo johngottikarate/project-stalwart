@@ -211,6 +211,23 @@ private:
         b_.facade = false;
     }
 
+    // Factory finishes on MAT_PAINTED_METAL (shader_shared.h FINISH_*): colour, roughness and wear go on the vertices
+    // from v0 on. `rust` gives the exposure (0..1) at a world position.
+    size_t V0() const { return b_.mesh().vertices.size(); }
+    void Finish(size_t v0, float finish, float3 col, float rough, float rust = 0.0f, float age = 0.0f)
+    {
+        auto& vs = b_.mesh().vertices;
+        for (size_t i = v0; i < vs.size(); ++i)
+        {
+            vs[i].flags |= VF_ALBEDO_OVERRIDE;
+            vs[i].windowRect = {col.x, col.y, col.z, rough};
+            vs[i].panelSize = {0.0f, finish};
+            vs[i].panelPos = {rust, age};
+        }
+    }
+    // Black PVC sheath; every facade cable is this one.
+    void Sheath(size_t v0) { Finish(v0, FINISH_PLASTIC, {0.035f, 0.035f, 0.036f}, 0.55f); }
+
     // Parallelogram o, o+U, o+U+V, o+V facing n, subdivided into cells of at most maxCell.
     void Para(V3 o, V3 U, V3 V, V3 normalHint)
     {
@@ -578,7 +595,13 @@ private:
         Rod(armEnd - kUp * 0.04f, M + kUp * 0.08f, 0.019f, 8);
         Rod(M, C - F * dep * 0.2f, 0.02f, 6, true);
         // Dish shell (two-sided, 4 mm thick, rim band).
-        Mat(MAT_FRAME, FrameSeed(rr, rr.Chance(0.8f) ? kWhite : kBareWood), 0);
+        // Polyester powder coat on phosphated or galvanised steel, light grey RAL 7035 or anthracite RAL 7016 (makers'
+        // sheets, shading.md), a few years dusty. It rusts from the rim, where the pressing was cut, most at the bottom.
+        const bool light = rr.Chance(0.8f);
+        const float3 coat = light ? float3{0.54f, 0.565f, 0.545f} : float3{0.050f, 0.056f, 0.062f};
+        const float dishAge = rr.Range(0.2f, 1.0f);
+        Mat(MAT_PAINTED_METAL, rr.Uniform(), 0);
+        const size_t vShell = V0();
         const int rings = 5, segs = 16;
         auto at = [&](float a, float bb) { return C + X * (rx * a) + Y * (ry * bb) + F * (dep * (a * a + bb * bb)); };
         auto nrm = [&](float a, float bb) {
@@ -630,16 +653,27 @@ private:
             V3 out = Normalize(X * std::cos(0.5f * (a0 + a1)) + Y * std::sin(0.5f * (a0 + a1)));
             Para(p0 - F * 0.004f, p1 - p0, F * 0.004f, out);
         }
+        Finish(vShell, FINISH_COATED_STEEL, coat, 0.45f, 0.0f, dishAge);
+        for (size_t i = vShell; i < V0(); ++i)
+        {
+            Vertex& v = b_.mesh().vertices[i];
+            const V3 rel = V3{v.pos.x, v.pos.y, v.pos.z} - C;
+            const float a = Dot(rel, X) / rx, bb = Dot(rel, Y) / ry, rad = std::sqrt(a * a + bb * bb);
+            const float edge = Clamp((rad - 0.8f) / 0.2f, 0.0f, 1.0f), bolt = Clamp(1.0f - rad / 0.2f, 0.0f, 1.0f);
+            v.panelPos.x = std::max(edge * (0.40f - 0.35f * bb), 0.35f * bolt);
+        }
         // Feed arm from the lower rim to the LNB, LNB pointing back at the dish.
         Mat(MAT_RUST_METAL, ps, 0);
         V3 a0 = at(0, -0.96f) - F * 0.01f;
         V3 lnb = C + F * 0.42f - Y * 0.06f;
         Rod(a0, lnb - Normalize(lnb - a0) * 0.05f, 0.011f, 5);
         V3 la = Normalize(C - lnb), lx = Normalize(Cross(kUp, la)), ly = Cross(la, lx);
-        Mat(MAT_FRAME, FrameSeed(rr, kWhite), 0);
+        Mat(MAT_PAINTED_METAL, rr.Uniform(), 0);
+        const size_t vLnb = V0();
         OBox(lnb, lx, ly, la, {0.028f, 0.028f, 0.065f});
+        Finish(vLnb, FINISH_PLASTIC, {0.52f, 0.52f, 0.49f}, 0.5f);
         // Coax: down the arm, along the bracket, then a slack loop into the window (or over the parapet).
-        Mat(MAT_RUST_METAL, 0.05f, VF_NO_SNOW);
+        Mat(MAT_PAINTED_METAL, 0.05f, VF_NO_SNOW);
         std::vector<V3> cab;
         V3 armOff = -Y * 0.016f;
         cab.push_back(lnb - la * 0.06f + armOff);
@@ -664,7 +698,9 @@ private:
         }
         Append(cab, Sag(cab.back(), q, rr.Range(0.06f, 0.2f), 8));
         Append(cab, tail);
+        const size_t vCab = V0();
         Tube(cab, 0.0035f, 4);
+        Sheath(vCab);
         ++st_.cables;
     }
 
@@ -757,15 +793,19 @@ private:
                 // Into the window head.
                 Append(cab, Sag(cab.back(), P(s, s.x1 + 0.03f, s.y1 - 0.06f, -0.018f), 0.05f, 4));
                 cab.push_back(P(s, s.x1 - 0.03f, s.y1 - 0.06f, 0.06f));
-                Mat(MAT_RUST_METAL, 0.03f, VF_NO_SNOW);
+                Mat(MAT_PAINTED_METAL, 0.03f, VF_NO_SNOW);
+                const size_t vCab = V0();
                 Tube(cab, 0.004f, 4);
+                Sheath(vCab);
                 // Plastic clips.
-                Mat(MAT_FRAME, FrameSeed(rr, kWhite), 0);
+                Mat(MAT_PAINTED_METAL, rr.Uniform(), 0);
+                const size_t vClips = V0();
                 for (int k = 1; k < clips; ++k)
                 {
                     float yb = yTop - 0.06f - (yTop - 0.06f - yEnd) * static_cast<float>(k) / static_cast<float>(clips);
                     CellBox(s, cx - 0.012f, yb - 0.012f, -0.028f, cx + 0.012f, yb + 0.012f, -kGap, kSkipBack);
                 }
+                Finish(vClips, FINISH_PLASTIC, {0.50f, 0.49f, 0.45f}, 0.5f);
                 for (int f = s.floor; f < bl.floors; ++f)
                 {
                     SlotRef o;
@@ -877,12 +917,67 @@ private:
         const float w = rr.Range(0.70f, 0.82f), h = rr.Range(0.5f, 0.56f), dp = rr.Range(0.25f, 0.29f);
         const float back = d - 0.06f, front = back - dp;
         const float xa = x - 0.5f * w, xb = x + 0.5f * w;
-        float cs = FrameSeed(rr, kWhite);
-        Mat(MAT_FRAME, cs, 0);
-        CellBox(s, xa, y, front, xb, y + h, back);
+        // Casing: ivory powder coat on galvanised sheet. The front is cut round the louvre and into columns under the
+        // two service-panel screws, so a rust run starts at each screw and fades down real vertices.
+        const float acAge = rr.Range(0.3f, 1.0f);
+        const float3 ivory{0.60f, 0.585f, 0.52f};
+        const float lx0 = xa + w * 0.76f, lx1 = xb - 0.03f, ly0 = y + 0.16f, ly1 = y + h - 0.06f;   // louvre opening
+        Mat(MAT_PAINTED_METAL, rr.Uniform(), 0);
+        const size_t vCase = V0();
+        CellBox(s, xa, y, front, xb, y + h, back, kSkipFront);
+        const float sy = y + 0.125f, runW = 0.012f;              // screw row; half width of a run
+        const float sx[2] = {lx0 + 0.012f, lx1 - 0.012f};
+        const float gx[9] = {xa, lx0 - 0.02f, sx[0] - runW, sx[0], sx[0] + runW, sx[1] - runW, sx[1], sx[1] + runW, xb};
+        const float gy[6] = {y, y + 0.03f, sy, ly0, ly1, y + h};
+        for (int j = 0; j < 5; ++j)
+            for (int i = 0; i < 8; ++i)
+            {
+                if (j == 3 && i >= 2 && i <= 6) continue;   // the louvre opening
+                CellPane(s, gx[i], gy[j], gx[i + 1], gy[j + 1], front);
+            }
+        Finish(vCase, FINISH_COATED_STEEL, ivory, 0.42f, 0.0f, acAge);
+        {
+            auto& vs = b_.mesh().vertices;
+            const V3 o = P(s, 0.0f, 0.0f, 0.0f);
+            for (size_t i = vCase; i < vs.size(); ++i)
+            {
+                const V3 rel = V3{vs[i].pos.x, vs[i].pos.y, vs[i].pos.z} - o;
+                const float px = Dot(rel, s.right), py = rel.y;
+                const bool run = std::min(std::abs(px - sx[0]), std::abs(px - sx[1])) < 0.002f && py < sy + 0.002f;
+                const float drop = (sy - py) / (sy - y);          // 0 at the screw, 1 at the bottom seam
+                vs[i].panelPos.x = run ? 0.95f - 0.45f * drop : (py < y + 0.002f ? 0.45f : 0.0f);
+            }
+        }
+        // Louvre: a dark opening 20 mm deep behind pressed slats that shed rain outwards.
+        Mat(MAT_PAINTED_METAL, rr.Uniform(), VF_NO_SNOW);
+        {
+            const float ox0 = gx[2], ox1 = gx[7], od = front + 0.02f;
+            size_t v = V0();
+            CellPane(s, ox0, ly0, ox1, ly1, od);
+            Finish(v, FINISH_COATED_STEEL, {0.03f, 0.03f, 0.03f}, 0.8f);
+            v = V0();
+            const V3 in = -s.normal * 0.02f, U = s.right * (ox1 - ox0), V = kUp * (ly1 - ly0);
+            Para(P(s, ox0, ly0, front), U, in, kUp);
+            Para(P(s, ox0, ly1, front), U, in, -kUp);
+            Para(P(s, ox0, ly0, front), V, in, s.right);
+            Para(P(s, ox1, ly0, front), V, in, -s.right);
+            const int slats = 9;
+            const float pitch = (ly1 - ly0) / static_cast<float>(slats);
+            const V3 fall = Normalize(s.normal * 0.6f - kUp);     // a slat's slope: out and down
+            const V3 face = Normalize(Cross(s.right, fall));
+            for (int k = 0; k < slats; ++k)
+                OBox(P(s, 0.5f * (ox0 + ox1), ly0 + (static_cast<float>(k) + 0.5f) * pitch, front + 0.006f), s.right, fall, face,
+                     {0.5f * (ox1 - ox0), 0.40f * pitch, 0.0008f});
+            Finish(v, FINISH_COATED_STEEL, ivory, 0.42f, 0.0f, acAge);
+            v = V0();
+            for (float px : sx)
+                Rod(P(s, px, sy, front), P(s, px, sy, front - 0.003f), 0.005f, 6);
+            Finish(v, FINISH_COATED_STEEL, {0.30f, 0.29f, 0.27f}, 0.5f, 0.9f, 1.0f);
+        }
         // Fan grille: a dark disc with a guard ring, on the left two thirds of the front.
         float fx = xa + w * 0.38f, fy = y + h * 0.5f, fr = h * 0.4f;
-        Mat(MAT_RUST_METAL, rr.Uniform(), 0);
+        Mat(MAT_PAINTED_METAL, rr.Uniform(), 0);
+        const size_t vFan = V0();
         const int segs = 16;
         V3 c = P(s, fx, fy, front - 0.012f);
         uint32_t ci = b_.Emit(c, s.normal, s.right, kUp);
@@ -900,12 +995,31 @@ private:
             size_t k1 = static_cast<size_t>((k + 1) % segs);
             b_.Tri(ci, ids[static_cast<size_t>(k)], ids[k1], c, ps[static_cast<size_t>(k)], ps[k1], s.normal);
         }
+        Finish(vFan, FINISH_COATED_STEEL, {0.035f, 0.035f, 0.036f}, 0.7f);
+        // The pressed collar that joins the disc to the casing, and the wire guard: rings on spokes, coated like the casing.
+        const size_t vGuard = V0();
+        auto rimAt = [&](int k, float r, float dd) {
+            const float a = 2.0f * kPi * static_cast<float>(k) / static_cast<float>(segs);
+            return P(s, fx + std::cos(a) * r, fy + std::sin(a) * r, dd);
+        };
+        for (int k = 0; k < segs; ++k)
+        {
+            const V3 r0 = rimAt(k, fr, front), r1 = rimAt(k + 1, fr, front);
+            Para(r0, r1 - r0, s.normal * 0.012f, (r0 + r1) * 0.5f - P(s, fx, fy, front));
+        }
+        for (int q = 1; q <= 5; ++q)
+        {
+            std::vector<V3> ring;
+            for (int k = 0; k <= segs; ++k) ring.push_back(rimAt(k, fr * static_cast<float>(q) / 5.0f, front - 0.018f));
+            Tube(ring, 0.0022f, 3);
+        }
         for (int k = 0; k < 4; ++k)
         {
             float a = kPi * static_cast<float>(k) / 4.0f;
             V3 e = s.right * std::cos(a) + kUp * std::sin(a);
             Rod(c - e * fr - s.normal * 0.004f, c + e * fr - s.normal * 0.004f, 0.0035f, 3);
         }
+        Finish(vGuard, FINISH_COATED_STEEL, ivory, 0.45f, 0.25f, acAge);
         // Brackets: L angles from the wall under the unit.
         Mat(MAT_RUST_METAL, rr.Uniform(), 0);
         for (int k = 0; k < 2; ++k)
@@ -916,7 +1030,9 @@ private:
             Rod(P(s, bx + 0.02f, y - 0.36f, d - kGap - 0.02f), P(s, bx + 0.02f, y - 0.04f, front + 0.02f), 0.008f, 4);
         }
         // Refrigerant pipes (insulated) from the right end into the wall, and a drain hose.
-        Mat(MAT_FRAME, rr.Chance(0.5f) ? FrameSeed(rr, kWhite) : FrameSeed(rr, kBareWood), VF_NO_SNOW);
+        const float3 lagging = rr.Chance(0.5f) ? float3{0.50f, 0.49f, 0.45f} : float3{0.045f, 0.045f, 0.045f};  // vinyl tape or bare foam
+        Mat(MAT_PAINTED_METAL, rr.Uniform(), VF_NO_SNOW);
+        const size_t vPipe = V0();
         for (int k = 0; k < 2; ++k)
         {
             float py = y + 0.1f + 0.07f * static_cast<float>(k);
@@ -925,11 +1041,14 @@ private:
                                 P(s, xb + 0.1f, py + 0.12f, d - kGap - 0.015f), P(s, xb + 0.1f, py + 0.2f, d + 0.02f)};
             Tube(pts, 0.012f, 6);
         }
-        Mat(MAT_RUST_METAL, 0.1f, VF_NO_SNOW);
+        Finish(vPipe, FINISH_PLASTIC, lagging, 0.6f);
+        Mat(MAT_PAINTED_METAL, 0.1f, VF_NO_SNOW);
+        const size_t vHose = V0();
         float hl = rr.Range(0.25f, 0.6f);
         std::vector<V3> hose{P(s, xb - 0.06f, y + 0.005f, front + 0.06f), P(s, xb - 0.05f, y - 0.08f, front + 0.05f),
                              P(s, xb - 0.03f, y - hl, front + 0.04f + rr.Range(-0.02f, 0.02f))};
         Tube(hose, 0.006f, 4, true);
+        Finish(vHose, FINISH_PLASTIC, {0.36f, 0.36f, 0.34f}, 0.5f);
     }
 
     // ------------------------------------------------------------------ PVC replacement windows
@@ -1068,8 +1187,11 @@ private:
         rim(x0, dBack - wall, x1, dBack);
         rim(x0, front + wall, x0 + wall, dBack - wall);
         rim(x1 - wall, front + wall, x1, dBack - wall);
+        // Dry potting soil: peat and loam, darker than the yard's bare earth (0.17); the dirt scan carries the crumbs.
         Mat(MAT_DIRT, rr.Uniform(), 0);
+        const size_t vSoil = V0();
         Para(P(s, x0 + wall, ys, front + wall), s.right * (x1 - x0 - 2 * wall), -s.normal * (dep - 2 * wall), kUp);
+        Finish(vSoil, FINISH_POTTING_SOIL, {0.105f, 0.082f, 0.060f}, 0.0f);
         // Dead stems from last summer.
         Mat(MAT_BARK, rr.Uniform(), 0);
         int stems = rr.IRange(3, 9);
@@ -1474,8 +1596,10 @@ private:
             std::vector<V3> cab{P(s, s.x1 - 0.03f, ya + 0.04f, 0.06f), P(s, s.x1 + 0.02f, ya + 0.02f, -0.016f)};
             Append(cab, Sag(a, bq, rr.Range(0.12f, 0.4f), 14, -s.normal * 0.0f));
             Append(cab, tail);
-            Mat(MAT_RUST_METAL, 0.02f + rr.Uniform() * 0.1f, VF_NO_SNOW);
+            Mat(MAT_PAINTED_METAL, 0.02f + rr.Uniform() * 0.1f, VF_NO_SNOW);
+            const size_t vCab = V0();
             Tube(cab, rr.Range(0.003f, 0.005f), 4);
+            Sheath(vCab);
             UseOf(r) |= U_STRIP_R;
             UseOf(nb) |= U_STRIP_L;
             ++placed;

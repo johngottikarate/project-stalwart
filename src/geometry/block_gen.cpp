@@ -431,6 +431,28 @@ private:
         const size_t vBack = b_.mesh().vertices.size();
         b_.Rect(At(w, o.u0, o.v0, leafD), At(w, o.u1, o.v1, leafD), w.N);        // the unlit vestibule behind
         const size_t v0 = b_.mesh().vertices.size();
+        // Sheet steel whose rim is marked for the paint's knocks (Vertex.panelPos.y, 2 at the rim): the face is cut
+        // 35 mm in from each edge, so the mark fades across real geometry, and the folded sides carry it whole.
+        std::vector<size_t> rim;
+        auto Sheet = [&](float u0, float s0, float u1, float s1, float d0, float d1) {
+            auto& mv = b_.mesh().vertices;
+            const size_t first = mv.size();
+            b_.Box(At(w, u0, s0, d0), At(w, u1, s1, d1), FaceBitOf(-w.N) | FaceBitOf(w.N));
+            for (size_t i = first; i < mv.size(); ++i) rim.push_back(i);
+            const float in = 0.035f, us[4] = {u0, u0 + in, u1 - in, u1}, ss[4] = {s0, s0 + in, s1 - in, s1};
+            for (int j = 0; j < 3; ++j)
+                for (int i = 0; i < 3; ++i)
+                {
+                    const size_t f = mv.size();
+                    b_.Rect(At(w, us[i], ss[j], d0), At(w, us[i + 1], ss[j + 1], d0), w.N);
+                    for (size_t k = f; k < mv.size(); ++k)
+                    {
+                        const V3 rel = V3{mv[k].pos.x, mv[k].pos.y, mv[k].pos.z} - At(w, u0, s0, d0);
+                        const float du = Dot(rel, w.R), dv = rel.y;
+                        if (std::min({du, u1 - u0 - du, dv, s1 - s0 - dv}) < 0.001f) rim.push_back(k);
+                    }
+                }
+        };
         const float fw = 0.05f, fd = 0.05f;                                         // 50 x 50 angle frame
         Bar(w, o.u0, o.v0, o.u0 + fw, o.v1, leafD - fd, leafD, SIDE_R);
         Bar(w, o.u1 - fw, o.v0, o.u1, o.v1, leafD - fd, leafD, SIDE_L);
@@ -441,11 +463,11 @@ private:
         // Fixed panel, set back; the leaf, proud and lapping over it. Both run 1 cm behind the angle frame and stop
         // 5 mm above the threshold, so no gap thinner than a pixel opens anywhere (a 15 mm gap read as dashes).
         // The leaf is one folded sheet, as in the photo: no rim bars, whose 3 mm sides also broke into dashes.
-        Bar(w, fixedLeft ? a0 - 0.01f : split, o.v0 + 0.005f, fixedLeft ? split : a1 + 0.01f, top + 0.01f,
-            leafD - 0.025f, leafD - 0.005f);
+        Sheet(fixedLeft ? a0 - 0.01f : split, o.v0 + 0.005f, fixedLeft ? split : a1 + 0.01f, top + 0.01f,
+              leafD - 0.025f, leafD - 0.005f);
         const float l0 = fixedLeft ? split - 0.015f : a0 - 0.01f, l1 = fixedLeft ? a1 + 0.01f : split + 0.015f;
         const float lf = leafD - 0.035f;                                            // leaf face
-        Bar(w, l0, o.v0 + 0.005f, l1, top + 0.01f, lf, leafD - 0.008f);
+        Sheet(l0, o.v0 + 0.005f, l1, top + 0.01f, lf, leafD - 0.008f);
         const float rf = lf;
         // Pull handle by the meeting edge: a 25 mm bar on two stand-offs, 6.4 cm proud of the leaf (the
         // clear doorway geomtest and layoutcheck's walk path both stop there; the old handle sat at 6.5 cm).
@@ -485,6 +507,7 @@ private:
             vs[i].panelSize = {0.0f, 0.0f};
             vs[i].panelPos = {handleQ, 1.0f};   // fully sheltered (recess under the canopy), the handle's position
         }
+        for (size_t i : rim) vs[i].panelPos.y = 2.0f;
     }
 
     // Balcony door: frame, solid lower panel, glazed upper part.
