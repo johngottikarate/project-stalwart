@@ -344,6 +344,15 @@ void SnowGroundSkirt(PixelIn pin, inout Surface s)
     SnowGlints(pin, s, s.N, crumbs);
 }
 
+// SnowScanDropTile for the height: its grain about the scan's own mean height (the 1x1 mip).
+float SnowHeightDropTile(float h, uint set, ScanFrame f, float2 uvMetres)
+{
+    float2 tuv = ScanApply(f, float2(uvMetres.x, -uvMetres.y) / SNOW_TILE);
+    Texture2D<float> map = TexSetHeightMap(set);
+    float mip = max(map.CalculateLevelOfDetail(sWrap, tuv), 5.0);
+    return saturate(h - map.SampleLevel(sWrap, tuv, mip) + map.SampleLevel(sWrap, tuv, 16.0));
+}
+
 float SnowGround(PixelIn pin, inout Surface s, float slope)
 {
     SnowGroundTexel t = SnowGroundAt(pin.wpos.xz);
@@ -377,6 +386,12 @@ float SnowGround(PixelIn pin, inout Surface s, float slope)
     ScanFrame f = ScanUvFrame(1.31, SCAN_ALL);
     SnowScan a = SnowSample(TEXSET_SNOW_02, f, pin.wpos.xz, SNOW_MEAN_02);
     SnowScan b = SnowSample(TEXSET_SNOW_03, f, pin.wpos.xz + 0.37, SNOW_MEAN_03);
+    // The yard shows a 2 m tile some 35 times across: keep each scan's grain, drop what repeats with the tile (r5: a grid
+    // of specks from above, the same twigs again and again from walking height). The metre scale is the causes'.
+    SnowScanDropTile(a, TEXSET_SNOW_02, SNOW_MEAN_02, f, pin.wpos.xz);
+    SnowScanDropTile(b, TEXSET_SNOW_03, SNOW_MEAN_03, f, pin.wpos.xz + 0.37);
+    a.h = SnowHeightDropTile(a.h, TEXSET_SNOW_02, f, pin.wpos.xz);
+    b.h = SnowHeightDropTile(b.h, TEXSET_SNOW_03, f, pin.wpos.xz + 0.37);
     // The grain is already in `want` (hollows first). The heights only break up the transition band, so a flat-topped
     // scan (paving: height near 1 everywhere) cannot win over the snow everywhere (r3: HeightBlend left slabs bare).
     float snow = saturate(want + (a.h - hG * (1.0 - deep)) * want * (1.0 - want));
