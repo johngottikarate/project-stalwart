@@ -319,7 +319,8 @@ void ShadePanelScan(inout PixelIn pin, uint set, float tileMeters, out float3 al
         float gAgg = dot(agg, lw) / max(dot(aggMean, lw), 1e-3);
         // How much skin is gone: the panel's own exposure (cast batch, orientation), more toward its foot where
         // splash and frost work hardest.
-        float base01 = saturate(base / max(pin.panelSize.y, 0.5));
+        // Height inside the panel. It was the foot's height above the street, so only ground-floor panels were worn at the foot.
+        float base01 = saturate(pin.panelPos.y / max(pin.panelSize.y, 0.5));
         float worn = saturate(lerp(0.45, 0.85, PanelExposure(pin.seed + 0.29)) + 0.2 * (1.0 - base01));
         float facing = HeightBlend(skinH, aggH, worn, 0.35);
         // Facing stones at half their scan contrast (crushed granite, lighter than road stone), skin at 0.8.
