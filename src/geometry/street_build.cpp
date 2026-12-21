@@ -452,13 +452,25 @@ private:
             const size_t v0 = V0();
             b_.material = MAT_PAINTED_METAL;
             AxisBoxW(W(0.86f, 1.32f, p.towerFront), W(1.0f, 1.58f, p.towerFront + 0.045f));
-            Finish(v0, FINISH_COATED_STEEL, kPaintGrey, 0.4f, 0.08f, 0.50f, 0.6f);
+            Finish(v0, FINISH_COATED_STEEL, kPaintGrey, 0.4f, 0.05f, 0.30f, 0.6f);
             const size_t vc = V0();
             AxisBoxW(W(0.925f, 1.58f, p.towerFront), W(0.94f, cu - 0.01f, p.towerFront + 0.018f));
             Finish(vc, FINISH_PLASTIC, {0.42f, 0.42f, 0.40f}, 0.5f);   // PVC cable trunking
             const size_t v1 = V0();
-            AxisBoxW(W(0.88f, 1.36f, p.towerFront + 0.045f), W(0.98f, 1.44f, p.towerFront + 0.052f));
-            Paint(v1, {0.55f, 0.56f, 0.52f}, 0.35f);   // aluminium key pad
+            // Call panel: twelve steel keys in 4 rows, a dark display above them and the speaker's slots on top.
+            const float f = p.towerFront + 0.045f;
+            for (int row = 0; row < 4; ++row)
+                for (int col = 0; col < 3; ++col)
+                {
+                    const float ku = 0.905f + 0.025f * static_cast<float>(col), kv = 1.345f + 0.026f * static_cast<float>(row);
+                    AxisBoxW(W(ku - 0.0085f, kv - 0.0085f, f), W(ku + 0.0085f, kv + 0.0085f, f + 0.004f));
+                }
+            Finish(v1, FINISH_COATED_STEEL, {0.40f, 0.40f, 0.38f}, 0.35f, 0.0f, 0.0f, 0.3f);
+            const size_t v2 = V0();
+            AxisBoxW(W(0.892f, 1.462f, f), W(0.968f, 1.492f, f + 0.002f));
+            for (int k = 0; k < 4; ++k)
+                AxisBoxW(W(0.905f, 1.515f + 0.012f * static_cast<float>(k), f), W(0.955f, 1.519f + 0.012f * static_cast<float>(k), f + 0.001f));
+            Finish(v2, FINISH_PLASTIC, {0.02f, 0.02f, 0.02f}, 0.2f);
         }
         // Pram rails: two rusty steel channels laid on the steps (a later addition).
         {
