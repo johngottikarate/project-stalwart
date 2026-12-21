@@ -463,9 +463,11 @@ RoofSnowCauses RoofCausesAt(const RoofSite& r, float x, float z)
         const float px = x - cx, pz = z - cz;
         const float along = px * w.x + pz * w.z, cross = -px * w.z + pz * w.x;
         const float ha = hx * std::fabs(w.x) + hz * std::fabs(w.z), hc = hx * std::fabs(w.z) + hz * std::fabs(w.x);
-        // a Gaussian shoulder past the box's side, flat at the face (no kink for the grid to chase), at least 0.5 m wide
-        const float sd = std::max(std::fabs(cross) - hc, 0.0f), ss = std::max(0.6f * o.h, 0.5f);
-        const float side = RfExp(-(sd * sd) / (2.0f * ss * ss));
+        // the shoulder past the box's side: a smoothstep to nothing at 1.5x the old ramp (0.6 h, at least 0.5 m), flat
+        // at both ends (no kink for the quadtree to chase) and compact: a Gaussian's tails (round 9a) spread a room's
+        // shelter metres sideways, and 1.5x shelter cancels the upwind parapet's scour band
+        const float sd = std::max(std::fabs(cross) - hc, 0.0f), sw = 1.5f * std::max(0.6f * o.h, 0.5f);
+        const float side = RfSmooth(sw, 0.0f, sd);
         // The windward drift (0.7) against the upwind face, the lee drift (1) behind, e-folding over lengths floored at
         // 0.5 m / 1 m (a 0.2 m antenna plinth does not carve a 0.24 m drift the cover can't show). Across the box a
         // cubic Hermite meets both in value and slope: the profile is C1, so the membrane's refinement finds no kink
@@ -484,10 +486,12 @@ RoofSnowCauses RoofCausesAt(const RoofSite& r, float x, float z)
         if (o.heat > 0.0f)
         {
             const float dx = std::max(std::fabs(px) - hx, 0.0f), dz = std::max(std::fabs(pz) - hz, 0.0f);
-            // the melt ring: Gaussian in the distance from the stack's face, sigma 0.4 m (about 0.8 of full melt at
-            // 0.25 m, 0.17 at 0.75 m: the 0.5-1 m ring), flat at the face so the membrane grid needs no ring of lines
-            const float d2 = dx * dx + dz * dz;
-            melt = std::max(melt, o.heat * RfExp(-d2 / (2.0f * 0.4f * 0.4f)));
+            // the melt ring: a flat-topped super-Gaussian exp(-(d / 0.5)^4 / 2) in the distance from the stack's face:
+            // bare to ~0.3 m (0.97 at 0.25 m), 0.61 at 0.5 m, 0.08 at 0.75 m, gone by 1 m (the 0.5-1 m ring), smooth
+            // everywhere so the quadtree needs no ring of tiny cells. A plain Gaussian (round 9a) never bared the base:
+            // the stack's own lee drift (x2.8) covered what it left.
+            const float q = (dx * dx + dz * dz) * (1.0f / (0.5f * 0.5f));
+            melt = std::max(melt, o.heat * RfExp(-0.5f * q * q));
         }
     }
     for (const RoofSite::Walk& k : r.walks)
