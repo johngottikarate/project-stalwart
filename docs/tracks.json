@@ -325,6 +325,7 @@
         "shaders/street_mat.hlsli",
         "shaders/statue.hlsli",
         "shaders/life.hlsli",
+        "src/shared/cloth_shared.h",
         "tools/spectest.cpp"
       ],
       "sections": {
