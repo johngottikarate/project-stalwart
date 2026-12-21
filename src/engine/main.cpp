@@ -8,11 +8,22 @@
 //     [--camera ex,ey,ez,tx,ty,tz[,fov]]           explicit camera (world metres)
 //     [--hero 0|1]                                 force the hero window lamp off or on
 //     [--ppr PLANE|off]                            mirrored puddles on that SceneGeometry::PuddlePlane id, or off
+//     [--msaa 1|2|4|8]                             samples per pixel (overrides [render] msaa)
+//     [--jitter-average N]                         reference picture: the mean of N frames whose cameras are shifted by
+//                                                  sub-pixel offsets (aa_reference.h). It is what an ideal
+//                                                  anti-aliasing would show; never a picture of the running scene.
+//     [--steady S]                                 timing: warm the GPU up, then measure S seconds of back-to-back
+//                                                  frames in 5 blocks; logs the median block and the blocks' spread
+//     [--batch FILE]                               many captures from one startup: each line of FILE holds the options of
+//                                                  one capture (--shot --time --view --camera --hero --warmup --steady
+//                                                  --jitter-average --out; # starts a comment). Options on the command
+//                                                  line are the defaults. Each picture is the one its own run would give.
 //   any mode:
 //     [--d3d-debug [on|gpu|off]]                   D3D12 debug layer (bare: on; gpu adds GPU-based validation),
 //                                                  messages and a "D3D12 debug: N errors, M warnings" line in
 //                                                  stalwart.log; overrides [render] d3d_debug (default off)
 //     [--adapter warp]                            use the Windows software D3D12 adapter
+#include "aa_reference.h"
 #include "common.h"
 #include "frame_setup.h"
 #include "image_io.h"
@@ -28,6 +39,7 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <thread>
 
@@ -56,6 +68,10 @@ struct Args
     std::string ppr;         // --ppr <PuddlePlane id> | off (overrides [ppr] enabled and plane)
     std::string d3dDebug;    // --d3d-debug [on|gpu|off] (overrides [render] d3d_debug)
     bool warp = false;
+    int msaa = 0;            // --msaa (0 = [render] msaa)
+    int jitterAverage = 0;   // --jitter-average N (0 = off)
+    double steady = 0.0;     // --steady S (0 = the plain frame average)
+    std::wstring batch;      // --batch FILE
 };
 
 bool g_interactive = false;  // windowed mode: also show errors in a message box
@@ -77,14 +93,24 @@ void ErrorOut(const std::string& msg)
     }
 }
 
-Args ParseArgs()
+std::vector<std::wstring> SplitCommandLine(const std::wstring& text)
 {
-    Args a;
     int argc = 0;
-    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    LPWSTR* argv = CommandLineToArgvW(text.c_str(), &argc);
+    if (!argv) Fail("cannot split the command line");
+    std::vector<std::wstring> out(argv, argv + argc);
+    LocalFree(argv);
+    return out;
+}
+
+// Parses argv[1..] on top of the defaults in a. perCapture: a line of a --batch file, which may only set what one
+// capture can change (the window, the device and the scene are shared by the whole batch).
+Args ParseArgs(const std::vector<std::wstring>& argv, Args a = {}, bool perCapture = false)
+{
+    const int argc = static_cast<int>(argv.size());
     auto need = [&](int i, const wchar_t* name) -> std::wstring {
         if (i + 1 >= argc) Fail("missing value after " + Narrow(name));
-        return argv[i + 1];
+        return argv[static_cast<size_t>(i) + 1];
     };
     auto toInt = [](const std::wstring& v, const char* name) {
         wchar_t* end = nullptr;
@@ -94,7 +120,18 @@ Args ParseArgs()
     };
     for (int i = 1; i < argc; ++i)
     {
-        std::wstring k = argv[i];
+        std::wstring k = argv[static_cast<size_t>(i)];
+        if (perCapture)
+        {
+            static constexpr const wchar_t* kPerCapture[] = {L"--shot", L"--time", L"--out", L"--warmup", L"--view", L"--camera",
+                                                             L"--hero", L"--jitter-average", L"--steady"};
+            if (std::none_of(std::begin(kPerCapture), std::end(kPerCapture), [&](const wchar_t* o) { return k == o; }))
+                Fail("--batch: " + Narrow(k) + " belongs on the command line: the whole batch shares it");
+            // A line's camera replaces the default one instead of colliding with it.
+            if (k == L"--view") a.camera.clear();
+            else if (k == L"--camera") a.view.clear();
+            else if (k == L"--shot") { a.view.clear(); a.camera.clear(); }
+        }
         if (k == L"--shot") { a.shot = toInt(need(i, L"--shot"), "--shot"); a.shotMode = true; ++i; }
         else if (k == L"--time")
         {
@@ -117,6 +154,17 @@ Args ParseArgs()
         else if (k == L"--drop-circuit") { a.dropCircuit = Narrow(need(i, L"--drop-circuit")); ++i; }
         else if (k == L"--switch") { a.switches = Narrow(need(i, L"--switch")); ++i; }
         else if (k == L"--ppr") { a.ppr = Narrow(need(i, L"--ppr")); ++i; }
+        else if (k == L"--msaa") { a.msaa = toInt(need(i, L"--msaa"), "--msaa"); ++i; }
+        else if (k == L"--jitter-average") { a.jitterAverage = toInt(need(i, L"--jitter-average"), "--jitter-average"); ++i; }
+        else if (k == L"--steady")
+        {
+            const std::wstring v = need(i, L"--steady");
+            wchar_t* end = nullptr;
+            a.steady = wcstod(v.c_str(), &end);
+            if (!end || *end || !(a.steady > 0.0) || a.steady > 60.0) Fail("--steady expects 0 to 60 seconds: " + Narrow(v));
+            ++i;
+        }
+        else if (k == L"--batch") { a.batch = need(i, L"--batch"); a.shotMode = true; ++i; }
         else if (k == L"--adapter")
         {
             if (need(i, L"--adapter") != L"warp") Fail("--adapter expects warp");
@@ -127,17 +175,41 @@ Args ParseArgs()
         {
             // The value is optional: take the next argument only if it is a mode, so "--d3d-debug --view x" works.
             D3dDebugMode mode = D3dDebugMode::Off;
-            const std::string next = i + 1 < argc ? Narrow(argv[i + 1]) : std::string();
+            const std::string next = i + 1 < argc ? Narrow(argv[static_cast<size_t>(i) + 1]) : std::string();
             if (ParseD3dDebugMode(next, mode)) { a.d3dDebug = next; ++i; }
             else a.d3dDebug = "on";
         }
         else Fail("unknown argument " + Narrow(k));
     }
-    LocalFree(argv);
+    if (!a.batch.empty()) return a;   // its lines are checked one by one (ReadBatch)
     if (a.shotMode && a.out.empty()) Fail("--shot, --view and --camera need --out file.png");
     if (!a.view.empty() && !a.camera.empty()) Fail("use --view or --camera, not both");
     if (!a.shotMode && !a.out.empty()) a.shotMode = true;  // --out alone: shot 0 at t = 0
+    if (a.jitterAverage < 0 || a.jitterAverage > 1024) Fail("--jitter-average expects 1 to 1024 frames");
+    if (a.jitterAverage > 0 && !a.shotMode) Fail("--jitter-average needs a capture (--shot, --view or --camera)");
     return a;
+}
+
+// The captures of a run: the command line itself, or one per line of --batch FILE.
+std::vector<Args> ReadCaptures(const Args& args)
+{
+    if (args.batch.empty()) return {args};
+    std::ifstream f(fs::path(args.batch), std::ios::binary);
+    if (!f) Fail("--batch: cannot read " + Narrow(args.batch));
+    Args defaults = args;
+    defaults.batch.clear();
+    std::vector<Args> jobs;
+    std::string line;
+    while (std::getline(f, line))
+    {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        jobs.push_back(ParseArgs(SplitCommandLine(L"capture " + Widen(line)), defaults, true));
+        for (size_t i = 0; i + 1 < jobs.size(); ++i)
+            if (jobs[i].out == jobs.back().out) Fail("--batch: two captures write " + Narrow(jobs.back().out));
+    }
+    if (jobs.empty()) Fail("--batch: no captures in " + Narrow(args.batch));
+    return jobs;
 }
 
 fs::path ExeDir()
@@ -421,9 +493,39 @@ void LogRenderTimings(const RenderTimings& timings)
         Log("  %-12s CPU %.3f  GPU unavailable", "passes total", total.cpuMs);
 }
 
+// GPU time of one still view at full clocks. A handful of frames after an idle wait measures the GPU's ramp-up more
+// than the renderer (the same build read 2.37 to 5.72 ms on street_entry, 2026-12-21). So: back-to-back frames until
+// the clocks have settled, then `seconds` in kBlocks blocks. The median block is the result; the spread says how much
+// of a difference between two builds is noise.
+template <class Frame>
+void MeasureSteady(Renderer& renderer, double seconds, Frame&& frame)
+{
+    constexpr double kSettleSeconds = 1.0;
+    constexpr size_t kBlocks = 5;
+    auto run = [&](double duration) {
+        renderer.ResetTimings();
+        const double end = NowSeconds() + duration;
+        do renderer.RenderFrame(frame(), false); while (NowSeconds() < end);
+        renderer.WaitIdle();
+        return renderer.AverageTimings();
+    };
+    auto gpuTotal = [](const RenderTimings& t) {
+        double sum = 0.0;
+        for (const PassTimings& p : t.passes) sum += p.gpuMs;
+        return sum;
+    };
+    run(kSettleSeconds);
+    std::vector<RenderTimings> blocks;
+    for (size_t b = 0; b < kBlocks; ++b) blocks.push_back(run(seconds / static_cast<double>(kBlocks)));
+    std::sort(blocks.begin(), blocks.end(), [&](const auto& x, const auto& y) { return gpuTotal(x) < gpuTotal(y); });
+    LogRenderTimings(blocks[kBlocks / 2]);
+    Log("steady timing: median of %zu blocks, spread %.3f ms", kBlocks, gpuTotal(blocks.back()) - gpuTotal(blocks.front()));
+}
+
 int Run(const fs::path& exeDir)
 {
-    const Args args = ParseArgs();
+    const Args args = ParseArgs(SplitCommandLine(GetCommandLineW()));
+    const std::vector<Args> captures = args.shotMode ? ReadCaptures(args) : std::vector<Args>{};
     g_interactive = !args.shotMode;
     const double tStart = NowSeconds();
 
@@ -470,6 +572,9 @@ int Run(const fs::path& exeDir)
     rd.ppr = settings.pprEnabled;
     rd.d3dDebug = settings.d3dDebug;
     rd.warp = args.warp;
+    rd.msaa = args.msaa ? static_cast<uint32_t>(std::max(0, args.msaa)) : (args.warp ? 1u : settings.msaa);
+    if (args.warp && !args.msaa && settings.msaa > 1)
+        Log("msaa: 1 on the software adapter ([render] msaa = %u; --msaa overrides)", settings.msaa);
     Renderer renderer;
     try
     {
@@ -546,40 +651,80 @@ int Run(const fs::path& exeDir)
         uint64_t frameIndex = 0;
         if (args.shotMode)
         {
-            if (args.shot < 0 || args.shot >= director.ShotCount())
-                Fail("--shot " + std::to_string(args.shot) + " is out of range (0.." + std::to_string(director.ShotCount() - 1) + ")");
-            director.Seek(args.shot, args.time);
-            ViewOverride view;
-            if (!args.view.empty()) view = ReadView(cfg, args.view, scene);
-            else if (!args.camera.empty()) view = ParseCameraArg(args.camera);
-            if (args.hero >= 0.0f) view.heroWindowOn = args.hero;  // camera stays the Director's unless a view is active
-            const int warmupFrames = args.warmup > 1 ? 1 : 0;
-            double cpuSum = 0;
-            const double captureStart = args.warp ? NowSeconds() : 0.0;
-            for (int i = 0; i < args.warmup; ++i)
+            // Every capture gets a fresh Director, so nothing of one picture reaches the next.
+            auto capture = [&](const Args& job, Director& director) {
+                if (job.shot < 0 || job.shot >= director.ShotCount())
+                    Fail("--shot " + std::to_string(job.shot) + " is out of range (0.." + std::to_string(director.ShotCount() - 1) + ")");
+                director.Seek(job.shot, job.time);
+                ViewOverride view;
+                if (!job.view.empty()) view = ReadView(cfg, job.view, scene);
+                else if (!job.camera.empty()) view = ParseCameraArg(job.camera);
+                if (job.hero >= 0.0f) view.heroWindowOn = job.hero;  // camera stays the Director's unless a view is active
+                const int warmupFrames = job.warmup > 1 ? 1 : 0;
+                double cpuSum = 0;
+                renderer.ResetTimings();
+                const double captureStart = args.warp ? NowSeconds() : 0.0;
+                for (int i = 0; i < job.warmup; ++i)
+                {
+                    const bool measure = i >= warmupFrames;
+                    const double f0 = measure ? NowSeconds() : 0;
+                    director.Update(0.0, InputState{});
+                    FrameConstants fc = withPpr(BuildFrameConstants(settings, director, sunViewProj, lightCounts, renderer.Width(),
+                                                                    renderer.Height(), frameIndex++, view));
+                    renderer.RenderFrame(fc, i == job.warmup - 1, measure);
+                    if (measure) cpuSum += NowSeconds() - f0;
+                }
+                std::vector<uint8_t> pixels;
+                uint32_t w = 0, h = 0;
+                size_t pitch = 0;
+                if (job.jitterAverage > 0)
+                {   // The warm-up frame above is dropped; every averaged frame has the same scene time and its own offset.
+                    renderer.ReadCapture(pixels, w, h, pitch);
+                    AaReference reference(w, h);
+                    for (int i = 0; i < job.jitterAverage; ++i)
+                    {
+                        FrameConstants fc = BuildFrameConstants(settings, director, sunViewProj, lightCounts, renderer.Width(),
+                                                                renderer.Height(), frameIndex++, view);
+                        const float2 offset = AaJitter(static_cast<uint32_t>(i));
+                        JitterViewProj(fc, offset);
+                        renderer.RenderFrame(withPpr(fc), true, false);
+                        renderer.ReadCapture(pixels, w, h, pitch);
+                        reference.Add(pixels.data(), pitch);
+                    }
+                    reference.Resolve(pixels, pitch);
+                    SavePngRgb(job.out, w, h, pixels.data(), pitch);
+                    Log("reference: mean of %d jittered frames, %ux%u -> %s", job.jitterAverage, w, h, Narrow(job.out).c_str());
+                    return;
+                }
+                if (args.warp)
+                    Log("WARP CPU frame submission %.3f ms/frame", cpuSum * 1000.0 / (job.warmup - warmupFrames));
+                renderer.ReadCapture(pixels, w, h, pitch);
+                if (args.warp)
+                    Log("WARP GPU complete and read back in %.3f ms for %d frame(s)",
+                        (NowSeconds() - captureStart) * 1000.0, job.warmup);
+                SavePngRgb(job.out, w, h, pixels.data(), pitch);
+                Log("shot %d t=%.2f %ux%u -> %s (%s)", job.shot, job.time, w, h, Narrow(job.out).c_str(), director.Status().c_str());
+                if (job.steady > 0.0)
+                {
+                    MeasureSteady(renderer, job.steady, [&] {
+                        return withPpr(BuildFrameConstants(settings, director, sunViewProj, lightCounts, renderer.Width(),
+                                                           renderer.Height(), frameIndex++, view));
+                    });
+                    return;
+                }
+                LogRenderTimings(renderer.AverageTimings());
+                Log("CPU frame submission %.3f ms/frame (includes Director update, slot waits and Present)",
+                    cpuSum * 1000.0 / (job.warmup - warmupFrames));
+            };
+            for (const Args& job : captures)
             {
-                const bool measure = i >= warmupFrames;
-                const double f0 = measure ? NowSeconds() : 0;
-                director.Update(0.0, InputState{});
-                FrameConstants fc = withPpr(BuildFrameConstants(settings, director, sunViewProj, lightCounts, renderer.Width(),
-                                                                renderer.Height(), frameIndex++, view));
-                renderer.RenderFrame(fc, i == args.warmup - 1, measure);
-                if (measure) cpuSum += NowSeconds() - f0;
+                const double t0 = NowSeconds();
+                Director own;
+                own.Load(cfg, scene);
+                capture(job, own);
+                if (captures.size() > 1)
+                    Log("capture %s done in %.0f ms", Narrow(job.out).c_str(), (NowSeconds() - t0) * 1000.0);
             }
-            std::vector<uint8_t> pixels;
-            uint32_t w = 0, h = 0;
-            size_t pitch = 0;
-            if (args.warp)
-                Log("WARP CPU frame submission %.3f ms/frame", cpuSum * 1000.0 / (args.warmup - warmupFrames));
-            renderer.ReadCapture(pixels, w, h, pitch);
-            if (args.warp)
-                Log("WARP GPU complete and read back in %.3f ms for %d frame(s)",
-                    (NowSeconds() - captureStart) * 1000.0, args.warmup);
-            SavePngRgb(args.out, w, h, pixels.data(), pitch);
-            Log("shot %d t=%.2f %ux%u -> %s (%s)", args.shot, args.time, w, h, Narrow(args.out).c_str(), director.Status().c_str());
-            LogRenderTimings(renderer.AverageTimings());
-            Log("CPU frame submission %.3f ms/frame (includes Director update, slot waits and Present)",
-                cpuSum * 1000.0 / (args.warmup - warmupFrames));
             return 0;
         }
 
