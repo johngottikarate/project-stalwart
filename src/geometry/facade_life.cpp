@@ -1318,7 +1318,7 @@ private:
         h.roomFront = air.front;
         h.roomBack = air.back;
         // Mesh spacing by how near anyone gets: the lower floors over the yard, the upper floors, the block across it.
-        h.cell = pts.front().z > kNearZ ? 0.125f : (pts.front().y < 13.0f ? 0.058f : 0.072f);
+        h.cell = pts.front().z > kNearZ ? 0.135f : (pts.front().y < 13.0f ? 0.060f : 0.076f);
         for (int i = 0; i < 3; ++i) rr.Uniform();             // the old generator's draws, so every line keeps its pieces
         Mat(MAT_CLOTH, h.seed, flags | VF_NO_SNOW);
         return HangPiece(b_, [&](float s) { return Along(pts, acc, s); }, total, s0, h);
