@@ -213,8 +213,10 @@ float4 PSMain(VSOut i) : SV_Target
     }
 
 #ifdef SW_TRANSPARENT_ONLY
-    // The transparent index buffer contains only the materials handled above.
-    return 0.0;
+    // The transparent index buffer holds only the materials handled above (scene_build.cpp: MAT_GLASSWARE, and
+    // MAT_GLASS with VF_REAL_INTERIOR). Anything else here is a split that no longer matches this branch: draw it
+    // opaque magenta, so it is seen at once instead of vanishing (claude-2, 2026-12-21).
+    return float4(1.0, 0.0, 1.0, 1.0);
 #else
     // HDR alpha: the mirrored-puddle tag (ppr_shared.h). Neutral 1 unless PPR is on outside the debug views.
     bool pprOn = g.ppr.pprGrid.w != 0u && !DebugScene();
