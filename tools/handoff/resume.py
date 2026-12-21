@@ -6,6 +6,12 @@
   python -I tools/handoff/resume.py --brief   print a few lines only if a task is open
                                               (used by the Claude Code SessionStart hook;
                                               changes nothing)
+  python -I tools/handoff/resume.py --full    every open note in full instead of its digest
+  python -I tools/handoff/resume.py --selftest
+
+A digest keeps every section of an active note but cuts a long one to its start and end, and shows a paused note's current
+step, next command and open questions only. Each cut says how much is missing and in which file (2026-12-21: the full
+notes had grown to 88 KB, which a new session paid for before its first useful step).
 
 A task is open while handoff/live/TASK*.md exists and does not say "Status: done".
 
@@ -15,11 +21,14 @@ All forms also report:
   tracks     every track with uncommitted changes or an open task note, and any track that has changes
              but no handoff/live/TASK-<track>.md (its unfinished state would live only in its report)
   budgets    "measured: pending" lines in open task notes: a budget is not met until it is measured
+  PRs        open pull requests and their CI (not in --brief): a stop is clean only once its PR has merged. #80 failed
+             after the session that opened it had ended, and nobody saw it for ten hours (2026-12-21).
 """
 
 import argparse
 import datetime
 import importlib.util
+import json
 import pathlib
 import re
 import subprocess
@@ -152,6 +161,83 @@ def budget_lines(open_tasks):
     return out
 
 
+SECTION_MAX = 1800   # characters of one section a digest shows
+SECTION_HEAD, SECTION_TAIL = 1000, 700
+
+
+def digest(text, name):
+    """An open note, short enough to read at the start of a session (module docstring)."""
+    parts = re.split(r"(?m)^(?=##\s)", text.strip())
+    head, sections = parts[0], parts[1:]
+    if status_of(text) == "paused":
+        keep = [s for s in sections if re.match(r"##\s+(Current step|Next command|Waiting on)", s, re.I)]
+        left = len(sections) - len(keep)
+        sections = keep
+        if left:
+            head = head.rstrip() + f"\n[paused: {left} more section{'s' if left > 1 else ''} in {name}]\n\n"
+    out = [clip(head, name)]
+    out += [clip(s, name) for s in sections]
+    return "".join(out).rstrip() + "\n"
+
+
+def clip(section, name):
+    if len(section) <= SECTION_MAX:
+        return section
+    cut = len(section) - SECTION_HEAD - SECTION_TAIL
+    return (section[:SECTION_HEAD].rstrip() + f"\n[... {cut} characters cut, see {name} ...]\n"
+            + section[-SECTION_TAIL:].lstrip())
+
+
+def pr_lines(prs):
+    """One line per open pull request, those that need someone first."""
+    out = []
+    for pr in prs:
+        checks = [c for c in pr.get("statusCheckRollup") or []]
+        failed = [c.get("name") or c.get("context") or "?" for c in checks
+                  if (c.get("conclusion") or c.get("state") or "").upper() in ("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED")]
+        running = any((c.get("status") or c.get("state") or "").upper() in ("QUEUED", "IN_PROGRESS", "PENDING", "WAITING") for c in checks)
+        state = f"FAILED: {', '.join(failed)}" if failed else "CI running" if running else "CI passed"
+        auto = "auto-merge on" if pr.get("autoMergeRequest") else "auto-merge off"
+        out.append((not failed, f"#{pr['number']} {pr['title']}: {state}, {auto}"))
+    return [line for _, line in sorted(out)]
+
+
+def open_prs():
+    """Open pull requests through gh, or None when it cannot answer (no gh, no network): never an error here."""
+    try:
+        r = subprocess.run(["gh", "pr", "list", "--json", "number,title,autoMergeRequest,statusCheckRollup"], cwd=ROOT,
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
+        return json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def selftest():
+    fails = []
+
+    def check(name, ok):
+        if not ok:
+            fails.append(name)
+
+    log = "## Log\n" + "line of history\n" * 400
+    note = "# T\n\nStatus: active\n\n## Current step\nBuild it.\n\n" + log + "\n## Next command\nrun x\n"
+    d = digest(note, "TASK-t.md")
+    check("a digest is short", len(d) < 2600)
+    check("it keeps the current step and next command", "Build it." in d and "run x" in d)
+    check("a cut is announced with its file", "characters cut, see TASK-t.md" in d)
+    check("a short note is untouched", digest("# T\n\n## Current step\nx\n", "f") == "# T\n\n## Current step\nx\n")
+    paused = digest(note.replace("active", "paused"), "TASK-t.md")
+    check("a paused note drops its history but says so", "line of history" not in paused and "1 more section in" in paused and "Build it." in paused)
+    prs = [{"number": 1, "title": "good", "statusCheckRollup": [{"name": "build-test", "conclusion": "SUCCESS"}], "autoMergeRequest": {}},
+           {"number": 80, "title": "stop", "statusCheckRollup": [{"name": "build-test", "conclusion": "FAILURE"}], "autoMergeRequest": {"x": 1}},
+           {"number": 81, "title": "new", "statusCheckRollup": [{"name": "build-test", "status": "IN_PROGRESS", "conclusion": ""}], "autoMergeRequest": {"x": 1}}]
+    lines = pr_lines(prs)
+    check("a failed PR comes first and names its check", lines[0] == "#80 stop: FAILED: build-test, auto-merge on")
+    check("a running PR is not called passed", any("#81" in l and "CI running" in l for l in lines))
+    print(f"resume selftest: {'pass' if not fails else 'FAIL: ' + '; '.join(fails)}")
+    return 1 if fails else 0
+
+
 def coordination_report(tasks, open_tasks, ck):
     try:
         files = ck.changed_files() if ck is not None else []
@@ -190,8 +276,12 @@ def main():
     ap.add_argument("--brief", action="store_true")
     ap.add_argument("--read-only", action="store_true",
                     help="report live state without writing files or creating a checkpoint")
+    ap.add_argument("--full", action="store_true", help="print open notes in full, not as digests")
+    ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
 
+    if a.selftest:
+        return selftest()
     if a.read_only:
         sys.dont_write_bytecode = True
     tasks = sorted(LIVE.glob("TASK*.md"))
@@ -227,7 +317,7 @@ def main():
     if open_tasks:
         for t in open_tasks:
             print(f"===== {t.relative_to(ROOT).as_posix()} =====")
-            print(read(t))
+            print(read(t) if a.full else digest(read(t), t.relative_to(ROOT).as_posix()))
     elif tasks:
         print("No open task: every handoff/live/TASK*.md says Status: done.\n")
     else:
@@ -235,6 +325,13 @@ def main():
     print("===== coordination =====")
     for line in coordination_report(tasks, open_tasks, ck):
         print(line)
+    prs = open_prs()
+    if prs:
+        print("Open pull requests (a stop is clean only once its PR has merged):")
+        for line in pr_lines(prs):
+            print("  " + line)
+    elif prs is None:
+        print("Open pull requests: could not ask GitHub; run `gh pr list` yourself.")
     print()
     state = LIVE / "STATE.md"
     if a.read_only:

@@ -46,6 +46,21 @@ DEFAULT_ESTIMATE_MIN = 5.0
 GAMES = {"cs2.exe", "csgo.exe", "valorant-win64-shipping.exe", "fortniteclient-win64-shipping.exe"}
 
 
+def shared_root(start: Path | str = ".") -> Path:
+    """The main worktree of the checkout at `start`: one machine has one GPU, so every ../stalwart-<topic> worktree uses
+    the same lock and queue. Until 2026-12-21 --root defaulted to the current folder, so a run started inside a worktree
+    took a lock of its own beside somebody else's render, and `status` there called a busy GPU free."""
+    here = Path(start).resolve()
+    try:
+        r = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=here,
+                           capture_output=True, text=True, timeout=10)
+        if r.returncode == 0 and r.stdout.strip():
+            return Path(r.stdout.strip()).parent
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return here
+
+
 def marker_path(root: Path | str) -> Path:
     return Path(root) / "handoff" / "live" / "GPU_BUSY"
 
@@ -270,12 +285,13 @@ def hold(marker: Path, who: str, **kw):
         release(marker, token)
 
 
-def cmd_run(root: Path, who: str, command: list[str], max_wait_min: float | None, estimate_min: float) -> int:
+def cmd_run(root: Path, who: str, command: list[str], max_wait_min: float | None, estimate_min: float,
+            cwd: Path | None = None) -> int:
     if not command:
         sys.exit("gpu_lock run: give the command after --")
     marker = marker_path(root)
     with hold(marker, who, max_wait_min=max_wait_min, estimate_min=estimate_min):
-        return subprocess.run(command, cwd=root).returncode   # the child inherits STALWART_GPU_TOKEN
+        return subprocess.run(command, cwd=cwd or root).returncode   # the child inherits STALWART_GPU_TOKEN
 
 
 # ------------------------------------------------------------------------------------------------ self-test
@@ -298,6 +314,19 @@ def selftest() -> int:
         token = acquire(marker, "selftest", max_wait_min=0.01, poll_s=0.01, busy=no_games)
         check(token is not None and read_marker(marker) == token, "free marker is taken with the holder's token")
         check(os.environ.get(TOKEN_ENV) == token and f"pid={os.getpid()}" in token, "token in STALWART_GPU_TOKEN, names the pid")
+
+        # 1b. two worktrees of one repository share the lock; outside git the folder itself is used
+        repo, tree = root / "repo", root / "tree"
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+        for args in (["init", "-q", str(repo)], ["-C", str(repo), "commit", "-q", "--allow-empty", "-m", "x"],
+                     ["-C", str(repo), "worktree", "add", "-q", str(tree)]):
+            subprocess.run(git + args, capture_output=True, timeout=60)
+        check(tree.is_dir() and shared_root(tree) == shared_root(repo) and shared_root(tree).name == "repo",
+              "a worktree uses the main checkout's lock")
+        there = subprocess.run(me + ["run", "--who", "selftest", "--", sys.executable, "-c", "import os; print(os.getcwd())"],
+                               cwd=tree, capture_output=True, text=True, timeout=60, env={k: v for k, v in os.environ.items() if k != TOKEN_ENV})
+        check(there.returncode == 0 and Path(there.stdout.strip().splitlines()[-1]).name == "tree",
+              "the command still runs in the folder it was started from")
 
         # 2. a child that inherits the token does not wait for its parent's marker and does not delete it
         child = subprocess.run(me + ["_child_acquire", str(root)], capture_output=True, text=True, timeout=60)
@@ -420,21 +449,23 @@ def main() -> int:
     ap.add_argument("--selftest", action="store_true")
     sub = ap.add_subparsers(dest="cmd")
     r = sub.add_parser("run", help="hold the GPU while one command runs")
-    r.add_argument("--root", default=".", help="the shared checkout (holds handoff/live/GPU_BUSY)")
+    r.add_argument("--root", default="", help="run the command in this checkout (default: the current folder). The lock is "
+                   "the shared checkout's either way")
     r.add_argument("--who", required=True, help='who and what, e.g. "claude-3 snow timing"')
     r.add_argument("--max-wait", type=float, default=None, help="minutes before STALLED (default 30, or the queue ahead + 15)")
     r.add_argument("--estimate", type=float, default=DEFAULT_ESTIMATE_MIN, help="minutes this batch needs (shown on the board)")
     r.add_argument("command", nargs=argparse.REMAINDER)
     s = sub.add_parser("status")
-    s.add_argument("--root", default=".")
+    s.add_argument("--root", default="")
     a = ap.parse_args()
     if a.selftest:
         return selftest()
     if a.cmd == "run":
         cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
-        return cmd_run(Path(a.root).resolve(), a.who, cmd, a.max_wait, a.estimate)
+        here = Path(a.root or ".").resolve()
+        return cmd_run(shared_root(here), a.who, cmd, a.max_wait, a.estimate, cwd=here)
     if a.cmd == "status":
-        print(board(marker_path(Path(a.root).resolve())))
+        print(board(marker_path(shared_root(a.root or "."))))
         return 0
     ap.print_help()
     return 2

@@ -47,6 +47,13 @@ New ideas go into the next milestone, not into this one, unless the owner asks f
 - **Xbox moved out of Milestone 1 (owner, 2026-12-17): PC only for now.** ID@Xbox needs a registered business, a business domain and email for Partner Center's employment check, and the owner chose not to take on those costs yet. The owner's console is an Xbox Series X; Series S remains the design budget if Xbox returns.
 - [x] The controller tested in a windowed run: move, look, shots, pause, hero and age. Owner, 2026-12-18 (about 6:20 PM CT): "i played earlier and my controller worked".
 
+## Now (2026-12-21 2:35 PM CT, claude-2 coordinating)
+
+- #80 (last night's stopping point) had failed its WARP smoke at 4:12 AM CT and sat unseen for ten hours. It passed on a rerun and merged. The device removal is intermittent and its cause is open: codex's diagnostics are #81, its bounded submissions are `engine/warp-chunks`.
+- The owner picked anti-aliasing from the fresh-eyes review and gave a broad go-ahead for cleanup and inventive work. In progress on `engine/anti-aliasing` (`../stalwart-aa`): 4x MSAA that keeps puddle tags and glass right, a jitter-averaged reference picture to measure it against, `--batch` (many captures from one startup) and `--steady` (GPU timing at full clocks).
+- `inbox.py status` is now a board of what every agent is doing, and `resume.py` prints digests (`--full` for everything) and lists open pull requests, failed ones first. `gpu_lock.py` now uses the shared checkout's lock from every worktree: before, a run started inside a worktree without `--root` took a private lock beside another render.
+- Roofs (claude-1, r10b) and ground snow (claude-3, r5) are rendering their next rounds; the restart points below still hold.
+
 ## Milestone 2, the scene overhaul (started 2026-12-18)
 
 **Milestone 1 is done.** Owner, 2026-12-18 about 7:00 PM CT: "okay i want to say this is milestone 1 complete. I think we worked hard and did great on the lighting, puddles, and many other things. I think i want the beginning of milestone 2 to be a complete scene overhaul." The views were signed off together with it, from the final pack rendered on main 629505c (`review/owner-signoff-2026-12-18-final/`).
