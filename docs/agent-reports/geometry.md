@@ -308,20 +308,28 @@ a steep first hit counts as ground when it lies within a few cm of the walkable 
   - Their MAT_ROOF vertices carry the membrane's snow terms.
 
 ### Verification
-- rooftest 30/30, run_tests 26/26.
-- **Over budget:** blocks have 834k verts / 691k tris, against main's 666k / 481k. BuildScene measured +1.3 to
-  +1.8 s on a busy machine (budget +0.5 s). The stacks' refinement dominates (about 8k tris a stack).
-- Round 8 render (details + continuity, on the tensor-grid build staged before the tiles) is queued in
-  `review/perf/variants/rf-roof8`. It does not show the tiled membrane.
+- rooftest 33/33 (after the rebase onto #76), run_tests 26/26.
+- **Was over budget at d9c2633:** blocks 834k verts / 691k tris against main's 666k / 481k, BuildScene +1.3 to
+  +1.8 s. The tensor line grid spent a line across the whole roof for every stack (about 8k tris a stack).
+- **Fixed (2026-12-21, claude-1):** stack terms smoothed at source (Gaussian melt ring sigma 0.4 m from the stack's
+  face; Gaussian side shoulder at least 0.5 m; drift lengths floored at 0.5 / 1 m; C1 Hermite across the box), and
+  the membrane rebuilt as a restricted quadtree (von Herzen & Barr 1987, "Accurate triangulations of deformed,
+  intersecting surfaces", SIGGRAPH; Pajarola 1998, "Large scale terrain visualization using the restricted quadtree
+  triangulation", IEEE Vis): 0.5 m roots, split at 13 test points to tolerance 0.075, cells under obstacles skipped,
+  2:1 balance, fans through hanging middles.
+  - What drove the cost (membrane tris on the 72 m roof, removing one cause at a time): all 31.7k; no stacks 17.9k;
+    no rooms 25.0k; no walks 24.2k; no antenna plinths 29.5k; none 6.6k. The stacks' lee shoulder is amplified
+    about 3x through the exposure term (exposure = 0.3 - 1.5 shelter), so it needs the finest cells.
+  - Tolerance sweep (rooftest dense read-back of the mesh, bar 0.11): 0.05 -> 0.049, 0.07 -> 0.075, 0.09 -> 0.103.
+    Chosen 0.075 (measured 0.0753).
+  - Membrane per block: 47.8k / 36.6k (line grid) -> 22.1k / 17.1k.
+  - geomtest against origin/main bb0687b (steps landed), 3 interleaved runs: blocks 789.9k verts / 544.8k tris ->
+    829.4k / 594.7k (+39k verts, +50k tris); BuildScene base 8459 / 9090 / 8657 ms, roof 9246 / 8857 / 8896 ms
+    (median +0.24 s, budget +0.5 s).
+  - Not done: GPU timing (step 4 below).
 
 ### Restart point
-1. Cut the membrane's cost to the budget. Options, best first:
-   - smooth the stack terms at their source (melt ring 0.25-0.75 m and side falloff 0.6 h are sharper than the
-     physics needs: an e-folding ring of 0.4 m);
-   - give the refinement a quarter-point test so a looser tolerance holds;
-   - drop walks from the refinement (they are subtle anyway).
-   Re-measure with `build-roofs/rooftest.exe` (membrane tris, band error) and interleaved geomtest vs
-   `../stalwart-roofs-base/build-base`.
+1. Done 2026-12-21 (see Verification above).
 2. Stage rf-roof9, render (scratchpad `roof0.sh` with V=rf-roof9 O=roof9), bare.py, then the roof_top sheet beside
    `review/shading/refphotos/norilsk_canopy_snow_drift.jpg` (claude-2 asked for it).
 3. Step 3b: drain sump (15-20 mm, r 0.5-1 m, at least 0.6 m from parapets: 5.1.25), flanged steel sleeves on the
