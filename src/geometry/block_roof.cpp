@@ -12,6 +12,8 @@
 #include "geometry/block_roof.h"
 #include "shared/roof_shared.h"
 #include <algorithm>
+#include <array>
+#include <map>
 #include <cmath>
 
 namespace sw::geo {
@@ -461,18 +463,31 @@ RoofSnowCauses RoofCausesAt(const RoofSite& r, float x, float z)
         const float px = x - cx, pz = z - cz;
         const float along = px * w.x + pz * w.z, cross = -px * w.z + pz * w.x;
         const float ha = hx * std::fabs(w.x) + hz * std::fabs(w.z), hc = hx * std::fabs(w.z) + hz * std::fabs(w.x);
-        const float side = RfSat(1.0f - (std::fabs(cross) - hc) / std::max(0.6f * o.h, 0.2f));
-        // continuous everywhere: the windward drift (0.7) against the upwind face, the lee drift (1) behind, and a
-        // blend between alongside the box, so the grid interpolates it without stair edges
+        // a Gaussian shoulder past the box's side, flat at the face (no kink for the grid to chase), at least 0.5 m wide
+        const float sd = std::max(std::fabs(cross) - hc, 0.0f), ss = std::max(0.6f * o.h, 0.5f);
+        const float side = RfExp(-(sd * sd) / (2.0f * ss * ss));
+        // The windward drift (0.7) against the upwind face, the lee drift (1) behind, e-folding over lengths floored at
+        // 0.5 m / 1 m (a 0.2 m antenna plinth does not carve a 0.24 m drift the cover can't show). Across the box a
+        // cubic Hermite meets both in value and slope: the profile is C1, so the membrane's refinement finds no kink
+        // along the faces (diagonal to its lines, a kink cost a line every 5 cm).
+        const float Ll = std::max(3.0f * o.h, 1.0f), Lw = std::max(1.2f * o.h, 0.5f);
         float t;
-        if (along > ha) t = RfExp(-(along - ha) / (3.0f * o.h));
-        else if (along < -ha) t = 0.7f * RfExp((along + ha) / (1.2f * o.h));
-        else t = 0.7f + 0.3f * RfSmooth(-ha, ha, along);
+        if (along > ha) t = RfExp(-(along - ha) / Ll);
+        else if (along < -ha) t = 0.7f * RfExp((along + ha) / Lw);
+        else
+        {
+            const float span = 2.0f * ha, u = (along + ha) / std::max(span, 1e-4f), u2 = u * u, u3 = u2 * u;
+            t = (2 * u3 - 3 * u2 + 1) * 0.7f + (u3 - 2 * u2 + u) * (0.7f / Lw) * span + (-2 * u3 + 3 * u2) * 1.0f +
+                (u3 - u2) * (-1.0f / Ll) * span;
+        }
         shelter = std::max(shelter, side * t);
         if (o.heat > 0.0f)
         {
             const float dx = std::max(std::fabs(px) - hx, 0.0f), dz = std::max(std::fabs(pz) - hz, 0.0f);
-            melt = std::max(melt, o.heat * RfSmooth(0.75f, 0.25f, std::sqrt(dx * dx + dz * dz)));
+            // the melt ring: Gaussian in the distance from the stack's face, sigma 0.4 m (about 0.8 of full melt at
+            // 0.25 m, 0.17 at 0.75 m: the 0.5-1 m ring), flat at the face so the membrane grid needs no ring of lines
+            const float d2 = dx * dx + dz * dz;
+            melt = std::max(melt, o.heat * RfExp(-d2 / (2.0f * 0.4f * 0.4f)));
         }
     }
     for (const RoofSite::Walk& k : r.walks)
@@ -495,71 +510,148 @@ RoofSnowCauses RoofCausesAt(const RoofSite& r, float x, float z)
 
 namespace {
 
-// One direction's lines over [a0, a1]: the uniform cell, then split where interpolating the baked terms across an
-// interval would miss the exact depth by more than tol at its middle, sampled along the other direction over
-// [o0, o1]. The parapet's terms are exact per pixel and never need a line.
-void RefineLines(const RoofSite& r, bool alongX, float a0, float a1, float o0, float o1, float tol, float minCell,
-                 std::vector<float>& lines)
-{
-    const int n = std::max(1, static_cast<int>(std::ceil((a1 - a0) / r.cell - 1e-3f)));
-    lines.clear();
-    for (int i = 0; i <= n; ++i) lines.push_back(LerpF(a0, a1, static_cast<float>(i) / static_cast<float>(n)));
-    const int samples = std::max(2, static_cast<int>((o1 - o0) / 0.2f));
-    auto at = [&](float a, float o) { return alongX ? RoofCausesAt(r, a, o) : RoofCausesAt(r, o, a); };
-    for (int pass = 0; pass < 4; ++pass)
-    {
-        std::vector<float> out{lines[0]};
-        bool split = false;
-        for (size_t k = 0; k + 1 < lines.size(); ++k)
-        {
-            const float la = lines[k], lb = lines[k + 1], lm = 0.5f * (la + lb);
-            bool need = false;
-            for (int s = 0; s <= samples && !need && lb - la > 2.0f * minCell; ++s)
-            {
-                const float o = LerpF(o0, o1, static_cast<float>(s) / static_cast<float>(samples));
-                const RoofSnowCauses ca = at(la, o), cb = at(lb, o), cm = at(lm, o);
-                const float px = RoofRelDepth(cm.parapet, 0.5f * (ca.bakedShelter + cb.bakedShelter), 0.5f * (ca.keep + cb.keep));
-                need = std::fabs(px - cm.relDepth) > tol;
-            }
-            if (need) { out.push_back(lm); split = true; }
-            out.push_back(lb);
-        }
-        lines.swap(out);
-        if (!split) break;
-    }
-}
+// The membrane is a restricted quadtree (von Herzen & Barr 1987; Pajarola 1998, the terrain meshes' RQT): 0.5 m root
+// cells, each split in four where the shader's reconstruction (the parapet exact per pixel, the baked room / stack
+// terms linear across the cell's two triangles) would miss the exact depth by more than kCellTol at any of nine inner
+// points or the edge middles. Points under a room, stack or plinth are never seen and never split a cell. Neighbours
+// are then balanced to at most 2:1, and a leaf with a split neighbour is fanned from its centre through the hanging
+// middle, so the mesh has no T-junctions. The refinement stays local: a stack costs its own ring of small cells, not
+// a line across the whole roof (the tensor grid of round 8 spent ~8k triangles a stack, rooftest).
+constexpr int kDepth = 3;               // 0.5 m root cells split down to 0.0625 m
+constexpr int kRoot = 1 << kDepth;      // lattice units across a root cell
+// relative depth. The thirteen points track the mesh's true error closely (rooftest's dense read-back: tol 0.05 -> 0.049,
+// 0.07 -> 0.075, 0.09 -> 0.103), so the tolerance sits under the visible bar, a quarter of the cover transition (0.11),
+// with a 25 % margin instead of the line grid's threefold one
+constexpr float kCellTol = 0.075f;
 
-// tol: a quarter of the cover transition in relative depth is 0.11 at the scene's snow 0.35 (SnowCoverFromDepth: 1.2-5 cm over
-// 0.0875 m a unit); refining to 0.05 at the interval middles misses it elsewhere (rooftest 0.23), 0.03 holds (0.075).
-constexpr float kLineTol = 0.03f, kMinCell = 0.05f, kTile = 3.0f;
+struct RoofQuadtree
+{
+    const RoofSite& r;
+    int nx = 1, nz = 1;                 // root cells
+    float ux = 0, uz = 0;               // one lattice unit (m)
+    std::map<std::pair<int, int>, int> leaf;   // origin (lattice) -> size (lattice units)
+
+    explicit RoofQuadtree(const RoofSite& site) : r(site)
+    {
+        nx = std::max(1, static_cast<int>(std::ceil((r.x1 - r.x0) / r.cell - 1e-3f)));
+        nz = std::max(1, static_cast<int>(std::ceil((r.z1 - r.z0) / r.cell - 1e-3f)));
+        ux = (r.x1 - r.x0) / static_cast<float>(nx * kRoot);
+        uz = (r.z1 - r.z0) / static_cast<float>(nz * kRoot);
+    }
+    float X(float i) const { return r.x0 + i * ux; }
+    float Z(float j) const { return r.z0 + j * uz; }
+    // the leaf holding lattice cell (i, j): its size, 0 outside the roof
+    int Find(int i, int j, int* oi = nullptr, int* oj = nullptr) const
+    {
+        if (i < 0 || j < 0 || i >= nx * kRoot || j >= nz * kRoot) return 0;
+        for (int s = kRoot; s >= 1; s >>= 1)
+        {
+            const auto it = leaf.find({i - i % s, j - j % s});
+            if (it != leaf.end() && it->second == s)
+            {
+                if (oi) *oi = it->first.first;
+                if (oj) *oj = it->first.second;
+                return s;
+            }
+        }
+        return 0;
+    }
+    bool Hidden(float x, float z) const
+    {
+        for (const RoofObstacle& o : r.obstacles)
+            if (x > o.x0 && x < o.x1 && z > o.z0 && z < o.z1) return true;
+        return false;
+    }
+    bool NeedsSplit(int oi, int oj, int s) const
+    {
+        if (s <= 1) return false;
+        const float xa = X(static_cast<float>(oi)), xb = X(static_cast<float>(oi + s));
+        const float za = Z(static_cast<float>(oj)), zb = Z(static_cast<float>(oj + s));
+        const RoofSnowCauses c00 = RoofCausesAt(r, xa, za), c10 = RoofCausesAt(r, xb, za);
+        const RoofSnowCauses c01 = RoofCausesAt(r, xa, zb), c11 = RoofCausesAt(r, xb, zb);
+        static const float uv[13][2] = {{0.25f, 0.25f}, {0.5f, 0.25f}, {0.75f, 0.25f}, {0.25f, 0.5f}, {0.5f, 0.5f},
+                                        {0.75f, 0.5f}, {0.25f, 0.75f}, {0.5f, 0.75f}, {0.75f, 0.75f}, {0.5f, 0.0f},
+                                        {1.0f, 0.5f}, {0.5f, 1.0f}, {0.0f, 0.5f}};
+        for (const auto& q : uv)
+        {
+            const float u = q[0], v = q[1], x = LerpF(xa, xb, u), z = LerpF(za, zb, v);
+            if (Hidden(x, z)) continue;
+            // the cell's two triangles, (00, 10, 01) and (10, 11, 01), as BuildRoofMembrane emits them
+            auto lin = [&](float f00, float f10, float f01, float f11) {
+                return u + v <= 1.0f ? f00 + u * (f10 - f00) + v * (f01 - f00)
+                                     : f11 + (1.0f - u) * (f01 - f11) + (1.0f - v) * (f10 - f11);
+            };
+            const RoofSnowCauses c = RoofCausesAt(r, x, z);
+            const float px = RoofRelDepth(c.parapet, lin(c00.bakedShelter, c10.bakedShelter, c01.bakedShelter, c11.bakedShelter),
+                                          lin(c00.keep, c10.keep, c01.keep, c11.keep));
+            if (std::fabs(px - c.relDepth) > kCellTol) return true;
+        }
+        return false;
+    }
+    void Split(int oi, int oj, int s)
+    {
+        leaf.erase({oi, oj});
+        const int h = s / 2;
+        for (int k = 0; k < 4; ++k) leaf[{oi + (k & 1) * h, oj + (k >> 1) * h}] = h;
+    }
+    void Build()
+    {
+        std::vector<std::array<int, 3>> todo;
+        for (int j = 0; j < nz; ++j)
+            for (int i = 0; i < nx; ++i) todo.push_back({i * kRoot, j * kRoot, kRoot});
+        while (!todo.empty())
+        {
+            const auto [oi, oj, s] = todo.back();
+            todo.pop_back();
+            if (!NeedsSplit(oi, oj, s)) { leaf[{oi, oj}] = s; continue; }
+            const int h = s / 2;
+            for (int k = 0; k < 4; ++k) todo.push_back({oi + (k & 1) * h, oj + (k >> 1) * h, h});
+        }
+        // 2:1 balance: a neighbour more than twice a leaf's size is split until none is
+        for (bool changed = true; changed;)
+        {
+            changed = false;
+            std::vector<std::array<int, 3>> cur;
+            for (const auto& [o, s] : leaf) cur.push_back({o.first, o.second, s});
+            for (const auto& [oi, oj, s] : cur)
+            {
+                const int side[4][2] = {{oi - 1, oj}, {oi + s, oj}, {oi, oj - 1}, {oi, oj + s}};
+                for (const auto& n : side)
+                {
+                    int ni = 0, nj = 0;
+                    const int ns = Find(n[0], n[1], &ni, &nj);
+                    if (ns > 2 * s) { Split(ni, nj, ns); changed = true; }
+                }
+            }
+        }
+    }
+};
 
 } // namespace
 
-void RoofMembraneTiles(const RoofSite& r, std::vector<RoofTile>& tiles)
+void RoofMembraneLeaves(const RoofSite& r, std::vector<RoofLeaf>& leaves)
 {
-    std::vector<float> xs;
-    RefineLines(r, true, r.x0, r.x1, r.z0, r.z1, kLineTol, kMinCell, xs);
-    tiles.clear();
-    size_t k = 0;
-    while (k + 1 < xs.size())
-    {
-        RoofTile t;
-        t.xs.push_back(xs[k]);
-        while (k + 1 < xs.size() && (t.xs.size() < 2 || xs[k + 1] - t.xs.front() <= kTile + 1e-3f)) t.xs.push_back(xs[++k]);
-        RefineLines(r, false, r.z0, r.z1, t.xs.front(), t.xs.back(), kLineTol, kMinCell, t.zs);
-        tiles.push_back(std::move(t));
-    }
+    RoofQuadtree q(r);
+    q.Build();
+    leaves.clear();
+    for (const auto& [o, s] : q.leaf)
+        leaves.push_back({q.X(static_cast<float>(o.first)), q.Z(static_cast<float>(o.second)),
+                          q.X(static_cast<float>(o.first + s)), q.Z(static_cast<float>(o.second + s))});
 }
 
-void BuildRoofMembrane(MeshBuilder& b, const RoofSite& r, bool zipSeams)
+void BuildRoofMembrane(MeshBuilder& b, const RoofSite& r, bool fanHanging)
 {
     b.material = MAT_ROOF;
     b.seed = r.seed;
     b.panel = nullptr;
     b.flags = 0;
-    std::vector<RoofTile> tiles;
-    RoofMembraneTiles(r, tiles);
-    auto vert = [&](float x, float z) {
+    RoofQuadtree q(r);
+    q.Build();
+    std::map<std::pair<int, int>, uint32_t> ids;   // lattice point (doubled, so a centre is a lattice point) -> vertex
+    auto vert = [&](int i2, int j2) {
+        const auto it = ids.find({i2, j2});
+        if (it != ids.end()) return it->second;
+        const float x = q.X(0.5f * static_cast<float>(i2)), z = q.Z(0.5f * static_cast<float>(j2));
         const uint32_t id = b.EmitUV({x, r.y, z}, kUp, {1, 0, 0}, {0, 0, 1}, x, z);
         const RoofSnowCauses c = RoofCausesAt(r, x, z);
         Vertex& v = b.mesh().vertices[id];
@@ -569,6 +661,7 @@ void BuildRoofMembrane(MeshBuilder& b, const RoofSite& r, bool zipSeams)
         v.panelSize = {r.parapetH, 1.0f};
         v.windowRect = {r.x0, r.x1, r.z0, r.z1};
         v.extra = {r.windLocal.x, r.windLocal.z};
+        ids[{i2, j2}] = id;
         return id;
     };
     auto tri = [&](uint32_t ia, uint32_t ib, uint32_t ic) {
@@ -576,48 +669,32 @@ void BuildRoofMembrane(MeshBuilder& b, const RoofSite& r, bool zipSeams)
         auto P = [&](uint32_t id) { return V3{vs[id].pos.x, vs[id].pos.y, vs[id].pos.z}; };
         b.Tri(ia, ib, ic, P(ia), P(ib), P(ic), b.xf.Dir(kUp));
     };
-    // Each tile's columns on its own rows; its last column is a zipper between its rows and the union of its rows and
-    // the next tile's, which is what the next tile's first column uses too: no T-junctions anywhere.
-    std::vector<uint32_t> seam;   // the shared column's vertices (union rows), from the previous tile
-    std::vector<float> seamZ;
-    for (size_t t = 0; t < tiles.size(); ++t)
+    for (const auto& [o, s] : q.leaf)
     {
-        const RoofTile& T = tiles[t];
-        const std::vector<float>& zs = T.zs;
-        const size_t nx = T.xs.size() - 1, nz = zs.size() - 1;
-        std::vector<float> rightZ = zs;
-        if (t + 1 < tiles.size() && zipSeams)
+        const int i = 2 * o.first, j = 2 * o.second, w = 2 * s, h = s;   // doubled lattice
+        // a side's middle is a vertex when the neighbour across it is smaller (2:1 balance: only the middle can hang)
+        const bool mid[4] = {q.Find(o.first, o.second - 1) > 0 && q.Find(o.first, o.second - 1) < s,
+                             q.Find(o.first + s, o.second) > 0 && q.Find(o.first + s, o.second) < s,
+                             q.Find(o.first, o.second + s) > 0 && q.Find(o.first, o.second + s) < s,
+                             q.Find(o.first - 1, o.second) > 0 && q.Find(o.first - 1, o.second) < s};
+        if (!fanHanging || !(mid[0] || mid[1] || mid[2] || mid[3]))
         {
-            rightZ.insert(rightZ.end(), tiles[t + 1].zs.begin(), tiles[t + 1].zs.end());
-            std::sort(rightZ.begin(), rightZ.end());
-            rightZ.erase(std::unique(rightZ.begin(), rightZ.end(), [](float a, float c) { return std::fabs(a - c) < 1e-4f; }),
-                         rightZ.end());
+            tri(vert(i, j), vert(i + w, j), vert(i, j + w));
+            tri(vert(i + w, j), vert(i + w, j + w), vert(i, j + w));
+            continue;
         }
-        // columns 0..nx-1 on this tile's rows (column 0 is the seam from the previous tile when there is one)
-        std::vector<std::vector<uint32_t>> col(nx + 1);
-        std::vector<std::vector<float>> colZ(nx + 1);
-        for (size_t i = 0; i <= nx; ++i)
-        {
-            if (i == 0 && !seam.empty() && zipSeams) { col[0] = seam; colZ[0] = seamZ; continue; }
-            colZ[i] = i == nx ? rightZ : zs;
-            for (float z : colZ[i]) col[i].push_back(vert(T.xs[i], z));
-        }
-        for (size_t i = 0; i < nx; ++i)
-        {
-            // zipper between two columns' sorted rows (identical rows give the plain grid's two triangles a cell)
-            const auto &A = col[i], &B = col[i + 1];
-            const auto &za = colZ[i], &zb = colZ[i + 1];
-            size_t a = 0, c = 0;
-            while (a + 1 < A.size() || c + 1 < B.size())
-            {
-                const bool stepA = c + 1 >= B.size() || (a + 1 < A.size() && za[a + 1] <= zb[c + 1] + 1e-5f);
-                if (stepA) { tri(A[a], B[c], A[a + 1]); ++a; }
-                else { tri(A[a], B[c], B[c + 1]); ++c; }
-            }
-        }
-        seam = col[nx];
-        seamZ = colZ[nx];
-        (void)nz;
+        // counter-clockwise in (x, z) from the low corner, as the two-triangle cells wind
+        std::vector<uint32_t> ring;
+        ring.push_back(vert(i, j));
+        if (mid[0]) ring.push_back(vert(i + h, j));
+        ring.push_back(vert(i + w, j));
+        if (mid[1]) ring.push_back(vert(i + w, j + h));
+        ring.push_back(vert(i + w, j + w));
+        if (mid[2]) ring.push_back(vert(i + h, j + w));
+        ring.push_back(vert(i, j + w));
+        if (mid[3]) ring.push_back(vert(i, j + h));
+        const uint32_t c = vert(i + h, j + h);
+        for (size_t k = 0; k < ring.size(); ++k) tri(c, ring[k], ring[(k + 1) % ring.size()]);
     }
     b.material = MAT_CONCRETE;
     b.seed = 0;
