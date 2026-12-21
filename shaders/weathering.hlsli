@@ -43,7 +43,10 @@ WALL_FN ScanFrame PanelScanFrame(float seed, float across, float base, float wid
     if (width > 2.99 && width < 3.01 && height > 2.79 && height < 2.81)
     {
         int bay = int(TexFloor((across + 0.5f * width) / 3.0f));
-        int storey = int(TexFloor((base + 1.60f) / 2.8f));
+        // Panel feet are at 1.2 + 2.8 k m, so base + 3.0 lies mid-step. It was base + 1.6, exactly on the step: a pixel
+        // rebuilds base from interpolated values, and rounding gave rows of the mirrored crop inside every panel
+        // (2026-12-21, seen in the 64-frame reference).
+        int storey = int(TexFloor((base + 3.0f) / 2.8f));
         frame = ScanFrameOf(uint((bay + storey) & 1) * 4u, frame.ox, frame.oy);
     }
     return frame;

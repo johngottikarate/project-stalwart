@@ -28,6 +28,11 @@
         "tools/padtest.cpp",
         "tools/bctest.cpp",
         "tools/pprframetest.cpp",
+        "tools/aatest.cpp",
+        "tools/aa_error.py",
+        "src/shared/aa_shared.h",
+        "shaders/aa_resolve.hlsl",
+        "shaders/aa_composite.hlsl",
         "shaders/reflect_plane.hlsl"
       ],
       "sections": {
@@ -41,6 +46,7 @@
         ],
         "tools/tests.cfg": [
           "test.padtest",
+          "test.aatest",
           "test.bctest",
           "test.pprframetest"
         ]

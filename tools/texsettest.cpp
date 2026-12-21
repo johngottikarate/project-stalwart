@@ -37,19 +37,20 @@ void Check(bool ok, const char* label, const std::string& detail = {})
 void TestSlots()
 {
     // Every fixed slot named in shader_shared.h, which must sit outside the texture-set range and the legacy range.
-    const std::array<uint32_t, 15> fixed = {SLOT_VERTICES, SLOT_MATERIALS, SLOT_LIGHTS, SLOT_SHADOWMAP, SLOT_SCENE_HDR,
+    const std::array<uint32_t, 18> fixed = {SLOT_VERTICES, SLOT_MATERIALS, SLOT_LIGHTS, SLOT_SHADOWMAP, SLOT_SCENE_HDR,
                                             SLOT_SKY, SLOT_SCENE_DEPTH, SLOT_LAMP_SHADOW, SLOT_BLOOM_QUARTER,
                                             SLOT_BLOOM_SIXTEENTH, SLOT_LAMP_SHADOW_DATA, SLOT_BAKE, SLOT_PPR_INDEX_UAV,
-                                            SLOT_PPR_INDEX_SRV, SLOT_SCENE_HDR_UAV};
+                                            SLOT_PPR_INDEX_SRV, SLOT_SCENE_HDR_UAV, SLOT_AA_GLOW, SLOT_SCENE_HDR_MS,
+                                            SLOT_SCENE_DEPTH_MS};
     std::set<uint32_t> used;
     for (uint32_t s : fixed)
     {
         Check(s < SLOT_TEXSET_BASE, "fixed slot below the texture sets", std::to_string(s));
-        Check(s < SLOT_TEXSET_LEGACY_BEGIN || s >= SLOT_TEXSET_LEGACY_END, "fixed slot outside the reserved 8..19",
+        Check(s < SLOT_TEXSET_LEGACY_BEGIN || s >= SLOT_TEXSET_LEGACY_END, "fixed slot outside the reserved 8..18",
               std::to_string(s));
         used.insert(s);
     }
-    Check(used.size() == 15, "the 15 fixed slots are distinct", std::to_string(used.size()));
+    Check(used.size() == 18, "the 18 fixed slots are distinct", std::to_string(used.size()));
     std::set<uint32_t> texSlots;
     for (uint32_t s = 0; s < TEXSET_MAX; ++s)
         for (uint32_t k = 0; k < TEXSET_MAPS; ++k)

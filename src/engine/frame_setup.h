@@ -15,6 +15,7 @@ struct EngineSettings
 {
     // [render]
     uint32_t width = 1600, height = 900;
+    uint32_t msaa = 1;               // samples per pixel of the scene passes: 1, 2, 4 or 8 (renderer.cpp)
     uint32_t shadowMapSize = 4096;
     int shadowDepthBias = 1500;
     float shadowSlopeBias = 1.25f;

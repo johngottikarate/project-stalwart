@@ -21,9 +21,11 @@ const DXGI_FORMAT kBackbufferFormat = DXGI_FORMAT_R8G8B8A8_UNORM;  // post.hlsl 
 const DXGI_FORMAT kHdrFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 const D3D12_RESOURCE_STATES kSrvState = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
 
-// RTV heap layout: backbuffers 0..2, HDR 3. DSV heap: scene depth 0, shadow map 1.
-const uint32_t kRtvHdr = 3, kRtvBloomQ = 4, kRtvBloomS = 5;
-const uint32_t kDsvDepth = 0, kDsvShadow = 1, kDsvLampFace0 = 2;  // lamp faces 2..7
+// RTV heap layout: backbuffers 0..2, HDR 3, bloom 4..5, multisampled HDR 6. DSV heap: scene depth 0, shadow map 1, lamp
+// faces 2..7, multisampled scene depth 8.
+const uint32_t kRtvHdr = 3, kRtvBloomQ = 4, kRtvBloomS = 5, kRtvHdrMs = 6, kRtvAaGlow = 7, kRtvCount = 8;
+const DXGI_FORMAT kGlowFormat = DXGI_FORMAT_R11G11B10_FLOAT;   // light only, never negative: half of SceneHDR's size
+const uint32_t kDsvDepth = 0, kDsvShadow = 1, kDsvLampFace0 = 2, kDsvDepthMs = 8, kDsvCount = 9;
 const float kLampShadowFovDegrees = 95.0f;  // a little over 90 so PCF taps at face edges stay inside
 
 D3D12_HEAP_PROPERTIES HeapProps(D3D12_HEAP_TYPE type)
@@ -120,10 +122,10 @@ void Renderer::Init(HWND hwnd, const RendererDesc& desc)
     SW_CHECK(device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&srvHeap_)));
     hd = {};
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-    hd.NumDescriptors = kFrames + 3;  // backbuffers, HDR, two bloom levels
+    hd.NumDescriptors = kRtvCount;
     SW_CHECK(device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&rtvHeap_)));
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
-    hd.NumDescriptors = kDsvLampFace0 + 6;
+    hd.NumDescriptors = kDsvCount;
     SW_CHECK(device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&dsvHeap_)));
     srvStride_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     rtvStride_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
@@ -163,9 +165,26 @@ void Renderer::Init(HWND hwnd, const RendererDesc& desc)
 
     CreateRootSignature();
     pprSupported_ = desc_.ppr && CheckPprSupport();
+    samples_ = SupportedSamples(desc_.msaa);
     CreatePipelines();
     CreateShadowMap();
     CreateSizeDependent();
+}
+
+// The largest supported sample count <= wanted (1, 2, 4 or 8) for both scene formats. Feature level 11 guarantees 4 for
+// these formats, but a count the device refuses must fall back with a line in the log, not fail at startup.
+uint32_t Renderer::SupportedSamples(uint32_t wanted) const
+{
+    uint32_t n = wanted >= 8 ? 8u : wanted >= 4 ? 4u : wanted >= 2 ? 2u : 1u;
+    auto supports = [&](DXGI_FORMAT format, uint32_t count) {
+        D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS q = {};
+        q.Format = format;
+        q.SampleCount = count;
+        return SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &q, sizeof(q))) && q.NumQualityLevels > 0;
+    };
+    while (n > 1 && !(supports(kHdrFormat, n) && supports(DXGI_FORMAT_D32_FLOAT, n))) n /= 2;
+    Log("msaa: %u sample%s per pixel%s", n, n == 1 ? "" : "s", n == wanted ? "" : " (the requested count is not available)");
+    return n;
 }
 
 // The format gate of "Formats and nominal allocation": the resolve loads and stores SceneHDR (RGBA16_FLOAT) through a
@@ -371,6 +390,7 @@ void Renderer::CreatePipelines()
     d.NumRenderTargets = 1;
     d.RTVFormats[0] = kHdrFormat;
     d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+    d.SampleDesc.Count = samples_;   // scene, sky and transparent share the scene targets
     {
         D3D12_GRAPHICS_PIPELINE_STATE_DESC z = d;
         z.PS = {};
@@ -403,6 +423,7 @@ void Renderer::CreatePipelines()
     d.NumRenderTargets = 1;
     d.RTVFormats[0] = kHdrFormat;
     d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+    d.SampleDesc.Count = samples_;
     d.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
     D3D12_RENDER_TARGET_BLEND_DESC& bl = d.BlendState.RenderTarget[0];
@@ -414,6 +435,36 @@ void Renderer::CreatePipelines()
     bl.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
     bl.BlendOpAlpha = D3D12_BLEND_OP_ADD;
     build(d, psoTransparent_, "transparent");
+
+    if (samples_ > 1)
+    {
+        // Pass 11: the averaged glass layer over SceneHDR, with the blend above and no alpha writes (puddle tags).
+        const auto compositeVs = LoadShader(L"aa_composite.vs"), compositePs = LoadShader(L"aa_composite.ps");
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC c = d;
+        c.VS = {compositeVs.data(), compositeVs.size()};
+        c.PS = {compositePs.data(), compositePs.size()};
+        c.SampleDesc.Count = 1;
+        c.DepthStencilState.DepthEnable = FALSE;
+        c.DSVFormat = DXGI_FORMAT_UNKNOWN;
+        c.NumRenderTargets = 2;
+        c.RTVFormats[1] = kGlowFormat;   // the same blend and mask for both
+        c.BlendState.RenderTarget[0].RenderTargetWriteMask =
+            D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
+        build(c, psoAaComposite_, "aa composite");
+
+        // Pass 10: colour, puddle tag and depth of every pixel (SV_Depth, no test).
+        const auto resolveVs = LoadShader(L"aa_resolve.vs"), resolvePs = LoadShader(L"aa_resolve.ps");
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC r = base;
+        r.VS = {resolveVs.data(), resolveVs.size()};
+        r.PS = {resolvePs.data(), resolvePs.size()};
+        r.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        r.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+        r.NumRenderTargets = 2;
+        r.RTVFormats[0] = kHdrFormat;
+        r.RTVFormats[1] = kGlowFormat;
+        r.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+        build(r, psoAaResolve_, "aa resolve");
+    }
 
     // Post: HDR -> backbuffer, no depth.
     d = base;
@@ -559,6 +610,54 @@ void Renderer::CreateSizeDependent()
     sv.Texture2D.MipLevels = 1;
     device_->CreateShaderResourceView(depth_.Get(), &sv, SrvCpu(SLOT_SCENE_DEPTH));
     CreatePprSizeDependent();
+    CreateMsaaSizeDependent();
+}
+
+void Renderer::CreateMsaaSizeDependent()
+{
+    if (samples_ <= 1) return;
+    D3D12_HEAP_PROPERTIES def = HeapProps(D3D12_HEAP_TYPE_DEFAULT);
+    D3D12_RESOURCE_DESC cd = Tex2DDesc(kHdrFormat, width_, height_, 1, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+    cd.SampleDesc.Count = samples_;
+    D3D12_CLEAR_VALUE cv = {};
+    cv.Format = kHdrFormat;
+    SW_CHECK(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &cd, kSrvState, &cv, IID_PPV_ARGS(&hdrMs_)));
+    hdrMs_->SetName(L"SceneHDR MS");
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtvHeap_->GetCPUDescriptorHandleForHeapStart();
+    rtv.ptr += static_cast<SIZE_T>(kRtvHdrMs) * rtvStride_;
+    device_->CreateRenderTargetView(hdrMs_.Get(), nullptr, rtv);
+    device_->CreateShaderResourceView(hdrMs_.Get(), nullptr, SrvCpu(SLOT_SCENE_HDR_MS));
+
+    D3D12_RESOURCE_DESC dd = Tex2DDesc(DXGI_FORMAT_R32_TYPELESS, width_, height_, 1, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+    dd.SampleDesc.Count = samples_;
+    cv = {};
+    cv.Format = DXGI_FORMAT_D32_FLOAT;
+    cv.DepthStencil.Depth = 1.0f;
+    SW_CHECK(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &dd, kSrvState, &cv, IID_PPV_ARGS(&depthMs_)));
+    depthMs_->SetName(L"SceneDepth MS");
+    D3D12_DEPTH_STENCIL_VIEW_DESC dv = {};
+    dv.Format = DXGI_FORMAT_D32_FLOAT;
+    dv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DMS;
+    D3D12_CPU_DESCRIPTOR_HANDLE dsv = dsvHeap_->GetCPUDescriptorHandleForHeapStart();
+    dsv.ptr += static_cast<SIZE_T>(kDsvDepthMs) * dsvStride_;
+    device_->CreateDepthStencilView(depthMs_.Get(), &dv, dsv);
+    D3D12_SHADER_RESOURCE_VIEW_DESC sv = {};
+    sv.Format = DXGI_FORMAT_R32_FLOAT;
+    sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMS;
+    sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    device_->CreateShaderResourceView(depthMs_.Get(), &sv, SrvCpu(SLOT_SCENE_DEPTH_MS));
+
+    D3D12_RESOURCE_DESC gd = Tex2DDesc(kGlowFormat, width_, height_, 1, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+    cv = {};
+    cv.Format = kGlowFormat;
+    SW_CHECK(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &gd, kSrvState, &cv, IID_PPV_ARGS(&aaGlow_)));
+    aaGlow_->SetName(L"AA glow");
+    rtv.ptr += static_cast<SIZE_T>(kRtvAaGlow - kRtvHdrMs) * rtvStride_;
+    device_->CreateRenderTargetView(aaGlow_.Get(), nullptr, rtv);
+    device_->CreateShaderResourceView(aaGlow_.Get(), nullptr, SrvCpu(SLOT_AA_GLOW));
+    const D3D12_RESOURCE_DESC all[3] = {cd, dd, gd};
+    Log("msaa: %ux targets at %ux%u, %.1f MB", samples_, width_, height_,
+        static_cast<double>(device_->GetResourceAllocationInfo(0, 3, all).SizeInBytes) / 1048576.0);
 }
 
 // The winner map and the two UAVs for the current size. A size whose map does not fit the key turns the feature off
@@ -617,6 +716,9 @@ void Renderer::Resize(uint32_t width, uint32_t height)
     hdr_.Reset();
     for (auto& b : bloom_) b.Reset();
     depth_.Reset();
+    hdrMs_.Reset();
+    depthMs_.Reset();
+    aaGlow_.Reset();
     pprMap_.Reset();
     captureBuffer_.Reset();
     SW_CHECK(swapchain_->ResizeBuffers(kFrames, width, height, kBackbufferFormat, 0));
@@ -947,6 +1049,14 @@ void Renderer::CollectTimings(uint32_t slot)
     }
 }
 
+void Renderer::ResetTimings()
+{
+    WaitIdle();
+    const bool gpuAvailable = timingSum_.gpuAvailable;
+    timingSum_ = {};
+    timingSum_.gpuAvailable = gpuAvailable;
+}
+
 RenderTimings Renderer::AverageTimings() const
 {
     RenderTimings average = timingSum_;
@@ -1018,6 +1128,18 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     D3D12_CPU_DESCRIPTOR_HANDLE rtvBase = rtvHeap_->GetCPUDescriptorHandleForHeapStart();
     D3D12_CPU_DESCRIPTOR_HANDLE hdrRtv = rtvBase, bbRtv = rtvBase;
     hdrRtv.ptr += static_cast<SIZE_T>(kRtvHdr) * rtvStride_;
+    // Where the scene passes draw: the multisampled pair, or hdr_ and depth_ themselves at one sample.
+    const bool msaa = samples_ > 1;
+    ID3D12Resource* const sceneColor = msaa ? hdrMs_.Get() : hdr_.Get();
+    ID3D12Resource* const sceneDepth = msaa ? depthMs_.Get() : depth_.Get();
+    D3D12_CPU_DESCRIPTOR_HANDLE sceneRtv = hdrRtv, sceneDsv = depthDsv;
+    D3D12_CPU_DESCRIPTOR_HANDLE hdrAndGlow[2] = {hdrRtv, rtvBase};   // passes 10 and 11 write both
+    if (msaa)
+    {
+        hdrAndGlow[1].ptr += static_cast<SIZE_T>(kRtvAaGlow) * rtvStride_;
+        sceneRtv.ptr = rtvBase.ptr + static_cast<SIZE_T>(kRtvHdrMs) * rtvStride_;
+        sceneDsv.ptr = dsvBase.ptr + static_cast<SIZE_T>(kDsvDepthMs) * dsvStride_;
+    }
     bbRtv.ptr += static_cast<SIZE_T>(slot) * rtvStride_;
 
     auto setPass = [&](uint32_t pass) {
@@ -1048,26 +1170,31 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     if (lampShadowPending_) RenderLampShadow();  // once: static lamp and geometry, outside the timed passes
 
     stamp();
-    // Pass 0: sun shadow map.
-    Transition(shadowMap_.Get(), kSrvState, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-    FlushBarriers();
-    list_->ClearDepthStencilView(shadowDsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
-    list_->OMSetRenderTargets(0, nullptr, FALSE, &shadowDsv);
-    const uint32_t sm = std::max(64u, desc_.shadowMapSize);
-    setViewport(sm, sm);
-    setPass(0);
-    if (indexCount_) list_->DrawIndexedInstanced(indexCount_, 1, 0, 0, 0);
-    Transition(shadowMap_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kSrvState);
+    // Pass 0: sun shadow map. The geometry is static, so the map stays valid until the sun moves (0.22 to 0.24 ms of
+    // every frame until 2026-12-21). Anything that starts to move must clear sunShadowFor_ or get its own map.
+    if (std::memcmp(&sunShadowFor_, &frame.sunViewProj, sizeof(sunShadowFor_)) != 0)
+    {
+        Transition(shadowMap_.Get(), kSrvState, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        FlushBarriers();
+        list_->ClearDepthStencilView(shadowDsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+        list_->OMSetRenderTargets(0, nullptr, FALSE, &shadowDsv);
+        const uint32_t sm = std::max(64u, desc_.shadowMapSize);
+        setViewport(sm, sm);
+        setPass(0);
+        if (indexCount_) list_->DrawIndexedInstanced(indexCount_, 1, 0, 0, 0);
+        Transition(shadowMap_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kSrvState);
+        sunShadowFor_ = frame.sunViewProj;
+    }
     stamp();
 
     // Pass 1: main scene into HDR.
-    Transition(hdr_.Get(), kSrvState, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    Transition(depth_.Get(), kSrvState, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    Transition(sceneColor, kSrvState, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    Transition(sceneDepth, kSrvState, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     FlushBarriers();
     const float clear[4] = {0, 0, 0, 0};
-    list_->ClearRenderTargetView(hdrRtv, clear, 0, nullptr);
-    list_->ClearDepthStencilView(depthDsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
-    list_->OMSetRenderTargets(1, &hdrRtv, FALSE, &depthDsv);
+    list_->ClearRenderTargetView(sceneRtv, clear, 0, nullptr);
+    list_->ClearDepthStencilView(sceneDsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+    list_->OMSetRenderTargets(1, &sceneRtv, FALSE, &sceneDsv);
     setViewport(width_, height_);
     setPass(1);
     if (indexCount_ && desc_.warp)
@@ -1105,7 +1232,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
                 SW_CHECK(allocators_[slot]->Reset());
                 SW_CHECK(list_->Reset(allocators_[slot].Get(), nullptr));
                 bindSceneInputs();
-                list_->OMSetRenderTargets(1, &hdrRtv, FALSE, &depthDsv);
+                list_->OMSetRenderTargets(1, &sceneRtv, FALSE, &sceneDsv);
                 setViewport(width_, height_);
                 setPass(1);
             }
@@ -1130,6 +1257,20 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     list_->DrawInstanced(3, 1, 0, 0);
     stamp();
 
+    // Pass 10: the samples become SceneHDR and SceneDepth, in the states the one-sample path leaves them in.
+    if (msaa)
+    {
+        Transition(sceneColor, D3D12_RESOURCE_STATE_RENDER_TARGET, kSrvState);
+        Transition(sceneDepth, D3D12_RESOURCE_STATE_DEPTH_WRITE, kSrvState);
+        Transition(hdr_.Get(), kSrvState, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        Transition(depth_.Get(), kSrvState, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        Transition(aaGlow_.Get(), kSrvState, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        FlushBarriers();
+        list_->OMSetRenderTargets(2, hdrAndGlow, FALSE, &depthDsv);
+        DrawFullscreen(psoAaResolve_.Get(), 10);
+    }
+    stamp();
+
     // Passes 8-9: mirrored puddles between sky and transparent (stamps "ppr project", "ppr resolve" either way).
     if (pprReady_ && frame.ppr.pprGrid.w != 0u)
     {
@@ -1149,16 +1290,32 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     // Pass 6: transparent surfaces over the lit frame (no depth write).
     if (transparentCount_)
     {
+        if (msaa)
+        {   // the multisampled colour again, now as an empty premultiplied layer in front of the same depth
+            Transition(sceneColor, kSrvState, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            Transition(sceneDepth, kSrvState, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+            FlushBarriers();
+            list_->ClearRenderTargetView(sceneRtv, clear, 0, nullptr);
+            list_->OMSetRenderTargets(1, &sceneRtv, FALSE, &sceneDsv);
+        }
         list_->SetPipelineState(psoTransparent_.Get());
         setPass(6);
         list_->DrawIndexedInstanced(transparentCount_, 1, indexCount_, 0, 0);
+        if (msaa)
+        {   // pass 11
+            Transition(sceneColor, D3D12_RESOURCE_STATE_RENDER_TARGET, kSrvState);
+            Transition(sceneDepth, D3D12_RESOURCE_STATE_DEPTH_WRITE, kSrvState);
+            FlushBarriers();
+            list_->OMSetRenderTargets(2, hdrAndGlow, FALSE, nullptr);
+            DrawFullscreen(psoAaComposite_.Get(), 11);
+        }
     }
     stamp();
 
     // Passes 4-5: bloom downsample, HDR -> 1/4 -> 1/16.
     Transition(hdr_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kSrvState);
     Transition(depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kSrvState);
-    list_->SetPipelineState(psoBloom_.Get());
+    if (msaa) Transition(aaGlow_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kSrvState);
     const uint32_t bloomRtvIndex[2] = {kRtvBloomQ, kRtvBloomS};
     for (uint32_t l = 0; l < 2; ++l)
     {
@@ -1168,8 +1325,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
         br.ptr += static_cast<SIZE_T>(bloomRtvIndex[l]) * rtvStride_;
         list_->OMSetRenderTargets(1, &br, FALSE, nullptr);
         setViewport(BloomW(l), BloomH(l));
-        setPass(4 + l);
-        list_->DrawInstanced(3, 1, 0, 0);
+        DrawFullscreen(psoBloom_.Get(), 4 + l);
         Transition(bloom_[l].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kSrvState);
         stamp();
     }
@@ -1228,6 +1384,15 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     debugLog_.Drain();
     Signal(slot);
     timingPending_[slot] = measure;
+}
+
+// A fullscreen pass of the anti-aliasing resolve or of bloom; DrawConstants.a = samples per pixel.
+void Renderer::DrawFullscreen(ID3D12PipelineState* pso, uint32_t pass)
+{
+    const DrawConstants dc = {pass, samples_, 0, 0};
+    list_->SetGraphicsRoot32BitConstants(1, 4, &dc, 0);
+    list_->SetPipelineState(pso);
+    list_->DrawInstanced(3, 1, 0, 0);
 }
 
 // Mirrored puddles, "Passes" 2-5 of docs/design/puddles-ppr.md. Enters with HDR as RENDER_TARGET, depth as DEPTH_WRITE

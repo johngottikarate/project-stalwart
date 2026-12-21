@@ -13,6 +13,7 @@ EngineSettings ReadEngineSettings(const Config& cfg)
     EngineSettings s;
     s.width = static_cast<uint32_t>(std::max(16, cfg.Int("render", "width", 1600)));
     s.height = static_cast<uint32_t>(std::max(16, cfg.Int("render", "height", 900)));
+    s.msaa = static_cast<uint32_t>(std::clamp(cfg.Int("render", "msaa", 1), 1, 8));
     s.shadowMapSize = static_cast<uint32_t>(std::clamp(cfg.Int("render", "shadow_map_size", 4096), 256, 16384));
     s.shadowDepthBias = cfg.Int("render", "shadow_depth_bias", 1500);
     s.shadowSlopeBias = cfg.Num("render", "shadow_slope_bias", 1.25f);

@@ -26,9 +26,10 @@ struct RendererDesc
     bool  ppr = false;             // [ppr] enabled at creation: SceneHDR gets a UAV and the mirrored-puddle passes exist
     D3dDebugMode d3dDebug = D3dDebugMode::Off;  // [render] d3d_debug / --d3d-debug: the D3D12 debug layer (d3d_debug.h)
     bool warp = false;
+    uint32_t msaa = 1;             // samples per pixel of the scene, sky and transparent passes (1 = the plain path)
 };
 
-inline constexpr std::array kTimedRenderPasses = {"shadow", "scene", "sky", "ppr project", "ppr resolve", "transparent",
+inline constexpr std::array kTimedRenderPasses = {"shadow", "scene", "sky", "aa resolve", "ppr project", "ppr resolve", "transparent",
                                                   "bloom 1/4", "bloom 1/16", "post"};
 
 struct PassTimings
@@ -81,6 +82,8 @@ public:
     // The latest measured GPU total and matched CPU/GPU averages for completed frames.
     double LastGpuMilliseconds() const { return lastGpuMs_; }
     RenderTimings AverageTimings() const;
+    // Starts a new average; frames still in flight finish first and are dropped.
+    void ResetTimings();
 
 private:
     static constexpr uint32_t kFrames = 3;
@@ -102,6 +105,9 @@ private:
     void CheckDeviceRemoved(HRESULT hr, const char* what);
     bool CheckPprSupport();
     void CreatePprSizeDependent();
+    uint32_t SupportedSamples(uint32_t wanted) const;
+    void CreateMsaaSizeDependent();
+    void DrawFullscreen(ID3D12PipelineState* pso, uint32_t pass);
     void RecordPpr(const FrameConstants& frame, D3D12_GPU_VIRTUAL_ADDRESS cb, const std::function<void()>& stamp);
 
     RendererDesc desc_;
@@ -134,7 +140,13 @@ private:
 
     ComPtr<ID3D12Resource> backbuffers_[kFrames];
     ComPtr<ID3D12Resource> hdr_, depth_, shadowMap_;
+    // Anti-aliasing ([render] msaa, aa_shared.h): with samples_ > 1 the scene, sky and transparent passes draw into
+    // these, and passes 10-11 bring them back to hdr_ and depth_, so puddles, bloom and post never see a sample.
+    uint32_t samples_ = 1;
+    ComPtr<ID3D12Resource> hdrMs_, depthMs_, aaGlow_;   // kSrvState between uses; null at one sample
+    ComPtr<ID3D12PipelineState> psoAaResolve_, psoAaComposite_;
     ComPtr<ID3D12Resource> lampShadow_, lampShadowData_;  // six-face depth array and its LampShadowGPU
+    DirectX::XMFLOAT4X4 sunShadowFor_ = {};               // the sunViewProj the sun map holds; all zero = none yet
     bool lampShadowPending_ = false;                      // render the static faces before the next frame
     void RenderLampShadow();
     ComPtr<ID3D12Resource> bloom_[2];  // 1/4 and 1/16 size
