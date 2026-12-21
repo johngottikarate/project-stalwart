@@ -56,6 +56,8 @@ SCAN_MM = {
     "snow_02": 2000.0, "snow_03": 2000.0, "asphalt_snow": 2000.0, "concrete_panels": 8000.0,
     "preconcrete_wall_001": 4000.0, "concrete_wall_006": 2000.0, "rusty_painted_metal": 2200.0,
     "painted_metal_shutter": 2000.0, "metal_plate": 500.0, "rusty_corrugated_iron": 2000.0,
+    "wood_peeling_paint_weathered": 760.0, "weathered_pvc_tank": 980.0, "plywood": 500.0, "tarred_gravel": 2200.0,
+    "concrete_floor_worn_001": 3000.0, "cotton_jersey": 260.0,
 }
 # What each scan on disk shows (Poly Haven descriptions, shortened).
 SCAN_IS = {
@@ -66,9 +68,28 @@ SCAN_IS = {
     "concrete_wall_006": "stained cast concrete", "rusty_painted_metal": "chipped paint over rusted steel",
     "painted_metal_shutter": "ribbed painted steel shutter", "metal_plate": "worn steel plate",
     "rusty_corrugated_iron": "rusted corrugated sheet",
+    "wood_peeling_paint_weathered": "flaking enamel over softwood", "weathered_pvc_tank": "weathered off-white PVC",
+    "plywood": "raw plywood", "tarred_gravel": "bitumen with embedded gravel",
+    "concrete_floor_worn_001": "walked-on cast concrete", "dirt": "loose soil", "cotton_jersey": "cotton knit",
+    "glass_imperfections": "dust, rain spots and smears on glass", "bark_willow": "old willow bark",
 }
 CONCRETE = ["concrete_wall_008", "concrete_wall_006", "precast_concrete_wall", "preconcrete_wall_001", "concrete_panels"]
 RUST = ["rusty_metal_02", "rusty_corrugated_iron", "metal_plate"]
+WOOD = ["wood_peeling_paint_weathered"]
+# Parts whose scan the shader picks itself, whatever [material.*] says: part -> (scan, metres per repeat, file, a line
+# that must still be there). A pattern that no longer matches is an error, like a builder that moved.
+WX = "shaders/weathering.hlsli"
+SHADER_SCANS = {
+    "plinth_vent": ("metal_plate", 0.5, WX, r"return TEXSET_METAL_PLATE; // plinth vent grille"),
+    "loggia_pipe": ("rusty_painted_metal", 2.2, WX, r"only downpipe[\s\S]{0,260}?return TEXSET_RUSTY_PAINT"),
+    "cladding": ("painted_metal_shutter", 2.0, WX, r"TEXSET_SHUTTER : TEXSET_CORRUGATED"),
+    "corrugated": ("rusty_corrugated_iron", 2.0, WX, r"TEXSET_SHUTTER : TEXSET_CORRUGATED"),
+    "porch_posts": ("rusty_painted_metal", 2.2, WX, r"if \(post \|\| drip\) return TEXSET_RUSTY_PAINT"),
+    "drip_edge": ("rusty_painted_metal", 2.2, WX, r"if \(post \|\| drip\) return TEXSET_RUSTY_PAINT"),
+    "glass": ("glass_imperfections", None, "shaders/interior.hlsli", r"TexSetHeight\(TEXSET_GLASS_GRIME"),
+}
+# These functions colour the part FROM its scan, so an assignment to albedo in them replaces nothing.
+SCAN_FNS = {"ShadeFrameScan", "ShadeTreadScan", "ShadePvcScan"}
 
 # ------------------------------------------------------------------------------------------------ candidate scans
 # Checked 2026-12-19 against https://api.polyhaven.com/info|files/<id> and https://ambientcg.com/api/v2/full_json
@@ -142,6 +163,7 @@ def part(pid, group, name, file, anchor, builder, mat, uv, extent, nearest, real
                   extent=extent, nearest=nearest, real=real, accepts=accepts, need=need, note=note, thin=thin))
 
 
+BR = "src/geometry/block_roof.cpp"
 BG, FL, SB, IP = "src/geometry/block_gen.cpp", "src/geometry/facade_life.cpp", "src/geometry/street_build.cpp", \
     "src/geometry/interior_parts.cpp"
 # walls
@@ -168,18 +190,18 @@ part("reveal", "windows", "window reveal (jambs, head, bottom)", BG, r"void Reve
 part("sill_out", "windows", "outside sill (cast drip sill)", BG, r"void Sill\(", "Sill", "MAT_CONCRETE", "panel",
      1.6, 1.0, "cast concrete sill", CONCRETE, "cast_concrete")
 part("frame", "windows", "window frame and mullion", BG, r"void WindowJoinery\(", "WindowJoinery", "MAT_FRAME",
-     "panel", 1.45, 1.0, "painted softwood frame", [], "painted_wood")
+     "panel", 1.45, 1.0, "painted softwood frame", WOOD, "painted_wood")
 part("sash", "windows", "sash / fortochka (top-hung vent)", BG, r"const float ventH = 0\.42f", "WindowJoinery",
-     "MAT_FRAME", "panel", 0.42, 1.0, "painted softwood sash", [], "painted_wood")
+     "MAT_FRAME", "panel", 0.42, 1.0, "painted softwood sash", WOOD, "painted_wood")
 part("glass", "windows", "glass panes (every window)", BG, r"void Pane\(", "Pane", "MAT_GLASS", "panel", 1.3, 1.0,
-     "float glass", [], "glass", "ShadeGlass: reflection plus interior mapping, no surface dirt")
-part("plywood_pane", "windows", "boarded pane (plywood)", BG, r"b_\.material = plywood \? MAT_FRAME : MAT_GLASS",
-     "Pane", "MAT_FRAME", "panel", 1.3, 1.0, "weathered plywood", [], "plywood")
+     "float glass", ["glass_imperfections"], "glass", "ShadeGlass: reflection plus interior mapping, dust and rain spots from the scan")
+part("plywood_pane", "windows", "boarded pane (plywood)", BG, r"b_\.material = plywood \? MAT_PLYWOOD : MAT_GLASS",
+     "Pane", "MAT_PLYWOOD", "panel", 1.3, 1.0, "weathered plywood", ["plywood"], "plywood")
 part("sill_in", "windows", "inside sill (hero flat window board)", IP, r"float WindowBoard\(", "WindowBoard",
-     "MAT_WOOD", "planar", 1.6, 2.0, "painted timber board", [], "painted_wood",
+     "MAT_WOOD", "planar", 1.6, 2.0, "painted timber board", WOOD, "painted_wood",
      "other windows show an interior-mapped room (ShadeGlass), no modelled board")
-part("pvc", "windows", "replacement PVC windows", FL, r"void PvcWindows\(", "PvcWindows", "MAT_FRAME", "planar",
-     1.45, 1.0, "white PVC profile", [], "pvc")
+part("pvc", "windows", "replacement PVC windows", FL, r"void PvcWindows\(", "PvcWindows", "MAT_PVC_FRAME", "planar",
+     1.45, 1.0, "white PVC profile", ["weathered_pvc_tank"], "pvc")
 # loggias
 part("loggia_front", "loggias", "loggia parapet front (balcony front)", BG, r"void LoggiaCell\(", "LoggiaCell",
      "MAT_PANEL", "panel", "panel_w", 1.0, "precast concrete panel", CONCRETE, "cast_concrete")
@@ -188,15 +210,15 @@ part("loggia_top", "loggias", "loggia parapet top", BG, r"parapet top \(the logg
 part("loggia_in", "loggias", "loggia recess: parapet back, side fins, soffit, back wall", BG,
      r"// Interior of the recess\.", "LoggiaCell", "MAT_PANEL", "panel", 2.72, 1.5, "precast concrete", CONCRETE,
      "cast_concrete", "VF_LOGGIA, no VF_FACADE: no shader crop, only the panel's uv offset")
-part("loggia_floor", "loggias", "loggia floor slab", BG, r"// floor slab", "LoggiaCell", "MAT_PANEL", "panel", 2.72,
+part("loggia_floor", "loggias", "loggia floor slab", BG, r"floor slab: walked concrete", "LoggiaCell", "MAT_TREAD", "panel", 2.72,
      1.5, "worn concrete floor slab", ["concrete_floor_worn_001"], "worn_concrete_floor")
 part("balcony_door", "loggias", "balcony door frame, leaf panel and rail", BG, r"void DoorJoinery\(",
-     "DoorJoinery", "MAT_FRAME", "panel", 2.1, 1.5, "painted softwood door", [], "painted_wood")
+     "DoorJoinery", "MAT_FRAME", "panel", 2.1, 1.5, "painted softwood door", WOOD, "painted_wood")
 part("loggia_glazing", "loggias", "residents' loggia glazing frames (wood or aluminium)", BG,
-     r"void GlazedLoggia\(", "GlazedLoggia", "MAT_FRAME", "panel", 2.72, 1.0, "painted wood / aluminium frames", [],
+     r"void GlazedLoggia\(", "GlazedLoggia", "MAT_FRAME", "panel", 2.72, 1.0, "painted wood / aluminium frames", WOOD,
      "painted_wood", "45 % use MAT_RUST_METAL for aluminium sliders, also wrong (aluminium does not rust)")
 part("glaze_life", "loggias", "pushed-out glazing: frames, sill board, visor", FL, r"void Glaze\(", "Glaze",
-     "MAT_FRAME", "planar", 2.72, 1.0, "PVC, painted wood or aluminium frames", [], "painted_wood",
+     "MAT_FRAME", "planar", 2.72, 1.0, "PVC, painted wood or aluminium frames", WOOD, "painted_wood",
      "visor and sill board use MAT_RUST_METAL (galvanised in reality)")
 part("cladding", "loggias", "parapet cladding: profiled sheet or painted boards", FL, r"void Cladding\(", "Cladding",
      "MAT_RUST_METAL", "planar", 2.72, 1.0, "profiled steel sheet", ["rusty_corrugated_iron", "painted_metal_shutter"],
@@ -209,7 +231,7 @@ part("loggia_pipe", "loggias", "loggia down pipe", BG, r"b_\.Pole\(At\(w, op\.u1
      "MAT_RUST_METAL", "arc", 2.6, 1.5, "rusted steel pipe", RUST, "none",
      "the only drainpipe: these blocks drain the flat roof inside (Roof: roof drain)", thin=True)
 part("crate", "loggias", "storage crate in open loggias", BG, r"b_\.material = MAT_FRAME;\s*\n\s*float a = op\.u0",
-     "LoggiaClutter", "MAT_FRAME", "panel", 0.65, 1.5, "timber crate", [], "boards")
+     "LoggiaClutter", "MAT_FRAME", "panel", 0.65, 1.5, "timber crate", WOOD, "boards")
 # entrance and stair tower
 part("tower_face", "entrance", "stair-tower face", BG, r"void StairTower\(", "StairTower", "MAT_CONCRETE", "panel",
      2.975, 1.0, "cast concrete", CONCRETE, "cast_concrete")
@@ -218,7 +240,7 @@ part("tower_side", "entrance", "stair-tower side faces (full height)", BG, r"// 
 part("tower_cap", "roof", "stair-tower flashing cap", BG, r"b_\.Box\(At\(w, tu0 - 0\.03f, Ttop", "StairTower",
      "MAT_RUST_METAL", "planar", 3.0, 25.0, "galvanised steel flashing", [], "galvanised")
 part("stair_frame", "entrance", "stairwell window frames", BG, r"// Stairwell joinery", "StairTower", "MAT_FRAME",
-     "panel", 1.2, 2.0, "painted softwood frame", [], "painted_wood")
+     "panel", 1.2, 2.0, "painted softwood frame", WOOD, "painted_wood")
 part("stair_glass", "entrance", "stairwell glass", BG, r"Pane\(w, win\.u0 \+ ft, win\.v0 \+ ft, cu - 0\.03f",
      "StairTower", "MAT_GLASS", "panel", 0.6, 2.0, "float glass", [], "glass")
 part("door", "entrance", "entrance door leaves (steel)", BG, r"// Entrance door \(two steel leaves\)", "StairTower",
@@ -227,16 +249,16 @@ part("door_handle", "entrance", "door handle", BG, r"// handle", "StairTower", "
      "painted or bare steel", RUST + ["rusty_painted_metal"], "none")
 part("door_reveal", "entrance", "entrance door reveal", BG, r"Reveal\(w, door, -P, leafD\)", "StairTower",
      "MAT_CONCRETE", "panel", 2.1, 1.0, "cast concrete", CONCRETE, "cast_concrete")
-part("steps", "entrance", "entrance steps (block-built entrances)", BG, r"// Steps \(three risers\), canopy slab, bulb\.",
-     "StairTower", "MAT_CONCRETE", "planar", 2.5, 1.0, "worn cast concrete treads", ["concrete_floor_worn_001"],
+part("steps", "entrance", "entrance steps (block-built entrances)", BR, r"b\.material = MAT_TREAD;",
+     "BuildPorchSteps", "MAT_TREAD", "planar", 2.5, 1.0, "worn cast concrete treads", ["concrete_floor_worn_001"],
      "worn_concrete_floor")
 part("canopy", "entrance", "entrance canopy slab (block-built entrances)", BG,
      r"b_\.Box\(At\(w, cu - canHalf, canUnder", "StairTower", "MAT_CONCRETE", "planar", 2.8, 1.0, "cast concrete",
      CONCRETE, "cast_concrete", "its top is bare concrete; real canopies carry roofing felt (the hero porch does)")
 part("canopy_lamp", "entrance", "canopy lamp (emissive box)", BG, r"b_\.material = MAT_LAMP;", "StairTower",
      "MAT_LAMP", "planar", 0.16, 1.0, "frosted glass diffuser", [], "none", "emissive: little texture shows when lit")
-part("porch_steps", "porch", "hero porch landing and steps", SB, r"// Landing and steps: one cast block per tread",
-     "Porch", "MAT_CONCRETE", "planar", 2.6, 1.0, "worn cast concrete treads", ["concrete_floor_worn_001"],
+part("porch_steps", "porch", "hero porch landing and steps", SB, r"// Landing and steps: the block generator's precast steps",
+     "Porch", "MAT_TREAD", "planar", 2.6, 1.0, "worn cast concrete treads", ["concrete_floor_worn_001"],
      "worn_concrete_floor")
 part("porch_canopy", "porch", "hero porch canopy slab", SB, r"// Canopy: cast slab against the tower", "Porch",
      "MAT_CONCRETE", "planar", 2.9, 1.0, "cast concrete", CONCRETE, "cast_concrete")
@@ -279,7 +301,7 @@ part("dish", "life", "satellite dishes and arms", FL, r"void Dish\(", "Dish", "M
 part("ac", "life", "air-conditioner units", FL, r"void AcUnit\(", "AcUnit", "MAT_FRAME", "planar", 0.8, 3.0,
      "powder-coated steel casing", [], "pvc", "grille and bracket are MAT_RUST_METAL")
 part("flower_box", "life", "flower boxes (box, soil, stalks, brackets)", FL, r"void FlowerBox\(", "FlowerBox",
-     "MAT_FRAME", "planar", 1.4, 1.0, "painted timber box", [], "boards",
+     "MAT_FRAME", "planar", 1.4, 1.0, "painted timber box", WOOD, "boards",
      "stalks are MAT_BARK (procedural); the soil is its own row")
 part("flower_soil", "life", "flower box soil", FL, r"Mat\(MAT_DIRT, rr\.Uniform\(\), 0\);", "FlowerBox", "MAT_DIRT",
      "planar", 1.4, 1.0, "potting soil", ["dirt"], "soil", "MAT_DIRT is also the courtyard verge: one soil scan serves both")
@@ -533,6 +555,15 @@ def resolve(root: Path, assets: Path) -> tuple[list[dict], list[str]]:
             r["scale"] = r["tile"] * 1000.0 / r["scan_mm"] if r["scan_mm"] else None
         else:
             r.update(set=None, px=None, px_assumed=False, mm_texel=None, scan_mm=None, scale=None)
+        if p["id"] in SHADER_SCANS:
+            name, tile, file, proof = SHADER_SCANS[p["id"]]
+            if not re.search(proof, (root / file).read_text(encoding="utf-8")):
+                errors.append(f"{p['id']}: /{proof}/ not found in {file}, so its scan is no longer known")
+            ids_on_disk = [Path(v).name for v in sets]
+            mm = SCAN_MM.get(name)
+            r.update(set=name, tex=ids_on_disk.index(name) if name in ids_on_disk else -1, px=2048, px_assumed=True,
+                     tile=tile or r["tile"], mm_texel=tile * 1000.0 / 2048 if tile else 0.0, scan_mm=mm,
+                     scale=tile * 1000.0 / mm if tile and mm else None)
         d = mat_detail(facts, p["mat"])
         r["shader_fns"], r["replaces"], r["noise"] = d["fns"], d["replaces"], d["noise"]
         if p["mat"] in facts["scanuv"]:
@@ -565,7 +596,7 @@ def verdict(r: dict) -> None:
         return
     if r["set"] not in r["accepts"]:
         why.append(f"`{r['set']}` is {SCAN_IS.get(r['set'], 'another material')}, not {r['real']}")
-    for chan in r["replaces"]:
+    for chan in r["replaces"] if not set(r["shader_fns"]) & SCAN_FNS else []:
         why.append(f"{chan} procedural ({', '.join(f for f in r['shader_fns'])})")
     if r["mm_texel"] > STANDARD_MM + 1e-6:
         why.append(f"{r['mm_texel']:.2f} mm per texel, coarser than {STANDARD_MM}")
@@ -786,7 +817,7 @@ def write_report(rows: list[dict], meas: dict, sheets: list[str], root: Path, as
             fi = sorted(m["final"] for m in ms)[len(ms) // 2]
             rend = f"{al:.3f} / {fi:.3f}"
         scan = f"`{r['set']}` (set{r['tex']})" if r["set"] else "none"
-        mm = f"{r['mm_texel']:.2f} (x{r['scale']:.2f})" if r["set"] else "-"
+        mm = f"{r['mm_texel']:.2f} (x{fmt(r['scale'], '.2f')})" if r["set"] else "-"
         near = f"{r['nearest']:g} ({r['px_mm_900']:.2f} / {r['px_mm_2160']:.2f})" if r["nearest"] else "not seen"
         v = {"meets": "meets", "below": "**below**", "no scan": "**no scan**"}[r["verdict"]]
         why = (": " + "; ".join(r["why"])) if r["why"] else ""
