@@ -18,10 +18,12 @@ namespace sw {
 #define RF_FN inline
 inline float RfExp(float x) { return std::exp(x); }
 inline float RfAbs(float x) { return std::fabs(x); }
+inline float RfSqrt(float x) { return std::sqrt(x); }
 #else
 #define RF_FN
 float RfExp(float x) { return exp(x); }
 float RfAbs(float x) { return abs(x); }
+float RfSqrt(float x) { return sqrt(x); }
 #endif
 
 RF_FN float RfSat(float x) { return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x); }
@@ -147,6 +149,29 @@ RF_FN float RoofRelDepth(RoofParapet p, float bakedShelter, float keep)
     float shelter = RfSat(p.shelter > bakedShelter ? p.shelter : bakedShelter);
     float exposure = RfSat(0.3f + 0.9f * p.scour - 1.5f * shelter);
     return SnowDepthFromCauses(shelter, exposure, 1.0f - RfSat(keep), 0.0f);
+}
+
+// Relative depth on a sheet-metal ledge (parapet cap, machine-room lid, stack hood) of size (sx, sz) at (px, pz) from its
+// corner, wind (wx, wz) in the same axes: a loose cover that runs out to bare metal at every edge, over 4 cm where it
+// slumps off a lee edge and up to 0.45 m where the wind separates over a windward one.
+RF_FN float RoofLedgeRelDepth(float px, float pz, float sx, float sz, float wx, float wz)
+{
+    float span = sx < sz ? sx : sz;
+    float reach = 0.3f * span < 0.45f ? 0.3f * span : 0.45f;
+    float d[4] = {px, sx - px, pz, sz - pz};
+    float facing[4] = {-wx, wx, -wz, wz};   // < 0: the wind comes in over this edge
+    float rel = 0.9f;
+    for (int i = 0; i < 4; ++i)
+        rel *= RfSmooth(0.0f, 0.04f + reach * RfSat(-facing[i]), d[i]);
+    return rel;
+}
+
+// snow_02's luminance (relative to its mean) with the dark outliers softly floored at 0.85. The scan has cracks and
+// twig hollows printed in it (4 % of it under 0.75) that repeat with the tile; the grain above the floor stays.
+RF_FN float SnowScanSoftFloor(float lum)
+{
+    float d = lum - 0.85f;
+    return 0.5f * (lum + 0.85f + RfSqrt(d * d + 0.01f));
 }
 
 #ifdef __cplusplus

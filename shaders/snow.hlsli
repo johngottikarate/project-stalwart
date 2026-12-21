@@ -330,6 +330,9 @@ float ApplySnow(PixelIn pin, inout Surface s)
     if (roofBaked || roofLedge)
     {
         float rel = 0.45;
+        if (roofLedge && pin.material == MAT_RUST_METAL && pin.panelSize.x > 0.0)   // caps, lids: bare metal at the edges
+            rel = RoofLedgeRelDepth(pin.panelPos.x, pin.panelPos.y, pin.panelSize.x, pin.panelSize.y,
+                                    pin.windowRect.x, pin.windowRect.y);
         if (roofBaked)   // parapet terms exact per pixel from the roof-local position; rooms and stacks interpolated
             rel = RoofRelDepth(RoofParapetAt(pin.uv.x, pin.uv.y, pin.windowRect.x, pin.windowRect.y, pin.windowRect.z,
                                              pin.windowRect.w, pin.extra.x, pin.extra.y, pin.panelSize.x),
@@ -361,7 +364,15 @@ float ApplySnow(PixelIn pin, inout Surface s)
     // The snow itself, cropped per object; it fills the surface's own hollows and joints first.
     ScanFrame f = ScanUvFrame(pin.seed + 0.31, SCAN_ALL);
     SnowScan a = SnowSample(TEXSET_SNOW_02, f, xz, SNOW_MEAN_02);
-    float snow = HeightBlend(SnowSurfaceHeight(pin), a.h, want, roofBaked ? 0.9 : 2.5);   // roofs-floors: a thin crust feathers out
+    if (roofBaked || roofLedge)
+    {
+        // snow_02's printed cracks and hollows repeat every tile: floor their colour, and flatten the scan's normal
+        // where they are (its tilt is 1.7x the average there), or they would come back as shading.
+        float l = max(dot(a.alb, float3(0.2126, 0.7152, 0.0722)), 0.01);
+        a.alb = lerp(1.0, a.alb / l, saturate(l / 0.85)) * SnowScanSoftFloor(l);
+        a.n = normalize(lerp(float3(0, 0, 1), a.n, lerp(0.35, 1.0, smoothstep(0.55, 0.9, l))));
+    }
+    float snow = HeightBlend(SnowSurfaceHeight(pin), a.h, want, (roofBaked || roofLedge) ? 0.9 : 2.5);   // roofs-floors: a thin crust feathers out
     if (snow <= 0.0) return 0.0;
     float dn = SnowNoise(xz.x * 2.1 + 5.0, xz.y * 2.1, 0x15u);
     float lum = lerp(SNOW_ALB_LEDGE, SNOW_ALB_WORN, saturate(0.25 + 0.6 * (dn - 0.5)));
