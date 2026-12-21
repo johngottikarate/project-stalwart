@@ -134,6 +134,15 @@ void TestPanelWalls(const Config& cfg, const fs::path& assetRoot, bool requireAs
             return PanelScanFrame(0.25f, geo::Dot(slot.panelOrigin, slot.right), slot.panelOrigin.y,
                                   slot.panelW, slot.panelH).orientation;
         };
+        // A pixel knows its panel's corner only to rounding: 5 mm either way must not change the crop.
+        for (const auto& [index, slot] : panels)
+            for (const float d : {-0.005f, 0.005f})
+                if (PanelScanFrame(0.25f, geo::Dot(slot->panelOrigin, slot->right) + d, slot->panelOrigin.y + d,
+                                   slot->panelW, slot->panelH).orientation != orientation(*slot))
+                {
+                    Fail(section + " panel's crop sits on a rounding edge: its rows would flip between two mirrors");
+                    break;
+                }
         for (const auto& [index, slot] : panels)
             for (const auto& offset : {std::array{1, 0}, std::array{0, 1}})
             {
