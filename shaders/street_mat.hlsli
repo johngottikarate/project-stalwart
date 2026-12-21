@@ -118,12 +118,16 @@ void ShadeCoatedSteel(PixelIn pin, inout float3 albedo, inout float rough, inout
         // 0.7 m a repeat: these parts are a third of a car door's size and rust in smaller spots.
         float2 tuv = ScanApply(fr, float2(dot(pin.wpos, Tv), -dot(pin.wpos, Bv)) / 0.7);
         float3 scan = TexSetAlbedo(TEXSET_RUSTY_PAINT, tuv);
-        float rustTexel = 1.0 - smoothstep(0.03, 0.11, dot(scan, float3(0.2126, 0.7152, 0.0722)));
+        float lum = dot(scan, float3(0.2126, 0.7152, 0.0722));
+        float rustTexel = 1.0 - smoothstep(0.03, 0.11, lum);
         float w = HeightBlend(0.5, rustTexel, want, 6.0);
+        // The scan's paint is red oxide and stains its rust dark red, which on an ivory casing reads as blood. Take its
+        // grain only, over the brown of rust from bare galvanised sheet (as ShadeBuildingMetal does for the porch).
+        float3 rustCol = STREET_RUST * lerp(0.55, 1.5, saturate(lum / 0.10));
         // Thin rust wash spread by rain from the bare spots: tints the coat before it is gone.
         float wash = 0.45 * want * (1.0 - w);
         albedo = lerp(albedo, albedo * float3(0.80, 0.52, 0.32), wash);
-        albedo = lerp(albedo, scan * float3(1.6, 1.25, 1.1), w);
+        albedo = lerp(albedo, rustCol, w);
         rough = lerp(rough, saturate(TexSetArm(TEXSET_RUSTY_PAINT, tuv).g), w);
         float3 tn = ScanNormal(fr, TexSetNormalMap(TEXSET_RUSTY_PAINT, tuv));
         N = normalize(lerp(N, normalize(Tv * tn.x + Bv * tn.y + N * max(tn.z, 0.2)), 0.6 * w));
@@ -173,7 +177,7 @@ void ShadePaintedMetal(PixelIn pin, inout float3 albedo, inout float rough, inou
     // whole (Moscow I-515 door, geometry.md) and only its rim, the kick band and the handle lose small flakes.
     float chipFreq = lerp(6.0, 17.0, shelter);
     float chip = Fbm(q * chipFreq + pin.seed * 37.0, 3) + 0.25 * VNoise(q * (5.2 * chipFreq) + 3.0);
-    float knock = shelter * (0.30 * rim + 0.13 * kick + 0.10 * hand - 0.24);
+    float knock = shelter * (0.34 * rim + 0.13 * kick + 0.10 * hand - 0.24);
     float rusty = smoothstep(0.80, 0.86, chip + 0.12 * g.age + knock);
     // Under cover a chip shows dark primer and dry steel, hardly rust.
     float3 rust = lerp(STREET_RUST, float3(0.045, 0.047, 0.046), 0.85 * shelter) * lerp(0.7, 1.25, VNoise(q * 55.0));
