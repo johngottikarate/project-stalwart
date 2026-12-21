@@ -354,8 +354,18 @@ float SnowGround(PixelIn pin, inout Surface s, float slope)
     // Over a heating main the ground is wet before it is bare: dark, with a sheen, whatever snow is left (r3: the
     // melted line returned before this and stayed dry, a paved strip).
     float wet = smoothstep(0.45, 0.9, t.melt);
+    // Meltwater stands in the asphalt's hollows as a flat film and only darkens the bumps between them.
+    float film = wet * (1.0 - smoothstep(0.35, 0.65, hG));
     s.albedo *= lerp(1.0, 0.55, wet);
-    s.rough = lerp(s.rough, 0.12, wet);
+    s.rough = lerp(s.rough, lerp(0.3, 0.06, film), wet);
+    s.N = normalize(lerp(s.N, pin.Ng, 0.85 * film));
+    // The sheet melts from its own relief: where the snow scan lies low the thawing rim goes through first and islands
+    // stay where it lies high (r4: a smooth ramp read as an even painted band). None on the bare line or in cold snow.
+    if (t.melt > 0.02)
+    {
+        float hRim = SnowSample(TEXSET_SNOW_03, ScanUvFrame(1.31, SCAN_ALL), pin.wpos.xz + 0.37, SNOW_MEAN_03).h;
+        depth = max(depth + 0.12 * (hRim - 0.5) * 4.0 * t.melt * (1.0 - t.melt) * slope, 0.0);
+    }
     float want = SnowCoverFromDepth(depth, 1.0 - hG);
     if (want <= 0.0) return 0.0;
     // Snow fills the substrate's cracks and hollows first, so its relief is the first thing to vanish: past ~4 cm
