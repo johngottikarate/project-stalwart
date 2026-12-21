@@ -924,3 +924,25 @@ bias`, and it is gone for the ground: every `VF_GROUND` pixel now reads its dept
   snow, plus a grep check that SnowGround has no noise and no AO. Each has a mutation. 20/20.
 - Bake time alone (geomtest/streettest log): 0.24-0.31 s, of which raster 0.10, wind 0.06-0.11, combine 0.01.
 
+### Rounds 5 and 6 (2026-12-21)
+- **Heating main (r5).** The r4 note about a non-ground surface at x = 0 was wrong. A probe of the mesh shows only `VF_GROUND`
+  asphalt there and the map holds melt 0.95: the band was the main itself, shaded too evenly. Now meltwater stands in the
+  asphalt's hollows as a flat film, the thaw is wider, and snow_03's relief breaks the rim into islands.
+- **A desire line that reads from the yard (r5).** The older lines cross `yard_walk` side-on at 16 m and shrink to about 3 px.
+  The bake now finds the garage row in its raster and runs one line to it from the end of an entrance's paved spur, bent
+  round what stands on the ground (21.5 m, 0.9 m wide, packed snow). It is a `desire_line` LayoutPath, so layoutcheck proves
+  it clear. The route is inferred from the layout; no photo of this yard type shows such a line yet.
+- **The 2 m tile (r6).** Both scans lose what repeats with the tile (`SnowScanDropTile`, claude-1) and so do their heights.
+  `review/shading/ground-snow/autocorr.py`, luminance autocorrelation at 2 m minus the mean at 1.6 and 2.4 m, x / z: r5 +0.413 /
+  +0.343, r6 +0.030 / +0.004, main +0.002 / +0.009.
+- **BuildScene**, 5 interleaved pairs: median 9.506 s main, 9.898 s branch (+0.39 s, budget 0.5). Pair deltas +4.93 (the first,
+  an outlier), +0.29, +0.48, +0.39, +0.43 s.
+- **GPU**: r6 against main, 7 interleaved runs, 1600x900: **the 0.3 ms budget is not proven.** The card changed clock state between
+  runs (the shadow pass is the same work in both builds and reads 0.22-1.42 ms), so the raw medians mean nothing: street_entry
+  +0.112, street_overview -1.376, street_sidewalk +1.539 ms. Only runs with equal shadow times compare: street_entry +0.122 ms
+  (3 and 4 runs), street_overview +0.029 (1 and 3 runs), street_sidewalk had no such pair. One steadyab run after the rebase
+  decides it (street_entry, street_sidewalk, street_overview, yard_walk).
+- **Known misses.** Lee drifts have no volume (brightness and normal only). The moved cars' packed rectangles sit on ploughed
+  asphalt and barely show. r6 smooths snow_03's trampled marks on shovelled paving, and snow_02's narrow cracks stay as faint
+  relief within a few metres. The heating rim still uses the raw scan height, so its islands repeat every 2 m along the line.
+- **Task log line:** 2026-12-21, claude-3, ground snow from its causes: baked depth map, heating mains, desire lines, no 2 m tile.
