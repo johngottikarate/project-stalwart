@@ -455,10 +455,12 @@ SnowGroundStats BakeGroundSnow(const ScenerySite& site, const std::vector<BlockI
             if (d < 1.5f) melt[k] = std::max(melt[k], 0.75f * std::exp(-d / 0.3f));   // the warm plinth
         });
     }
+    // The main's heat spreads through a metre of soil: bare over the channel, a slush rim fading out over ~2 m (r2: a
+    // 1.3 m rim read as a paved strip).
     for (const Seg& m : mains)
-        forBox(std::min(m.ax, m.bx) - 1.3f, std::min(m.az, m.bz) - 1.3f, std::max(m.ax, m.bx) + 1.3f, std::max(m.az, m.bz) + 1.3f,
+        forBox(std::min(m.ax, m.bx) - 2.2f, std::min(m.az, m.bz) - 2.2f, std::max(m.ax, m.bx) + 2.2f, std::max(m.az, m.bz) + 2.2f,
                [&](size_t k, float px, float pz) {
-                   melt[k] = std::max(melt[k], 0.95f * (1.0f - Smooth(0.35f, 1.3f, SegDist(px, pz, m.ax, m.az, m.bx, m.bz))));
+                   melt[k] = std::max(melt[k], 0.95f * (1.0f - Smooth(0.3f, 2.2f, SegDist(px, pz, m.ax, m.az, m.bx, m.bz))));
                });
     for (const Seg& sg : trodden)
     {
@@ -492,7 +494,7 @@ SnowGroundStats BakeGroundSnow(const ScenerySite& site, const std::vector<BlockI
                 const size_t k = G.Idx(i, j);
                 float mt = melt[k], wear = 0, sh = shelter[k], ex = exposure[k];
                 const uint8_t surf = surface[k];
-                if (surf == 2) wear = 0.85f;        // shovelled by the yard keeper: a thin packed layer
+                if (surf == 2) wear = 0.55f;        // shovelled by the yard keeper: a patchy packed layer stays (r1 0.85 and r2 0.7 left smooth slabs bare)
                 else if (surf == 3) wear = 0.75f;   // ploughed and driven
                 else
                 {

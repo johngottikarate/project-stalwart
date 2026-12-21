@@ -353,10 +353,14 @@ float SnowGround(PixelIn pin, inout Surface s, float slope)
     float hG = SnowSurfaceHeight(pin);
     float want = SnowCoverFromDepth(depth, 1.0 - hG);
     if (want <= 0.0) return 0.0;
-    ScanFrame f = ScanUvFrame(pin.seed + 0.31, SCAN_ALL);
+    // One world-space frame for the whole ground: the snow is one sheet across the ground grid's triangles, so no
+    // per-object crop (a seam at every triangle edge, round 1).
+    ScanFrame f = ScanUvFrame(1.31, SCAN_ALL);
     SnowScan a = SnowSample(TEXSET_SNOW_02, f, pin.wpos.xz, SNOW_MEAN_02);
     SnowScan b = SnowSample(TEXSET_SNOW_03, f, pin.wpos.xz + 0.37, SNOW_MEAN_03);
-    float snow = HeightBlend(hG, a.h, want, 2.5);
+    // The grain is already in `want` (hollows first). The heights only break up the transition band, so a flat-topped
+    // scan (paving: height near 1 everywhere) cannot win over the snow everywhere (r3: HeightBlend left slabs bare).
+    float snow = saturate(want + (a.h - hG) * 1.0 * want * (1.0 - want));
     if (snow <= 0.0) return 0.0;
     // Worked (trodden, shovelled, driven) snow is snow_03, packed and greyer; untouched snow is snow_02.
     float worked = HeightBlend(a.h, b.h, t.wear, 3.0);
@@ -369,7 +373,8 @@ float SnowGround(PixelIn pin, inout Surface s, float slope)
     float lum = lerp(SNOW_ALB_LEDGE, SNOW_ALB_WORN, worked) * lerp(1.0, 1.08, drift) * lerp(1.0, 0.93, scour);
     // Where the cover is thin it is grey wet slush (a melting rim, never a cut edge); over heat it is wet throughout.
     float thin = 1.0 - smoothstep(0.25, 0.8, SnowCoverFromDepth(depth, 0.5));
-    float slush = saturate(max(thin, 0.9 * t.melt));
+    // Thin trodden or shovelled snow is packed, not slush: only an unworn thin rim melts grey.
+    float slush = saturate(max(thin * (1.0 - 0.8 * t.wear), 0.9 * smoothstep(0.1, 0.6, t.melt)));   // a wet rim over the main's warm soil
     float3 snowCol = alb * lum * float3(0.97, 0.99, 1.02) * lerp(1.0, 0.5, slush);
     s.albedo = lerp(s.albedo, saturate(snowCol), snow);
     s.rough = lerp(s.rough, lerp(rough * lerp(1.0, 0.8, scour), 0.4, slush), snow);
