@@ -32,7 +32,7 @@ constexpr float kCoverMinHeight = 1.8f;   // m: canopies, balconies and crowns i
 constexpr float kFallSlant = 0.35f;       // m of downwind drift per m of fall: light snow at ~1 m/s in a 0.35 m/s yard breeze
 constexpr float kRasterTop = 14.0f;       // m above the ground: higher geometry cannot shelter within the reach that matters
 
-struct Seg { float ax, az, bx, bz, halfWidth; };
+struct Seg { float ax, az, bx, bz, halfWidth, wear = 0.85f; };
 
 float SegDist(float px, float pz, float ax, float az, float bx, float bz)
 {
@@ -422,6 +422,82 @@ SnowGroundStats BakeGroundSnow(const ScenerySite& site, const std::vector<BlockI
             trodden.push_back({e.x, e.z, best.x, best.z, 0.3f});
             ++st.desireLines;
         }
+        // The lock-up garages: a low row at least 15 m long, found in the raster like every other obstruction. Paving
+        // reaches one end of it at most, so the drivers cut from the end of their entrance's paved spur over the lawn to
+        // the lock-ups. They share one line, walked every day and both ways: the shortest that saves a fifth of the paved
+        // way, bending as little as it must round whatever stands on the ground (the playground, a trunk, a mound).
+        int gi0 = 0, gi1 = -1, gj = -1;
+        for (int j = std::max(0, G.J(site.courtyard.z0)); j < std::min(G.h, G.J(site.courtyard.z1)); ++j)
+            for (int i = 0, run = 0; i < G.w; ++i)
+            {
+                run = top[G.Idx(i, j)] > 1.8f && top[G.Idx(i, j)] < 3.5f ? run + 1 : 0;
+                if (static_cast<float>(run) < 15.0f * G.inv || run <= gi1 - gi0 + 1) continue;
+                gi0 = i - run + 1, gi1 = i, gj = j;
+            }
+        if (gj >= 0)
+        {
+            while (gj + 1 < G.h && top[G.Idx((gi0 + gi1) / 2, gj + 1)] > 1.8f) ++gj;   // the front (+z: the doors)
+            const float gz = G.Cz(gj) + 0.8f;
+            constexpr int kBends = 12;   // chords of the trodden curve
+            constexpr float kHalf = 0.45f;
+            std::vector<V3> line, c(kBends + 1);
+            float lineLen = 1e30f;
+            for (const V3& e : site.entrances)
+            {
+                V3 from = e;
+                for (const ScenerySite::Walkway& wk : site.walkways)
+                    if (!wk.worn && wk.pts.size() > 1 && std::hypot(wk.pts.front().x - e.x, wk.pts.front().z - e.z) < 1.5f) from = wk.pts.back();
+                for (float gx = G.Cx(gi0) + 1.6f; gx < G.Cx(gi1); gx += 3.2f)   // one lock-up is 3.2 m wide
+                {
+                    const float dx = gx - from.x, dz = gz - from.z, straight = std::hypot(dx, dz);
+                    if (straight < 6.0f || straight >= lineLen) continue;
+                    for (int n = 0; n <= 24; ++n)   // bow 0, +0.5, -0.5, +1 ... 6 m to either side: the least that is clear
+                    {
+                        const float bow = 0.5f * static_cast<float>((n + 1) / 2) * ((n & 1) ? 1.0f : -1.0f);
+                        const float mx = from.x + 0.5f * dx - 2.0f * bow * dz / straight, mz = from.z + 0.5f * dz + 2.0f * bow * dx / straight;
+                        float len = 0;
+                        bool ok = true;
+                        for (int q = 0; q <= kBends; ++q)
+                        {
+                            const float t = static_cast<float>(q) / kBends, u = 1.0f - t;
+                            c[q] = {u * u * from.x + 2.0f * u * t * mx + t * t * gx, 0.0f, u * u * from.z + 2.0f * u * t * mz + t * t * gz};
+                            if (q == 0) continue;
+                            const float sx = c[q].x - c[q - 1].x, sz = c[q].z - c[q - 1].z, sl = std::hypot(sx, sz);
+                            len += sl;
+                            for (float s = 0.0f; ok && s <= sl; s += 0.25f)
+                                for (float o = -kHalf - 0.25f; ok && o <= kHalf + 0.26f; o += 0.175f)
+                                {
+                                    const int i = G.I(c[q - 1].x + (sx * s - sz * o) / sl), j = G.J(c[q - 1].z + (sz * s + sx * o) / sl);
+                                    ok = G.In(i, j) && (top[G.Idx(i, j)] < 0.25f || low[G.Idx(i, j)] > 1.9f);
+                                }
+                        }
+                        if (!ok) continue;
+                        if (len < lineLen && len <= 0.8f * (std::fabs(dx) + std::fabs(dz)))
+                        {
+                            lineLen = len;
+                            line = c;
+                        }
+                        break;
+                    }
+                }
+            }
+            if (!line.empty())
+            {
+                ++st.desireLines;
+                SceneGeometry::LayoutPath p;
+                p.name = "desire_line_garages";
+                p.kind = "desire_line";
+                p.width = 2.0f * kHalf;
+                p.clearHeight = 1.9f;
+                for (size_t q = 0; q < line.size(); ++q)
+                {
+                    // Feet pack this snow rather than wear it off, and no two stretches are walked equally wide.
+                    if (q > 0) trodden.push_back({line[q - 1].x, line[q - 1].z, line[q].x, line[q].z, kHalf * (0.75f + 0.35f * Hash01(0x7A11u, q)), 0.62f});
+                    p.points.push_back({line[q].x, groundAt(line[q].x, line[q].z), line[q].z});
+                }
+                scene.layoutPaths.push_back(p);
+            }
+        }
     }
     struct CarRect { V3 o, ax, az; float x0, x1, hz; bool moved; };
     std::vector<CarRect> carRects;
@@ -467,14 +543,14 @@ SnowGroundStats BakeGroundSnow(const ScenerySite& site, const std::vector<BlockI
         const float len = std::hypot(m.bx - m.ax, m.bz - m.az), dx = (m.bx - m.ax) / std::max(len, 1e-3f), dz = (m.bz - m.az) / std::max(len, 1e-3f);
         const uint64_t seed = HashU(static_cast<uint64_t>(std::lround(m.ax * 10.0f)) & 0xFFFFu, static_cast<uint64_t>(std::lround(m.az * 10.0f)) & 0xFFFFu);
         auto section = [&](int n) { return 0.7f + 0.55f * Hash01(seed, static_cast<uint64_t>(n) & 0xFFFFu); };
-        forBox(std::min(m.ax, m.bx) - 2.8f, std::min(m.az, m.bz) - 2.8f, std::max(m.ax, m.bx) + 2.8f, std::max(m.az, m.bz) + 2.8f,
+        forBox(std::min(m.ax, m.bx) - 3.6f, std::min(m.az, m.bz) - 3.6f, std::max(m.ax, m.bx) + 3.6f, std::max(m.az, m.bz) + 3.6f,
                [&](size_t k, float px, float pz) {
                    const float along = std::clamp((px - m.ax) * dx + (pz - m.az) * dz, 0.0f, len) / 6.0f;
                    const int n = static_cast<int>(std::floor(along));
                    const float f = along - static_cast<float>(n);
                    const float w = section(n) + (section(n + 1) - section(n)) * f * f * (3.0f - 2.0f * f);
                    const float r = SegDist(px, pz, m.ax, m.az, m.bx, m.bz);
-                   melt[k] = std::max(melt[k], 0.95f * (1.0f - Smooth(0.3f * w, 2.2f * w, r)));
+                   melt[k] = std::max(melt[k], 0.95f * (1.0f - Smooth(0.15f * w, 2.8f * w, r)));
                });
     }
     for (const V3& c : chambers)
@@ -486,7 +562,7 @@ SnowGroundStats BakeGroundSnow(const ScenerySite& site, const std::vector<BlockI
         const float r = 1.3f * sg.halfWidth;
         forBox(std::min(sg.ax, sg.bx) - r, std::min(sg.az, sg.bz) - r, std::max(sg.ax, sg.bx) + r, std::max(sg.az, sg.bz) + r,
                [&](size_t k, float px, float pz) {
-                   trod[k] = std::max(trod[k], 0.85f * (1.0f - Smooth(0.5f * sg.halfWidth, r, SegDist(px, pz, sg.ax, sg.az, sg.bx, sg.bz))));
+                   trod[k] = std::max(trod[k], sg.wear * (1.0f - Smooth(0.5f * sg.halfWidth, r, SegDist(px, pz, sg.ax, sg.az, sg.bx, sg.bz))));
                });
     }
     for (const CarRect& c : carRects)

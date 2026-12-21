@@ -1267,6 +1267,28 @@ int main(int argc, char** argv)
         std::string eMain;
         Check(mainsRule(map, &eMain) == 0, "every heating main melts its line bare", eMain.empty() ? "no heating main" : eMain);
         Check(mainsRule(mutate(2, 0), nullptr) != 0, "the heating-main check catches a map without melt (mutation)");
+        // The drivers' line to the garages: worn along its whole length, with untrodden snow 1.5 m to each side.
+        auto lineRule = [&](const Map& m, std::string* e) {
+            int lines = 0, bad = 0;
+            for (const auto& lp : sc.layoutPaths)
+            {
+                if (lp.kind != "desire_line") continue;
+                ++lines;
+                for (size_t q = 2; q + 2 < lp.points.size(); ++q)
+                {
+                    const auto a = lp.points[q - 1], c = lp.points[q], z = lp.points[q + 1];
+                    const float dx = z.x - a.x, dz = z.z - a.z, l = std::hypot(dx, dz);
+                    const float on = geo::SampleSnowGround(m, c.x, c.z).wear;
+                    const float off = std::min(geo::SampleSnowGround(m, c.x - 1.5f * dz / l, c.z + 1.5f * dx / l).wear,
+                                               geo::SampleSnowGround(m, c.x + 1.5f * dz / l, c.z - 1.5f * dx / l).wear);
+                    if ((on < 0.5f || off > 0.2f) && !bad++ && e) *e = Fmt("%s at (%.1f, %.1f): wear %.2f on, %.2f beside", lp.name.c_str(), c.x, c.z, on, off);
+                }
+            }
+            return lines == 0 ? -1 : bad;
+        };
+        std::string eLine;
+        Check(lineRule(map, &eLine) == 0, "the desire line to the garages is trodden, the lawn beside it is not", eLine.empty() ? "no line" : eLine);
+        Check(lineRule(mutate(1, 0), nullptr) > 0 && lineRule(mutate(1, 217), nullptr) > 0, "the desire-line check catches a lawn worn nowhere or everywhere (mutation)");
         auto carRule = [&](const Map& m, std::string* e) {
             int bad = 0, bare = 0, moved = 0;
             for (const geo::CarBuild& c : carsBuilt)
