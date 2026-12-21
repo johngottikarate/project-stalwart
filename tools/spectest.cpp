@@ -1,6 +1,9 @@
 // CPU checks for the point-light reflection contract and the specular half of mirrored puddles (HDR alpha tags, the
 // receiver disc, the factored coat sky). The numeric cases use the shared light and PPR helpers. Source checks tie the reference arithmetic to the HLSL
 // composition and callers, without a device, shader dispatch or game launch.
+#include "geometry/facade_life.h"
+#include "geometry/scenery.h"
+#include "shared/cloth_shared.h"
 #include "shared/shader_shared.h"
 #include "shared/light_desc.h"
 #include "shared/ppr_shared.h"
@@ -16,6 +19,7 @@
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 namespace fs = std::filesystem;
@@ -170,6 +174,17 @@ std::string ReadShader(const char* executable, const char* name = "lighting.hlsl
         }
     }
     return {};
+}
+
+fs::path FindSceneConfig(const char* executable)
+{
+    for (auto root : {fs::current_path(), fs::absolute(executable).parent_path()})
+        for (;; root = root.parent_path())
+        {
+            if (fs::is_regular_file(root / "data" / "scene.cfg")) return root / "data" / "scene.cfg";
+            if (root == root.parent_path()) break;
+        }
+    return "data/scene.cfg";
 }
 
 // ---- mirrored puddles (docs/design/puddles-ppr.md): HDR alpha tags, the receiver disc, the factored coat sky ----------
@@ -412,6 +427,254 @@ void CheckFilm(const std::string& weathering)
 }
 } // namespace
 
+// ---- cloth (src/shared/cloth_shared.h) -----------------------------------------------------------------------------
+// Each rule is a function of the thing it judges, so the same rule can be shown a planted mistake and must refuse it.
+using sw::ClothDye;
+using sw::float3;
+struct Hung { float seed, width; };   // a garment on a line; width 0: the shader is not told it
+
+using DyeFn = ClothDye (*)(float, float);
+using KindFn = sw::uint (*)(float, sw::uint, float, float);
+
+bool RuleAlbedo(const std::vector<Hung>& all, DyeFn dye)
+{
+    for (const Hung& c : all)
+    {
+        const ClothDye d = dye(c.seed, c.width);
+        for (const float3& a : {d.ground, d.ink})
+            if (std::min({a.x, a.y, a.z}) < CLOTH_Y_MIN || std::max({a.x, a.y, a.z}) > CLOTH_Y_MAX) return false;
+        if (d.white && sw::ClLuma(d.ground) < CLOTH_WHITE_Y_MIN) return false;
+    }
+    return true;
+}
+bool LooksWhite(const float3& a)   // judged from the colour, not from the flag
+{
+    const float hi = std::max({a.x, a.y, a.z}), lo = std::min({a.x, a.y, a.z});
+    return sw::ClLuma(a) >= CLOTH_WHITE_Y_MIN && lo > 0.62f * hi;
+}
+float WhiteShare(const std::vector<Hung>& all, DyeFn dye)
+{
+    size_t n = 0;
+    for (const Hung& c : all) n += LooksWhite(dye(c.seed, c.width).ground) ? 1u : 0u;
+    return all.empty() ? 0.0f : static_cast<float>(n) / static_cast<float>(all.size());
+}
+bool RuleNeighbours(const std::vector<Hung>& all, DyeFn dye)
+{
+    for (size_t i = 0; i + 1 < all.size(); ++i)
+    {
+        const float3 a = dye(all[i].seed, all[i].width).ground, b = dye(all[i + 1].seed, all[i + 1].width).ground;
+        if (all[i].seed != all[i + 1].seed && std::fabs(a.x - b.x) + std::fabs(a.y - b.y) + std::fabs(a.z - b.z) < 1e-6f) return false;
+    }
+    return true;
+}
+bool RuleRanges(KindFn kind)
+{
+    for (int i = 0; i < 1000; ++i)
+    {
+        const float s = (static_cast<float>(i) + 0.5f) / 1000.0f;
+        const sw::uint want = s < 0.85f ? CLOTH_LAUNDRY : s < 0.92f ? CLOTH_ROPE : CLOTH_RUG;
+        if (kind(s, VF_NO_SNOW, 9.0f, 0.0f) != want || kind(s, VF_NO_SNOW | VF_LOGGIA, 9.0f, -1.0f) != want) return false;
+        for (sw::uint k = 0; k < CLOTH_KINDS; ++k)   // the explicit seed wins whatever the surface looks like
+            if (kind(sw::ClothSeed(k, s), VF_VEHICLE, 0.1f, 1.0f) != k || kind(sw::ClothSeed(k, s), VF_NO_SNOW, 20.0f, 0.0f) != k) return false;
+    }
+    return kind(sw::ClothSeed(CLOTH_FLOWER, 1.0f), 0u, 0.0f, 0.0f) == CLOTH_FLOWER;
+}
+// A pattern seen from far away must equal its own average seen close: otherwise it shimmers or changes colour.
+using WeaveFn = float3 (*)(ClothDye, float, float, float, float, float);
+bool RuleFilter(const std::vector<Hung>& all, WeaveFn weave)
+{
+    for (size_t i = 0; i < all.size(); i += 7)
+    {
+        const ClothDye d = sw::ClothDyeOf(all[i].seed, 0.0f);
+        if (d.weave == WEAVE_PLAIN || d.weave == WEAVE_BANDS) continue;
+        double near = 0;
+        constexpr int n = 160;
+        const float span = 8.0f * d.period;
+        for (int a = 0; a < n; ++a)
+            for (int b = 0; b < n; ++b)
+                near += sw::ClLuma(weave(d, span * (static_cast<float>(a) + 0.5f) / n, 0.2f + span * (static_cast<float>(b) + 0.5f) / n, 1e-4f, 1e-4f, 0.0f));
+        near /= n * n;
+        for (float u : {0.103f, 0.107f, 0.119f})
+            if (std::fabs(sw::ClLuma(weave(d, u, 0.311f, 0.2f, 0.2f, 0.0f)) - near) > 0.025 * near + 0.002) return false;
+    }
+    return true;
+}
+
+// 4x MSAA does not smooth an edge drawn inside a triangle, so no edge of a pattern may be sharper than the pixel: a
+// quarter-pixel move changes a stripe, a check or a rug's border by well under half its contrast. fpShown is the
+// footprint the pattern is told; the real pixel is fp.
+bool RuleSoftEdges(const std::vector<Hung>& all, float fpShown = 0.0f)
+{
+    float worst = 0.0f;
+    for (float fp : {0.0015f, 0.006f, 0.025f, 0.08f})
+    {
+        const float f = fpShown > 0.0f ? fpShown : fp, step = 0.25f * fp;
+        auto see = [&](auto colour, float contrast) {
+            for (float line : {0.021f, 0.093f, 0.402f})
+                for (int i = 0; i < 1200; ++i)
+                {
+                    const float t = 0.02f + 0.001f * static_cast<float>(i);
+                    worst = std::max(worst, std::fabs(sw::ClLuma(colour(t + step, line)) - sw::ClLuma(colour(t, line))) / contrast);
+                    worst = std::max(worst, std::fabs(sw::ClLuma(colour(line, t + step)) - sw::ClLuma(colour(line, t))) / contrast);
+                }
+        };
+        for (float seed : {0.93f, 0.97f})
+            for (float size : {0.0f, 1.9f})   // the running field, and the rug with its border
+                see([&](float u, float v) { return sw::ClothRug(seed, u, v, size, 0.7f * size, f); }, 0.40f);
+        for (size_t i = 0; i < all.size(); i += 401)
+        {
+            const ClothDye d = sw::ClothDyeOf(all[i].seed, 0.0f);
+            const float contrast = std::max(std::fabs(sw::ClLuma(d.ground) - sw::ClLuma(d.ink)), 0.25f * sw::ClLuma(d.ground));
+            see([&](float u, float v) { return sw::ClothWeave(d, u, v, f, f, 1.0f); }, contrast);
+        }
+    }
+    if (fpShown <= 0.0f) std::printf("spectest cloth: sharpest pattern edge, %.2f of its contrast per quarter pixel\n", worst);
+    return worst < 0.45f;
+}
+
+void CheckClothScene(const sw::Config& cfg)
+{
+    using namespace sw;
+    SceneGeometry scene;
+    geo::MeshBuilder b(scene.mesh);
+    auto sections = cfg.SectionsWithPrefix("block.");
+    std::stable_partition(sections.begin(), sections.end(), [](const std::string& s) { return s == "block.main"; });
+    std::vector<geo::BlockInfo> blocks;
+    for (const auto& s : sections) blocks.push_back(geo::BuildBlock(cfg, s, blocks.empty(), b, scene));
+    b.xf = geo::Xform{};
+    const auto& vs = scene.mesh.vertices;
+    std::vector<geo::LaundryLine> lines;
+    geo::BuildFacadeLife(cfg, blocks, b, scene, &lines);
+    const size_t facadeEnd = vs.size();
+    b.xf = geo::Xform{};
+    b.panel = nullptr;
+    b.facade = false;
+    b.flags = 0;
+    geo::BuildScenery(cfg, blocks, b, scene);
+
+    auto kindAt = [&](size_t i) { return ClothKindOf(vs[i].seed, vs[i].flags, vs[i].extra.x, vs[i].normal.y); };
+    std::vector<Hung> garments;
+    size_t rugs = 0, ropes = 0, wrong = 0, unpaired = 0;
+    float lowest = 1e9f;
+    for (const auto& line : lines)
+    {
+        for (uint32_t i = 0; i < line.vertexCount; ++i) wrong += kindAt(line.firstVertex + i) != CLOTH_ROPE;
+        ropes += line.ownTube;
+        for (const auto& c : line.cloths)
+        {
+            const bool rug = kindAt(c.firstVertex) == CLOTH_RUG;
+            rugs += rug;
+            if (!rug) garments.push_back({c.seed, 0.0f});
+            const uint32_t half = c.vertexCount / 2;
+            for (uint32_t i = 0; i < c.vertexCount; ++i)
+            {
+                lowest = std::min(lowest, vs[c.firstVertex + i].pos.y);
+                wrong += kindAt(c.firstVertex + i) != (rug ? CLOTH_RUG : CLOTH_LAUNDRY);
+            }
+            for (uint32_t i = 0; i < half; ++i)   // equal uv and seed on both faces: every pattern matches front to back
+            {
+                const Vertex &f = vs[c.firstVertex + i], &k = vs[c.firstVertex + half + i];
+                unpaired += f.uv.x != k.uv.x || f.uv.y != k.uv.y || f.seed != k.seed;
+            }
+        }
+    }
+    size_t courtyard = 0, tarp = 0, astray = 0, flowers = 0, hanging = 0;
+    float highest = -1e9f;   // courtyard cloth that could be mistaken for the facade's
+    for (size_t i = facadeEnd; i < vs.size(); ++i)
+    {
+        if (vs[i].material != MAT_CLOTH) continue;
+        ++courtyard;
+        const uint k = kindAt(i);
+        const bool vehicle = (vs[i].flags & VF_VEHICLE) != 0u;
+        tarp += k == CLOTH_TARP;
+        flowers += k == CLOTH_FLOWER;
+        hanging += k == CLOTH_LAUNDRY;
+        if ((vs[i].flags & VF_NO_SNOW) != 0u && vs[i].seed < 1.0f && !vehicle) highest = std::max(highest, vs[i].extra.x);
+        astray += vehicle != (k == CLOTH_TARP) || (vs[i].seed < 1.0f && (k == CLOTH_RUG || k == CLOTH_ROPE));
+    }
+    const float white = WhiteShare(garments, ClothDyeOf);
+    std::printf("spectest cloth: %zu garments (%.0f%% white), %zu lines, %zu rugs, lowest %.2f m; courtyard up to %.2f m, %zu vertices: %zu car cover, "
+                "%zu flower, %zu hanging\n", garments.size(), 100.0f * white, ropes, rugs, lowest, highest, courtyard, tarp, flowers, hanging);
+    Check(garments.size() > 100 && rugs > 0 && ropes > 0 && courtyard > 0, "cloth: the shipped scene hangs washing, lines and rugs");
+    Check(wrong == 0, "cloth: every facade garment, line and rug is read as what it was built as");
+    Check(unpaired == 0, "cloth: both faces of every sheet carry the same uv and seed");
+    Check(astray == 0, "cloth: courtyard cloth is never read as facade cloth, and only cars wear covers");
+    Check(highest < CLOTH_FACADE_Y - 0.03f && lowest > CLOTH_FACADE_Y + 0.03f, "cloth: CLOTH_FACADE_Y separates the two with 3 cm to spare");
+    Check(flowers > 0, "cloth: the monument's wreath keeps its red");
+    Check(white >= 0.5f, "cloth: at least half of the hung garments are white or off-white");
+    Check(RuleAlbedo(garments, ClothDyeOf), "cloth: the hung garments stay in the measured cotton range");
+    Check(RuleNeighbours(garments, ClothDyeOf), "cloth: no two garments side by side share a colour");
+}
+
+void CheckCloth()
+{
+    std::vector<Hung> all, wide, ulps;
+    for (int i = 0; i < 8000; ++i)
+    {
+        const float s = 0.849f * (static_cast<float>(i) + 0.5f) / 8000.0f;
+        all.push_back({s, 0.0f});
+        wide.push_back({s, 1.4f});
+    }
+    float s = 0.3f;
+    for (int i = 0; i < 2000; ++i) { ulps.push_back({s, 0.0f}); s = std::nextafter(s, 1.0f); }
+
+    Check(RuleRanges(sw::ClothKindOf), "cloth: every seed range and every explicit seed maps to its kind");
+    Check(!RuleRanges([](float seed, sw::uint f, float h, float up) { return sw::ClothKindOf(seed + 0.01f, f, h, up); }),
+          "cloth: planted mistake, ranges shifted by 0.01, is caught");
+    Check(RuleAlbedo(all, sw::ClothDyeOf) && RuleAlbedo(wide, sw::ClothDyeOf), "cloth: dyes and inks stay in the measured cotton range");
+    Check(!RuleAlbedo(all, [](float x, float w) { ClothDye d = sw::ClothDyeOf(x, w); if (d.white) d.ground = sw::ClScale(d.ground, 1.12f); return d; }),
+          "cloth: planted mistake, brighter than bleached cotton, is caught");
+    Check(WhiteShare(all, sw::ClothDyeOf) >= 0.5f, "cloth: at least half of all seeds are white or off-white");
+    Check(WhiteShare(wide, sw::ClothDyeOf) >= 0.85f, "cloth: sheets are nearly always white");
+    Check(WhiteShare(all, [](float x, float) { ClothDye d = sw::ClothDyeOf(x, 0.0f); if (sw::ClHash(x, 77u) < 0.4f) d.ground = {0.55f, 0.30f, 0.28f}; return d; }) < 0.5f,
+          "cloth: planted mistake, the old pink on every third piece, is caught");
+    Check(RuleNeighbours(all, sw::ClothDyeOf) && RuleNeighbours(ulps, sw::ClothDyeOf), "cloth: neighbouring seeds never share a colour");
+    Check(!RuleNeighbours(all, [](float x, float w) { return sw::ClothDyeOf(std::floor(x * 1000.0f) / 1000.0f, w); }),
+          "cloth: planted mistake, a seed rounded to three digits, is caught");
+    Check(RuleFilter(all, sw::ClothWeave), "cloth: a woven pattern fades to its own average with distance");
+    Check(!RuleFilter(all, [](ClothDye d, float u, float v, float, float, float l) { return sw::ClothWeave(d, u, v, 1e-4f, 1e-4f, l); }),
+          "cloth: planted mistake, an unfiltered stripe, is caught");
+    Check(RuleSoftEdges(all), "cloth: no stripe, check, band or rug border is sharper than the pixel");
+    Check(!RuleSoftEdges(all, 1e-4f), "cloth: planted mistake, edges drawn without the footprint, is caught");
+    // The rug fades to its own mean too, and stays a dark red.
+    for (float seed : {0.93f, 0.96f, 0.99f})
+    {
+        double r = 0, g = 0, c = 0;
+        constexpr int n = 240;
+        for (int a = 0; a < n; ++a)
+            for (int b = 0; b < n; ++b)
+            {
+                const float3 t = sw::ClothRug(seed, 0.96f * (a + 0.5f) / n, 0.68f * (b + 0.5f) / n, 0.0f, 0.0f, 1e-3f);
+                r += t.x; g += t.y; c += t.z;
+            }
+        r /= n * n; g /= n * n; c /= n * n;
+        const float3 far = sw::ClothRug(seed, 0.31f, 0.17f, 0.0f, 0.0f, 0.3f);
+        std::printf("spectest cloth: rug %.2f mean %.3f %.3f %.3f, far %.3f %.3f %.3f\n", seed, r, g, c, far.x, far.y, far.z);
+        Check(std::fabs(far.x - r) < 0.02 && std::fabs(far.y - g) < 0.02 && std::fabs(far.z - c) < 0.02 && r > 1.4 * g && r < 0.35,
+              "cloth: a rug's far colour is its near average, a deep red");
+    }
+    float last = -1.0f;
+    bool drains = true;
+    const ClothDye wet = [] { ClothDye d = sw::ClothDyeOf(0.4f, 0.0f); d.wet = 1.0f; return d; }();
+    for (int i = 0; i <= 40; ++i)
+    {
+        const float d = sw::ClothDamp(wet, 0.025f * static_cast<float>(i), 0.5f);
+        drains = drains && d >= last;
+        last = d;
+    }
+    Check(drains && last > 0.8f, "cloth: water only increases toward the hem");
+}
+
+void CheckClothShader(std::string_view life, std::string_view scene)
+{
+    Check(life.find("ClothKindOf(pin.seed,pin.flags,pin.extra.x,pin.Ng.y)") != std::string_view::npos &&
+          life.find("ClothWeave(d,") != std::string_view::npos && life.find("ClothRug(pin.seed,") != std::string_view::npos,
+          "cloth: the shader takes kinds, weave and rug from cloth_shared.h");
+    Check(scene.find("cloth=ShadeCloth(pin,albedo,rough,N);") != std::string_view::npos &&
+          scene.find("rad+=ClothThroughLight(pin,s,cloth,V,i.pos.xy);") != std::string_view::npos,
+          "cloth: the scene pass shades cloth and adds the light through it");
+}
+
 int main(int argc, char** argv)
 {
     if (argc != 1) return 2;
@@ -431,6 +694,13 @@ int main(int argc, char** argv)
     CheckShader(Compact(shader));
     CheckPpr(Compact(shader), Compact(weathering), Compact(scene));
     CheckFilm(Compact(weathering));
+    CheckCloth();
+    CheckClothShader(Compact(ReadShader(argv[0], "life.hlsli")), Compact(scene));
+    sw::Config cfg;
+    std::string error;
+    const fs::path cfgPath = FindSceneConfig(argv[0]);
+    if (cfg.Load(cfgPath.string(), &error)) CheckClothScene(cfg);
+    else Check(false, "cloth: data/scene.cfg loads");
     std::printf("spectest: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

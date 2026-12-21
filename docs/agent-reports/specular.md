@@ -357,6 +357,46 @@ The canopy's underside still carries a rain film it should not have: only the do
   averaged highlight instead of a sharp and a broad one; it breaks on chipped wet tiles seen close to a lamp. How did they:
   the disc was measured before it was touched; a lobe that falls to a fifth in half a degree could not come from the enamel.
 - **Reuse:** two shared expressions keep what you see directly and what you see in a reflection from drifting apart.
+## Cloth: washing, lines, rugs, refuse (2026-12-21, claude-2, branch `specular/cloth`)
+
+`ShadeCloth` was the coordinator's placeholder: one pink-beige per object. Now `src/shared/cloth_shared.h` says what a
+piece of cloth is and how it is dyed (compiled by HLSL and C++), and `shaders/life.hlsli` shades it.
+
+### References
+
+- White cotton: L* 84.9 as woven, 90.6 to 92.4 bleached (Table 3), which is Y 0.66 and 0.78 to 0.81. Strong for the
+  fabric (measured; 97 % cotton, 3 % spandex). [UVA-assisted bleaching of cotton/spandex](https://pmc.ncbi.nlm.nih.gov/articles/PMC8985145)
+- Whites were boiled with soda or soap against yellowing and a grey film, then blued in the last rinse. This sets the
+  three ends of the white range: blue-white, yellowed, greyed. Good for the practice, a guess for the amounts.
+  [Glavred](https://glavred.net/life/amp-nastoyashchee-nakazanie-a-ne-stirka-zachem-v-sssr-na-samom-dele-varili-i-podsinivali-bele-10771427.html),
+  [Russia Beyond on Soviet washing](https://www.rbth.com/history/333917-soviet-washing-laundry/amp) (bed linen, shirts, towels)
+- Bed linen dried on ropes between poles in the yard, near the carpet frame. Good.
+  [Gateway to Russia on the Soviet courtyard](https://www.gw2ru.com/lifestyle/234631-typical-soviet-courtyard)
+- Soviet workshop carpet, 1951: rows of octagonal Tekke guls, red ground, ivory, burgundy, navy and ochre, fine
+  borders. Good for the pattern and colours; it is a seller's listing, and the origin rests on its seal.
+  [Chairish](https://www.chairish.com/product/31228694/tekke-pattern-rug-1951-with-factory-seal)
+- **Not found:** a measured albedo for dyed household cotton, and a free photo of washing on a Soviet balcony. The dyed
+  colours, the 60 % white share and the waffle towels are judgement, not measurement.
+
+### What was built
+
+- `ClothKindOf`: laundry, rope, rug, refuse, tarpaulin, paper, painted, flower. Facade cloth follows the seed ranges;
+  it is the only `VF_NO_SNOW` cloth above 2.45 m (lowest facade garment 2.52 m, highest such courtyard cloth 2.32 m).
+  Car cloth goes by `VF_VEHICLE`. The wreath's seed search in `scenery_statue.cpp` still gets its red.
+- `ClothDyeOf` and `ClothWeave`: 60 % white or off-white, then washed-out blue, grey, navy, red, ochre, green, brown;
+  plain, stripe, check, towel bands, waffle; a stitched hem. Every pattern is box-filtered by the pixel footprint and
+  fades to its own average, because 4x MSAA cannot smooth an edge inside a triangle.
+- `ClothRug`: guls on madder red. With the rug's size it is centred and gets a lozenge border; without, the field runs on.
+- The cotton_jersey scan (set 20) gives the loops: normal, and shade around its own mean, so the dye sets the colour.
+- Washing is wetter toward the hem, per piece. Light passes through it: `ClothThroughLight` lights the far face with the
+  same `ShadeLit` turned round. This needed no new `Surface` field.
+- Cotton and pile no longer carry the glossy rain film that `ApplyWetness` puts on walls.
+
+## Ingenuity
+
+- **Reuse:** `src/shared/cloth_shared.h` (2026-12-21) is one palette and weave function of a seed and metres:
+  `ClothDyeOf` and `ClothWeave` dye the washing today and can dye the interior track's curtains, flags or upholstery,
+  and `ClothSeed(kind, u)` lets any generator say what its cloth is. From the lighting work, two shared expressions keep what you see directly and what you see in a reflection from drifting apart.
   `LightSeenTransmit` (`light_desc.h`) is "the radiance you see" of a lamp. The visible emitter uses it
   (`LightEmitterRadiance`, `scene.hlsl`, through `BulbEnvelopeProfile`, whose disc average is exactly that value), and
   so does every reflection of a point light: the GGX, coat and sheen lobes, the reflection cap, window panes through
@@ -366,7 +406,10 @@ The canopy's underside still carries a rain film it should not have: only the do
   projected reflection replaces it (#39 merged; the engine passes are in review). The puddle keeps a bulb as the
   analytic `LightSeenTransmit` lobe and the projection skips emitter-tagged pixels. So a bulb seen directly and in the
   water cannot disagree, and the sky the swap removes is exactly the sky it added: no energy gained or lost.
-- **Shortcut:** I avoided three shortcuts that fail up close or from another angle. One was making the brass
+- **Shortcut:** For cloth (2026-12-21) I avoided a texture per garment and a front-only sheet; both faces share their
+  uv, so stripes match through the cloth. Taken on purpose: courtyard cloth carries no kind yet, so `ClothKindOf` reads
+  it from height and slope, which breaks for the rug on the carpet frame (it is read as washing) until the contract
+  request lands. For lamps, I avoided three shortcuts that fail up close or from another angle. One was making the brass
   rougher or darker. That fixes one camera and breaks the material everywhere else. The second was a per-light
   "specular scale" knob, which Epic itself labels as not physical. The third was a tighter cap, which only moves the
   plateau. The shortcut I took on purpose: the shade's own glow is not a reflection source. It breaks for a mirror
@@ -378,7 +421,9 @@ The canopy's underside still carries a rain film it should not have: only the do
   reflection carries the fog of its own sightline rather than of the mirrored path, so it looks a little too clear.
   The emitter tag goes by `EmitterRadiance > 0`, so a switched-off lamp is a (dark) source and not an
   emitter, which is correct but untested on the GPU.
-- **How did they:** The approach was to measure before building. The 50× figure came from reading the light
+- **How did they:** For cloth: `spectest` hangs the shipped scene's own 327 garments on the CPU, reads each with the
+  shader's code and shows each rule a planted mistake it must refuse. A sheet glows with what lies behind it because its
+  far face is lit by the same `ShadeLit`. For lamps, the approach was to measure before building. The 50× figure came from reading the light
   contract, not from tuning. The fix is one multiplication by a value that already existed. In the specular view
   from one bulb, clipped arm and stem pixels went from 506 to 0, and from the second angle from 623 to 84. Every
   remaining pixel is a true mirror glint of a clipped bulb. Street-lamp reflections on wet paving are byte-identical,
