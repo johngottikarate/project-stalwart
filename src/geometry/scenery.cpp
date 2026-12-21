@@ -22,6 +22,8 @@
 #include "geometry/scenery.h"
 #include "geometry/scenery_parts.h"
 #include "geometry/street.h"
+#include "geometry/street_snow.h"
+#include "geometry/car_model.h"
 #include <cstdio>
 #include <functional>
 #include <unordered_map>
@@ -1182,7 +1184,10 @@ void BuildScenery(const Config& cfg, const std::vector<BlockInfo>& blocks, MeshB
     b.maxCell = 0.75f;
     BuildProps(cfg, site, b, scene);
     resetBuilder();
-    BuildCourtyardLife(cfg, site, b, scene, nullptr, cars);
+    std::vector<CarBuild> parked;   // the snow bake needs the parked cars even when the caller does not
+    BuildCourtyardLife(cfg, site, b, scene, nullptr, cars ? cars : &parked);
+    // The ground's snow from its causes, once everything on the ground exists (street_snow.h).
+    BakeGroundSnow(site, blocks, cars ? *cars : parked, v0, scene);
 
     // extra.x = height above ground; the ground sits at y = 0.
     for (size_t i = v0; i < scene.mesh.vertices.size(); ++i)
