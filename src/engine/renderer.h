@@ -146,6 +146,7 @@ private:
     ComPtr<ID3D12Resource> hdrMs_, depthMs_, aaGlow_;   // kSrvState between uses; null at one sample
     ComPtr<ID3D12PipelineState> psoAaResolve_, psoAaComposite_;
     ComPtr<ID3D12Resource> lampShadow_, lampShadowData_;  // six-face depth array and its LampShadowGPU
+    DirectX::XMFLOAT4X4 sunShadowFor_ = {};               // the sunViewProj the sun map holds; all zero = none yet
     bool lampShadowPending_ = false;                      // render the static faces before the next frame
     void RenderLampShadow();
     ComPtr<ID3D12Resource> bloom_[2];  // 1/4 and 1/16 size

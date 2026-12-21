@@ -1170,16 +1170,21 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     if (lampShadowPending_) RenderLampShadow();  // once: static lamp and geometry, outside the timed passes
 
     stamp();
-    // Pass 0: sun shadow map.
-    Transition(shadowMap_.Get(), kSrvState, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-    FlushBarriers();
-    list_->ClearDepthStencilView(shadowDsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
-    list_->OMSetRenderTargets(0, nullptr, FALSE, &shadowDsv);
-    const uint32_t sm = std::max(64u, desc_.shadowMapSize);
-    setViewport(sm, sm);
-    setPass(0);
-    if (indexCount_) list_->DrawIndexedInstanced(indexCount_, 1, 0, 0, 0);
-    Transition(shadowMap_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kSrvState);
+    // Pass 0: sun shadow map. The geometry is static, so the map stays valid until the sun moves (0.22 to 0.24 ms of
+    // every frame until 2026-12-21). Anything that starts to move must clear sunShadowFor_ or get its own map.
+    if (std::memcmp(&sunShadowFor_, &frame.sunViewProj, sizeof(sunShadowFor_)) != 0)
+    {
+        Transition(shadowMap_.Get(), kSrvState, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        FlushBarriers();
+        list_->ClearDepthStencilView(shadowDsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+        list_->OMSetRenderTargets(0, nullptr, FALSE, &shadowDsv);
+        const uint32_t sm = std::max(64u, desc_.shadowMapSize);
+        setViewport(sm, sm);
+        setPass(0);
+        if (indexCount_) list_->DrawIndexedInstanced(indexCount_, 1, 0, 0, 0);
+        Transition(shadowMap_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kSrvState);
+        sunShadowFor_ = frame.sunViewProj;
+    }
     stamp();
 
     // Pass 1: main scene into HDR.
