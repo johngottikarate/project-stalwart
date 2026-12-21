@@ -380,21 +380,7 @@ float ApplySnow(PixelIn pin, inout Surface s)
     // The snow itself, cropped per object; it fills the surface's own hollows and joints first.
     ScanFrame f = ScanUvFrame(pin.seed + 0.31, SCAN_ALL);
     SnowScan a = SnowSample(TEXSET_SNOW_02, f, xz, SNOW_MEAN_02);
-    if (roofBaked || roofLedge)
-    {
-        // snow_02's cracks and hollows repeat every tile, in its colour and in its relief (tilt 1.7x the average there),
-        // and read as a grid across a roof. Keep the scan's grain and drop everything broader than ~3 cm (its own mip 5,
-        // so at a distance, where the pixel's mip is coarser, nothing of the tile is left); the narrow cracks that
-        // survive are floored. The metre scale is the causes' and the sastrugi noise's.
-        float2 tuv = ScanApply(f, float2(xz.x, -xz.y) / SNOW_TILE);
-        Texture2D<float4> scan = TexSetMap(TEXSET_SNOW_02, TEXMAP_ALBEDO);
-        float mip = max(scan.CalculateLevelOfDetail(sWrap, tuv), 5.0);
-        a.alb /= max(scan.SampleLevel(sWrap, tuv, mip).rgb / SNOW_MEAN_02, 0.2);
-        float l = max(dot(a.alb, float3(0.2126, 0.7152, 0.0722)), 0.01);
-        a.alb = lerp(1.0, a.alb / l, saturate(l / 0.85)) * SnowScanSoftFloor(l);
-        float3 broad = ScanNormal(f, TexSetNormalDecode(TexSetMap(TEXSET_SNOW_02, TEXMAP_NORMAL).SampleLevel(sWrap, tuv, mip).rg));
-        a.n = normalize(float3(a.n.xy - broad.xy, a.n.z));
-    }
+    if (roofBaked || roofLedge) SnowScanDropTile(a, TEXSET_SNOW_02, SNOW_MEAN_02, f, xz);
     float snow = HeightBlend(SnowSurfaceHeight(pin), a.h, want, (roofBaked || roofLedge) ? 0.9 : 2.5);   // roofs-floors: a thin crust feathers out
     if (snow <= 0.0) return 0.0;
     float dn = SnowNoise(xz.x * 2.1 + 5.0, xz.y * 2.1, 0x15u);
