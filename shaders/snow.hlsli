@@ -177,6 +177,22 @@ SnowScan SnowSample(uint set, ScanFrame f, float2 uvMetres, float mean)
     return o;
 }
 
+// Drops what repeats with the tile. The scan's cracks and hollows are in its colour and in its relief (snow_02: tilt 1.7x
+// the average there), and read as a grid across a wide surface. Keeps the scan's grain and removes everything broader than
+// ~3 cm (its own mip 5, so at a distance, where the pixel's mip is coarser, nothing of the tile is left); the narrow
+// cracks that survive are floored. The metre scale is the caller's. Same set, mean, frame and metres as SnowSample's.
+void SnowScanDropTile(inout SnowScan a, uint set, float mean, ScanFrame f, float2 uvMetres)
+{
+    float2 tuv = ScanApply(f, float2(uvMetres.x, -uvMetres.y) / SNOW_TILE);
+    Texture2D<float4> scan = TexSetMap(set, TEXMAP_ALBEDO);
+    float mip = max(scan.CalculateLevelOfDetail(sWrap, tuv), 5.0);
+    a.alb /= max(scan.SampleLevel(sWrap, tuv, mip).rgb / mean, 0.2);
+    float l = max(dot(a.alb, float3(0.2126, 0.7152, 0.0722)), 0.01);
+    a.alb = lerp(1.0, a.alb / l, saturate(l / 0.85)) * SnowScanSoftFloor(l);
+    float3 broad = ScanNormal(f, TexSetNormalDecode(TexSetMap(set, TEXMAP_NORMAL).SampleLevel(sWrap, tuv, mip).rg));
+    a.n = normalize(float3(a.n.xy - broad.xy, a.n.z));
+}
+
 float3 SnowTangentNormal(PixelIn pin, float3 n, float strength)
 {
     float3 t = normalize(lerp(float3(0, 0, 1), n, strength));
