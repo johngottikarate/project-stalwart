@@ -624,6 +624,7 @@ private:
         return InFoot(x, z, 0.3f + m) || OnBuilt(x, z, m) || InRect(site_.square, x, z, 0.15f + m) || InRect(play_, x, z, m);
     }
 
+    int pavedLegs_ = 0;
     void Paved(size_t w)
     {
         const auto& wk = site_.walkways[w];
@@ -639,6 +640,9 @@ private:
             const float len = Length(d);
             if (len < 0.2f) continue;
             const V3 u = d * (1.0f / len), v{-u.z, 0, u.x};
+            // Beds overlap at bends and where walks cross: every leg of every walk lies 1 mm above the last, so one is on
+            // top (all stay under the slabs).
+            const float bedLift = p_.bedY + 0.001f * static_cast<float>(pavedLegs_++ % 8);
             const int rows = std::max(1, static_cast<int>(std::round(len / pitch)));
             const float pl = len / static_cast<float>(rows);
             for (int r = 0; r < rows; ++r)
@@ -649,7 +653,7 @@ private:
                 b_.material = MAT_DIRT;
                 b_.seed = Hash01(seedBase_, w, s, static_cast<uint64_t>(r));
                 const float hb = 0.5f * wk.width + 0.08f, hl = 0.5f * pl;
-                const V3 y{0, p_.bedY, 0};
+                const V3 y{0, bedLift, 0};
                 b_.Quad(rc - u * hl - v * hb + y, rc + u * hl - v * hb + y, rc + u * hl + v * hb + y, rc - u * hl + v * hb + y, {0, 1, 0});
                 b_.material = cast ? MAT_CONCRETE : MAT_PAVING;
                 for (int k = 0; k < across; ++k)

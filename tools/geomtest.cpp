@@ -207,12 +207,14 @@ struct Expect
     int entrances = 0;
     std::vector<BlockFoot> blocks;
     std::vector<geo::EntranceFrame> doorways; // every stair-tower entrance of every block (block_gen.h)
+    float coplanarAllowed = 0;                // m^2 of z-fighting overlap tolerated; none on the synthetic scene
 };
 
 Expect ExpectFromConfig(const Config& cfg)
 {
     Expect e;
     e.entrances = std::max(0, cfg.Int("block.main", "sections", 4));
+    e.coplanarAllowed = 1.75f;   // 1.71 left on 2026-12-21: hidden edges (skirting, floor slabs, soil behind kerbs) and one slab crossing. Only ever lower it.
     for (const std::string& sec : cfg.SectionsWithPrefix("block."))
     {
         float3 o = cfg.Vec3(sec, "origin", {0, 0, 0});
@@ -434,6 +436,159 @@ EntranceStats CheckEntrances(const SceneGeometry& g, const std::vector<geo::Entr
 // ------------------------------------------------------------------------------------------------
 // Validation
 // ------------------------------------------------------------------------------------------------
+// ------------------------------------------------------------------------------------------------
+// Coplanar overlap (z-fighting). Two opaque triangles that face the same way, lie in the same plane and overlap get
+// equal depth, so the GPU picks one or the other pixel by pixel: rows of one wall inside another (the hero window's
+// wall, found 2026-12-21 because a 64-frame average showed both). Pairs that shade alike (same material, seed and
+// texture position) are harmless and skipped.
+// ------------------------------------------------------------------------------------------------
+struct Overlap
+{
+    uint32_t triA = 0, triB = 0;   // triangle numbers (index / 3)
+    float area = 0;                // m^2
+    P3 at;                         // centre of the shared area
+    float gap = 0;                 // m between the two planes there
+};
+
+constexpr float kCoplanarGap = 2e-4f;       // closer than 0.2 mm counts as the same plane
+constexpr float kCoplanarMinArea = 4e-4f;   // 2 cm x 2 cm
+
+std::vector<Overlap> FindCoplanarOverlaps(const Mesh& m, float gap = kCoplanarGap)
+{
+    struct Tri
+    {
+        P3 p[3], n;
+        float d = 0;
+        int axis = 0;              // the axis dropped by the projection
+        float lo[2] = {}, hi[2] = {};
+        uint32_t id = 0;
+        int slab[2] = {};          // the plane distance in 2 cm steps, on two grids half a step apart
+    };
+    const auto pick = [](P3 v, int a) { return a == 0 ? v.x : a == 1 ? v.y : v.z; };
+    const auto flat = [&](P3 v, int axis, int k) { return pick(v, (axis + 1 + k) % 3); };
+    constexpr float kCell = 0.5f;
+
+    std::vector<Tri> tris;
+    std::unordered_map<uint64_t, std::vector<uint32_t>> cells[2];
+    for (size_t t = 0; t + 2 < m.indices.size(); t += 3)
+    {
+        if (std::max({m.indices[t], m.indices[t + 1], m.indices[t + 2]}) >= m.vertices.size()) continue;   // index_range has it
+        Tri tr;
+        for (int k = 0; k < 3; ++k) tr.p[k] = ToP(m.vertices[m.indices[t + k]].pos);
+        const P3 cr = Cross(tr.p[1] - tr.p[0], tr.p[2] - tr.p[0]);
+        if (!(0.5f * Len(cr) > kCoplanarMinArea) || !Finite(Len(cr))) continue;   // smaller than the smallest finding
+        tr.n = Norm(cr);
+        tr.d = Dot(tr.n, tr.p[0]);
+        const float ax = std::fabs(tr.n.x), ay = std::fabs(tr.n.y), az = std::fabs(tr.n.z);
+        tr.axis = ax >= ay && ax >= az ? 0 : ay >= az ? 1 : 2;
+        for (int k = 0; k < 2; ++k)
+        {
+            tr.lo[k] = std::min({flat(tr.p[0], tr.axis, k), flat(tr.p[1], tr.axis, k), flat(tr.p[2], tr.axis, k)});
+            tr.hi[k] = std::max({flat(tr.p[0], tr.axis, k), flat(tr.p[1], tr.axis, k), flat(tr.p[2], tr.axis, k)});
+            tr.slab[k] = static_cast<int>(std::floor(tr.d / 0.02f + 0.5f * static_cast<float>(k)));
+        }
+        tr.id = static_cast<uint32_t>(t / 3);
+        const uint32_t index = static_cast<uint32_t>(tris.size());
+        tris.push_back(tr);
+        const auto q = [](float v) { return static_cast<uint64_t>(static_cast<int64_t>(std::lround(v * 40.0f)) + 64) & 0x7Fu; };
+        for (int grid = 0; grid < 2; ++grid)
+            for (int u = static_cast<int>(std::floor(tr.lo[0] / kCell)); u <= static_cast<int>(std::floor(tr.hi[0] / kCell)); ++u)
+                for (int v = static_cast<int>(std::floor(tr.lo[1] / kCell)); v <= static_cast<int>(std::floor(tr.hi[1] / kCell)); ++v)
+                {
+                    const uint64_t key = q(tr.n.x) | q(tr.n.y) << 7 | q(tr.n.z) << 14 |
+                                         (static_cast<uint64_t>(tr.slab[grid] + 32768) & 0xFFFFu) << 21 |
+                                         (static_cast<uint64_t>(u + 1024) & 0x7FFu) << 37 | (static_cast<uint64_t>(v + 1024) & 0x7FFu) << 48;
+                    cells[grid][key].push_back(index);
+                }
+    }
+
+    std::vector<Overlap> found;
+    struct F2 { float x, y; };
+    const auto test = [&](const Tri& a, const Tri& b) {
+        if (Dot(a.n, b.n) < 0.9999f) return;
+        for (const P3& p : b.p)
+            if (std::fabs(Dot(a.n, p) - a.d) > 0.05f) return;
+        const Vertex &va = m.vertices[m.indices[size_t{a.id} * 3]], &vb = m.vertices[m.indices[size_t{b.id} * 3]];
+        // b clipped by a's three edges, in a's projection.
+        std::vector<F2> poly;
+        for (const P3& p : b.p) poly.push_back({flat(p, a.axis, 0), flat(p, a.axis, 1)});
+        F2 c[3];
+        for (int k = 0; k < 3; ++k) c[k] = {flat(a.p[k], a.axis, 0), flat(a.p[k], a.axis, 1)};
+        const float turn = (c[1].x - c[0].x) * (c[2].y - c[0].y) - (c[1].y - c[0].y) * (c[2].x - c[0].x) > 0 ? 1.0f : -1.0f;
+        for (int k = 0; k < 3 && !poly.empty(); ++k)
+        {
+            const F2 e0 = c[k], e1 = c[(k + 1) % 3];
+            const auto side = [&](F2 p) { return turn * ((e1.x - e0.x) * (p.y - e0.y) - (e1.y - e0.y) * (p.x - e0.x)); };
+            std::vector<F2> next;
+            for (size_t i = 0; i < poly.size(); ++i)
+            {
+                const F2 p = poly[i], o = poly[(i + 1) % poly.size()];
+                const float sp = side(p), so = side(o);
+                if (sp >= 0) next.push_back(p);
+                if ((sp > 0 && so < 0) || (sp < 0 && so > 0))
+                    next.push_back({p.x + (o.x - p.x) * sp / (sp - so), p.y + (o.y - p.y) * sp / (sp - so)});
+            }
+            poly.swap(next);
+        }
+        if (poly.size() < 3) return;
+        float area = 0;
+        F2 mid = {0, 0};
+        for (size_t i = 0; i < poly.size(); ++i)
+        {
+            const F2 p = poly[i], o = poly[(i + 1) % poly.size()];
+            area += 0.5f * ((p.x - poly[0].x) * (o.y - poly[0].y) - (o.x - poly[0].x) * (p.y - poly[0].y));
+            mid.x += p.x / static_cast<float>(poly.size());
+            mid.y += p.y / static_cast<float>(poly.size());
+        }
+        area = std::fabs(area) / std::max(0.3f, std::fabs(pick(a.n, a.axis)));
+        if (area < kCoplanarMinArea) return;
+        // Both planes' height over the middle of the shared area.
+        const auto height = [&](const Tri& t) {
+            const float nu = pick(t.n, (a.axis + 1) % 3), nv = pick(t.n, (a.axis + 2) % 3);
+            return (t.d - nu * mid.x - nv * mid.y) / pick(t.n, a.axis);
+        };
+        const float ha = height(a), hb = height(b);
+        if (std::fabs(ha - hb) * std::fabs(pick(a.n, a.axis)) > gap) return;
+        // Alike: the same material and seed, and the same texture position at the shared middle.
+        P3 at;
+        (a.axis == 0 ? at.x : a.axis == 1 ? at.y : at.z) = ha;
+        (a.axis == 0 ? at.y : a.axis == 1 ? at.z : at.x) = mid.x;
+        (a.axis == 0 ? at.z : a.axis == 1 ? at.x : at.y) = mid.y;
+        if (va.material == vb.material && va.seed == vb.seed)
+        {
+            const auto uvAt = [&](const Tri& t) {
+                const P3 e1 = t.p[1] - t.p[0], e2 = t.p[2] - t.p[0], w = at - t.p[0];
+                const float d11 = Dot(e1, e1), d12 = Dot(e1, e2), d22 = Dot(e2, e2), d1 = Dot(w, e1), d2 = Dot(w, e2);
+                const float det = d11 * d22 - d12 * d12;
+                const float s1 = (d22 * d1 - d12 * d2) / det, s2 = (d11 * d2 - d12 * d1) / det;
+                const float2 u0 = m.vertices[m.indices[size_t{t.id} * 3]].uv, u1 = m.vertices[m.indices[size_t{t.id} * 3 + 1]].uv,
+                             u2 = m.vertices[m.indices[size_t{t.id} * 3 + 2]].uv;
+                return F2{u0.x + s1 * (u1.x - u0.x) + s2 * (u2.x - u0.x), u0.y + s1 * (u1.y - u0.y) + s2 * (u2.y - u0.y)};
+            };
+            const F2 ua = uvAt(a), ub = uvAt(b);
+            if (std::fabs(ua.x - ub.x) < 1e-3f && std::fabs(ua.y - ub.y) < 1e-3f) return;
+        }
+        found.push_back({a.id, b.id, area, at, (ha - hb) * std::fabs(pick(a.n, a.axis))});
+    };
+    for (int grid = 0; grid < 2; ++grid)
+        for (const auto& [key, list] : cells[grid])
+            for (size_t i = 0; i < list.size(); ++i)
+                for (size_t j = i + 1; j < list.size(); ++j)
+                {
+                    const Tri &a = tris[list[i]], &b = tris[list[j]];
+                    if (grid == 1 && a.slab[0] == b.slab[0]) continue;   // the first grid had this pair
+                    // A pair shares many cells: only the one with the low corner of both boxes' overlap counts it.
+                    const float lu = std::max(a.lo[0], b.lo[0]), lv = std::max(a.lo[1], b.lo[1]);
+                    if (lu > std::min(a.hi[0], b.hi[0]) || lv > std::min(a.hi[1], b.hi[1])) continue;
+                    const uint64_t cu = static_cast<uint64_t>(static_cast<int>(std::floor(lu / kCell)) + 1024) & 0x7FFu;
+                    const uint64_t cv = static_cast<uint64_t>(static_cast<int>(std::floor(lv / kCell)) + 1024) & 0x7FFu;
+                    if ((key >> 37 & 0x7FFu) != cu || (key >> 48 & 0x7FFu) != cv) continue;
+                    test(a, b);
+                }
+    std::sort(found.begin(), found.end(), [](const Overlap& a, const Overlap& b) { return a.area > b.area; });
+    return found;
+}
+
 void Validate(const SceneGeometry& g, const Expect& e, Report& r)
 {
     const Mesh& m = g.mesh;
@@ -549,6 +704,25 @@ void Validate(const SceneGeometry& g, const Expect& e, Report& r)
     size_t unused = 0;
     for (size_t i = 0; i < nv; ++i) unused += used[i] ? 0 : 1;
     if (unused) r.Warn("unused_vertices", "%zu of %zu vertices are not referenced by any triangle", unused, nv);
+
+    // ---- z-fighting: total per pair of materials, largest first
+    {
+        const std::vector<Overlap> overlaps = FindCoplanarOverlaps(m);
+        std::unordered_map<std::string, float> sums;
+        float total = 0;
+        for (const Overlap& o : overlaps) total += o.area;
+        for (const Overlap& o : overlaps)
+        {
+            const Vertex &a = m.vertices[m.indices[size_t{o.triA} * 3]], &b = m.vertices[m.indices[size_t{o.triB} * 3]];
+            sums[Fmt("%u/%u", std::min(a.material, b.material), std::max(a.material, b.material))] += o.area;
+            if (total <= e.coplanarAllowed) continue;
+            r.Fail("coplanar", "%.4f m^2 of material %u (seed %.3f) and %u (seed %.3f) in one plane at %s, facing %s", o.area,
+                   a.material, a.seed, b.material, b.seed, FmtP(ToF3(o.at)).c_str(), FmtP(a.normal).c_str());
+        }
+        for (const auto& [name, area] : sums)
+            if (area > 0.02f) std::printf("  coplanar materials %s: %.3f m^2\n", name.c_str(), area);
+        std::printf("  coplanar total: %.3f m^2 in %zu pairs (allowed %.2f)\n", total, overlaps.size(), e.coplanarAllowed);
+    }
 
     // ---- hero window: exactly one window carries VF_HERO glass
     std::vector<Pane> panes = FindPanes(m);
@@ -1360,6 +1534,18 @@ int SelfTest(bool preview, const fs::path& outDir)
              P3 t = Norm(ToP(v.tangent) + ToP(v.normal) * 0.1f);
              v.tangent = ToF3(t);
          }},
+        {"coplanar", "a second wall in the plane of the first, with its own seed",
+         [](SceneGeometry& g) {
+             uint32_t copy[3];
+             for (int k = 0; k < 3; ++k)
+             {
+                 Vertex v = g.mesh.vertices[g.mesh.indices[k]];
+                 v.seed += 0.25f;
+                 copy[k] = static_cast<uint32_t>(g.mesh.vertices.size());
+                 g.mesh.vertices.push_back(v);
+             }
+             g.mesh.indices.insert(g.mesh.indices.end(), copy, copy + 3);
+         }},
         {"winding", "one triangle wound backwards", [](SceneGeometry& g) { std::swap(g.mesh.indices[7], g.mesh.indices[8]); }},
         {"degenerate", "a triangle with two equal corners", [](SceneGeometry& g) { g.mesh.indices[11] = g.mesh.indices[10]; }},
         {"degenerate", "a sliver triangle", [](SceneGeometry& g) {
@@ -1558,7 +1744,7 @@ fs::path FindRoot()
 
 void Usage()
 {
-    std::printf("geomtest [--selftest] [--no-preview] [--obj <path>] [--out <dir>]\n"
+    std::printf("geomtest [--selftest] [--no-preview] [--obj <path>] [--out <dir>] [--coplanar <file> [--coplanar-gap <mm>]]\n"
                 "  (no option)   build the scene with sw::BuildScene, print stats, validate, write previews\n"
                 "  --selftest    validators and rasteriser on a synthetic scene (no geometry track needed)\n"
                 "  --no-preview  skip the BMP previews\n"
@@ -1573,6 +1759,8 @@ int main(int argc, char** argv)
 {
     bool selftest = false, preview = true;
     std::string objPath, outDir;
+    fs::path coplanarFile;
+    float coplanarGapMm = 1.0f;
     for (int i = 1; i < argc; ++i)
     {
         std::string a = argv[i];
@@ -1580,6 +1768,8 @@ int main(int argc, char** argv)
         else if (a == "--no-preview") preview = false;
         else if (a == "--obj" && i + 1 < argc) objPath = argv[++i];
         else if (a == "--out" && i + 1 < argc) outDir = argv[++i];
+        else if (a == "--coplanar" && i + 1 < argc) coplanarFile = argv[++i];
+        else if (a == "--coplanar-gap" && i + 1 < argc) coplanarGapMm = std::strtof(argv[++i], nullptr);
         else if (a == "--help" || a == "-h") return Usage(), 0;
         else
         {
@@ -1630,6 +1820,19 @@ int main(int argc, char** argv)
 
     std::printf("\nValidation:\n");
     Report r;
+    if (!coplanarFile.empty())
+        if (FILE* f = nullptr; _wfopen_s(&f, coplanarFile.wstring().c_str(), L"w") == 0 && f)
+        {   // every near-coplanar pair within --coplanar-gap, largest first, to trace a flicker to its two surfaces
+            const Mesh& m = g.mesh;
+            std::fprintf(f, "area_m2 gap_mm matA matB seedA seedB x y z nx ny nz flagsA flagsB\n");
+            for (const Overlap& o : FindCoplanarOverlaps(m, coplanarGapMm * 1e-3f))
+            {
+                const Vertex &a = m.vertices[m.indices[size_t{o.triA} * 3]], &b = m.vertices[m.indices[size_t{o.triB} * 3]];
+                std::fprintf(f, "%.4f %.3f %u %u %.4f %.4f %.3f %.3f %.3f %.2f %.2f %.2f %x %x\n", o.area, o.gap * 1e3f, a.material,
+                             b.material, a.seed, b.seed, o.at.x, o.at.y, o.at.z, a.normal.x, a.normal.y, a.normal.z, a.flags, b.flags);
+            }
+            std::fclose(f);
+        }
     Validate(g, ExpectFromConfig(cfg), r);
     r.Print();
 

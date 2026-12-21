@@ -81,3 +81,4 @@ Newest last. One line per finished task: date (CT) · account · role or track �
 - 2026-12-21 3:19 AM CT · codex · engine · WARP startup smoke and shared transparent shader, four hardware views byte-identical, transparent medians tied or faster, local CI smoke 49.888 s, hosted run pending · `engine/warp-smoke`, `docs/agent-reports/engine.md`
 - 2026-12-21 2:35 PM CT · claude-2 · coordinator · agent board with four signs of life (never "stalled"); resume prints digests (about 80 KB of notes to 25 KB) and failed pull requests · this PR
 - 2026-12-21 2:50 PM CT · claude-2 · coordinator · `gpu_lock.py cpu`: builds and tests wait for a timing, a timing waits for builds already running; two heavy jobs at a time, no stdin · this PR
+- 2026-12-21 3:42 PM CT · claude-2 · coordinator · test suite runs three at a time (170 s to 70 s); `texqa.py` follows shader-picked scans; `geomtest` coplanar check, kerbs and walks no longer share planes (9.7 to 1.7 m2) · this PR

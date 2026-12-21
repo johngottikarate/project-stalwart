@@ -244,7 +244,8 @@ private:
     void Stone(V3 p0, V3 p1, V3 lawn, int type, bool allowDamage)
     {
         const float w = type == 0 ? kRoadCurbW : kGardenCurbW, H = type == 0 ? kRoadCurbH : kGardenCurbH;
-        const V3 off = lawn * (0.5f * w);
+        // A garden curb stands 3 mm proud of the plan line: the verge's soil face lies exactly on it, and the two flickered.
+        const V3 off = lawn * (0.5f * w - (type == 0 ? 0.0f : 0.003f));
         V3 a = p0 + off, c = p1 + off;
         a.y = P_.CurbTopY(a.x, a.z, type);
         c.y = P_.CurbTopY(c.x, c.z, type);
