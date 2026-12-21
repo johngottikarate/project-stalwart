@@ -471,6 +471,33 @@ int main()
             Check(eFlat > 0.0015f, "selftest roof sump: a flat membrane passed");
             Check(sumpDetail > 0 && eDet <= 0.0f, "roof sump: a lap or patch floats over the dish or sinks into it");
             Check(eLift > 0.0f, "selftest roof sump: details left at the roof's plane passed");
+            // the turned-up membrane (parapet and apron upstands, cants) keeps the scan's scale: on every steep
+            // triangle the uv area matches the surface area (uv in metres). The mutation maps uv = (x, z) as the roof
+            // does, which collapses up a vertical face (the round-9 streaks).
+            auto uvScale = [&](const Mesh& m, bool plan) {
+                float lo = 1e9f, hi = 0.0f;
+                for (size_t t = 0; t + 2 < m.indices.size(); t += 3)
+                {
+                    const Vertex& A = m.vertices[m.indices[t]];
+                    const Vertex& B = m.vertices[m.indices[t + 1]];
+                    const Vertex& C = m.vertices[m.indices[t + 2]];
+                    if (A.material != MAT_ROOF || std::fabs(A.normal.y) > 0.8f) continue;
+                    const V3 pa{A.pos.x, A.pos.y, A.pos.z}, pb{B.pos.x, B.pos.y, B.pos.z}, pc{C.pos.x, C.pos.y, C.pos.z};
+                    const float area = Length(Cross(pb - pa, pc - pa));
+                    if (area < 1e-6f) continue;
+                    auto U = [&](const Vertex& v) { return plan ? V3{v.pos.x, 0, v.pos.z} : V3{v.uv.x, 0, v.uv.y}; };
+                    const float uvArea = Length(Cross(U(B) - U(A), U(C) - U(A)));
+                    lo = std::min(lo, uvArea / area);
+                    hi = std::max(hi, uvArea / area);
+                }
+                return std::make_pair(lo, hi);
+            };
+            const auto [sLo, sHi] = uvScale(dm, false);
+            const auto [pLo, pHi] = uvScale(dm, true);
+            std::printf("  roof upstands: uv / surface area %.2f-%.2f (plan uv: %.2f-%.2f)\n", sLo, sHi, pLo, pHi);
+            // the cant unfolds 0.14 m of slope onto 0.2 m of plan (x1.41); vertical faces map 1:1
+            Check(sLo > 0.9f && sHi < 1.5f, "roof upstands: the scan streaks or stretches up a turned-up face");
+            Check(pLo < 0.5f, "selftest roof upstands: plan uv (x, z) on vertical faces passed");
         }
         const float eExact = bandError(false), eGrid = bandError(true);
         std::printf("  roof band: per-pixel error %.4f, whole-depth-baked error %.4f (relative depth)\n", eExact, eGrid);

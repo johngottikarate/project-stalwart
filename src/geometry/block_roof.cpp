@@ -738,10 +738,24 @@ void BuildRoofMembrane(MeshBuilder& b, const RoofSite& r, bool fanHanging)
 namespace {
 
 // A MAT_ROOF vertex carrying the snow terms at roof-local (x, z), as the membrane's (BuildRoofMembrane).
+// Where a detail point maps on the roof plane: the turned-up membrane unfolded flat, as the sheet was laid before it
+// was dressed up the cant and the face. A point h above the membrane on a face whose outward (roof-side) direction is
+// d maps to (x, z) - h d, so the scan runs on unbroken over the fold instead of streaking up a vertical face (uv =
+// (x, z) is constant up it), and the shader's per-pixel parapet terms still read a roof-plane position.
+struct RoofUV { float u, v; };
+RoofUV RoofUnfold(const RoofSite& r, V3 p, V3 n)
+{
+    const float hl = std::sqrt(n.x * n.x + n.z * n.z);
+    if (hl < 0.3f) return {p.x, p.z};   // laps and patches lie flat: their few millimetres need no unfolding
+    const float h = p.y - r.y;
+    return {p.x - h * n.x / hl, p.z - h * n.z / hl};
+}
+
 uint32_t RoofVert(MeshBuilder& b, const RoofSite& r, V3 p, V3 n, V3 T, V3 B)
 {
+    const RoofUV uv = RoofUnfold(r, p, n);
     p.y -= RoofSumpDip(r, p.x, p.z);   // details lie on the membrane, sump included
-    const uint32_t id = b.EmitUV(p, n, T, B, p.x, p.z);
+    const uint32_t id = b.EmitUV(p, n, T, B, uv.u, uv.v);
     const RoofSnowCauses c = RoofCausesAt(r, p.x, p.z);
     Vertex& v = b.mesh().vertices[id];
     v.panelPos = {c.bakedShelter, c.keep};
@@ -756,7 +770,19 @@ void RoofQuad(MeshBuilder& b, const RoofSite& r, V3 p0, V3 p1, V3 p2, V3 p3, V3 
 {
     if (Dot(Cross(p1 - p0, p3 - p0), want) < 0.0f) { std::swap(p1, p3); }
     const V3 n = Normalize(Cross(p1 - p0, p3 - p0));
-    const V3 T = Normalize(p1 - p0), B = Normalize(Cross(n, T));
+    // the tangent frame of the unfolded mapping: T = dP/du, B = dP/dv, solved on the triangle (p0, p1, p3)
+    const RoofUV a0 = RoofUnfold(r, p0, n), a1 = RoofUnfold(r, p1, n), a3 = RoofUnfold(r, p3, n);
+    const V3 e1 = p1 - p0, e2 = p3 - p0;
+    const float du1 = a1.u - a0.u, dv1 = a1.v - a0.v, du2 = a3.u - a0.u, dv2 = a3.v - a0.v;
+    const float det = du1 * dv2 - du2 * dv1;
+    V3 T = Normalize(e1), B = Normalize(Cross(n, T));
+    if (std::fabs(det) > 1e-8f)
+    {
+        const V3 tu = (e1 * dv2 - e2 * dv1) * (1.0f / det), tv = (e2 * du1 - e1 * du2) * (1.0f / det);
+        T = Normalize(tu - n * Dot(n, tu));
+        B = Cross(n, T);
+        if (Dot(B, tv) < 0.0f) B = B * -1.0f;
+    }
     const uint32_t i0 = RoofVert(b, r, p0, n, T, B), i1 = RoofVert(b, r, p1, n, T, B);
     const uint32_t i2 = RoofVert(b, r, p2, n, T, B), i3 = RoofVert(b, r, p3, n, T, B);
     b.Tri(i0, i1, i2, p0, p1, p2, n);
