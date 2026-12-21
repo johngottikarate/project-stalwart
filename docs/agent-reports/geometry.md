@@ -326,12 +326,33 @@ a steep first hit counts as ground when it lies within a few cm of the walkable 
   - geomtest against origin/main bb0687b (steps landed), 3 interleaved runs: blocks 789.9k verts / 544.8k tris ->
     829.4k / 594.7k (+39k verts, +50k tris); BuildScene base 8459 / 9090 / 8657 ms, roof 9246 / 8857 / 8896 ms
     (median +0.24 s, budget +0.5 s).
-  - Not done: GPU timing (step 4 below).
+- **Round 9c (891696e):** the plain Gaussian melt (9a, 6.0 % bare) never bared a stack's base and its side tails
+  cancelled the scour band; a flat-topped melt exp(-(d/0.5)^4/2) and a compact smoothstep shoulder give 10.5 % bare
+  from above (round 6: 12.9 %). Sheets: `review/shading/sidebyside/roofs/roof9c/sheet_roof_top.png` (Norilsk),
+  `sheet_roof_from_above.png` (St Petersburg).
+- **GPU, main bb0687b vs 9c** (perfab, 1600x900, 5 interleaved runs, median of paired deltas): roof_from_above
+  +0.155 ms, roof_top +0.087, qa_gothic_canopy_top +0.005, entrance_approach +0.058, street_overview +0.064 (budget
+  +0.3 ms). Not timed: street_porch, qa_entrance_door, qa_porch_side (no roof in frame).
+- **Step 3b (fd794ba):** drain sumps (20 mm cosine dish, r 0.75 m, SP 17.13330.2017 5.1.25) with a cast-iron
+  clamping ring and ten-rib dome grate (Zurn P100 dome 12.5 x 4.25 in,
+  https://www.zoro.com/zurn-cast-iron-roof-drain-dome-p100-dome-ci/i/G4437395/ ; Josam 21508, a 4.6 in dome on a
+  15.25 in body,
+  https://www.webstaurantstore.com/josam-21508-z-22-15-1-4-cast-iron-roof-drain-with-cast-iron-dome-grate-and-8-no-hub-outlet/83821508Z22.html
+  ; no Soviet funnel drawing found, so the size is the type's, not a GOST's); membrane aprons up stacks and the machine
+  room (5.1.19-5.1.20); the exit door on a 0.3 m sill block with a step. rooftest 38/38 (sump depth, dish within
+  0.7 mm, details on the dish, each with a mutation). Blocks 619.9k tris (+75k on main).
+- **Upstand uv (f9dcc9a):** detail vertices took uv = roof-local (x, z), constant up a vertical face, so parapet and
+  apron upstands streaked. The turned-up membrane is now unfolded onto the roof plane ((x, z) - h d, d the face's
+  roof-side direction) with the tangent frame solved from that mapping; rooftest 40/40 (uv / surface area 1.00-1.41
+  on steep MAT_ROOF triangles, plan uv as mutation 0.00). Sheets: `review/shading/sidebyside/roofs/roof3b/`.
+- **GPU, main vs 3b** (5 runs): roof_from_above +0.085, rf_drain +0.096, rf_stack -0.180, roof_top +0.666,
+  street_overview +0.375 ms. NOT a valid result: the GPU was not idle (perfab waited twice), roof_top ranged
+  1.43-3.36 ms on 3b and 1.32-3.58 on main. Re-timing roof_top and street_overview with 7 runs.
 
 ### Restart point
 1. Done 2026-12-21 (see Verification above).
 2. Stage rf-roof9, render (scratchpad `roof0.sh` with V=rf-roof9 O=roof9), bare.py, then the roof_top sheet beside
    `review/shading/refphotos/norilsk_canopy_snow_drift.jpg` (claude-2 asked for it).
-3. Step 3b: drain sump (15-20 mm, r 0.5-1 m, at least 0.6 m from parapets: 5.1.25), flanged steel sleeves on the
-   stacks (5.1.19), the exit's raised threshold.
-4. GPU timing: roof_from_above, roof_top and the porch views.
+3. Step 3b done (fd794ba); its renders and look-gate sheet pending (views rf_drain, rf_stack, rf_exit, staged in
+   review/perf/variants/rf-roof3b only).
+4. GPU timing done for 9c; re-time after 3b with the close views added.
