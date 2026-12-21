@@ -163,6 +163,18 @@ void TestPanelWalls(const Config& cfg, const fs::path& assetRoot, bool requireAs
             }
     }
     if (links == 0) Fail("no generated window or loggia neighbour pairs");
+    // One scan width to the side or one up is the same spot of the scan: it must be on the panel's other crop.
+    for (const float wobble : {-1.0f, 0.0f, 1.0f})
+        for (float u = 0; u <= 3.0f; u += 0.05f)
+            for (float v = 0; v <= 2.8f; v += 0.05f)
+            {
+                const float here = PanelSecondCrop(u, v, 3.0f, 2.8f, wobble);
+                const bool side = u + PANEL_SKIN_M <= 3.0f &&
+                                  std::fabs(PanelSecondCrop(u + PANEL_SKIN_M, v, 3.0f, 2.8f, wobble) - here) < 0.99f && here * (1 - here) == 0;
+                const bool up = v + PANEL_SKIN_M <= 2.8f &&
+                                std::fabs(PanelSecondCrop(u, v + PANEL_SKIN_M, 3.0f, 2.8f, wobble) - here) < 0.99f && here * (1 - here) == 0;
+                if (side || up) { Fail("a wall panel shows one crop of its skin twice"); u = v = 9.0f; }
+            }
     for (int i = 0; i < 256; ++i)
     {
         const float seed = static_cast<float>(i) / 256.0f;

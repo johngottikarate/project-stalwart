@@ -35,6 +35,18 @@ WALL_FN float PanelScanContrast(uint set)
     return set == TEXSET_PRECONCRETE ? 0.74f : 0.84f;
 }
 
+// The skin scan is 2.2 m wide and a panel 3.0 x 2.8 m, so one crop shows the same bolt holes twice in a panel. Two crops
+// lie in a 2 x 2 checkerboard over it: a step of one scan width or height always lands on the other crop. Returns the
+// second crop's share; u, v in metres from the panel's lower left corner, wobble (-1..1) keeps the seam off a ruler line.
+#define PANEL_SKIN_M 2.2f
+#define PANEL_SEAM_M 0.12f   // half the width over which the crops cross
+WALL_FN float PanelSecondCrop(float u, float v, float width, float height, float wobble)
+{
+    float x = TexSat((u - 0.5f * width + 0.10f * wobble) / (2.0f * PANEL_SEAM_M) + 0.5f);
+    float y = TexSat((v - 0.5f * height - 0.10f * wobble) / (2.0f * PANEL_SEAM_M) + 0.5f);
+    return x + y - 2.0f * x * y;
+}
+
 WALL_FN ScanFrame PanelScanFrame(float seed, float across, float base, float width, float height)
 {
     ScanFrame frame = ScanUvFrame(seed, SCAN_UPRIGHT);
@@ -214,6 +226,20 @@ float2 FacadeScanDelta(ScanFrame frame, float2 delta)
     return ScanApply(frame, delta) - float2(frame.ox, frame.oy);
 }
 
+// The panel's two scans at one place: the cast skin (set 9) and the crushed-stone facing under it (set 3).
+struct PanelLayer { float3 skin, agg, skinN, aggN; float skinH, aggH; };
+PanelLayer SamplePanelLayer(ScanFrame frame, float2 skinUv, float2 sdx, float2 sdy, float2 aggUv, float2 adx, float2 ady)
+{
+    PanelLayer l;
+    l.skin = TexSetMap(TEXSET_CONCRETE_006, TEXMAP_ALBEDO).SampleGrad(sWrap, skinUv, sdx, sdy).rgb;
+    l.skinH = TexSetMap(TEXSET_CONCRETE_006, TEXMAP_HEIGHT).SampleGrad(sWrap, skinUv, sdx, sdy).r;
+    l.skinN = ScanNormal(frame, TexSetNormalMapGrad(TEXSET_CONCRETE_006, skinUv, sdx, sdy));
+    l.agg = TexSetMap(TEXSET_ASPHALT, TEXMAP_ALBEDO).SampleGrad(sWrap, aggUv, adx, ady).rgb;
+    l.aggH = TexSetMap(TEXSET_ASPHALT, TEXMAP_ARM).SampleGrad(sWrap, aggUv, adx, ady).r;   // no disp: AO as height
+    l.aggN = ScanNormal(frame, TexSetNormalMapGrad(TEXSET_ASPHALT, aggUv, adx, ady));
+    return l;
+}
+
 void ShadePanelScan(inout PixelIn pin, uint set, float tileMeters, out float3 alb, out float3 normal, out float3 arm)
 {
     float across = dot(pin.wpos, pin.T) - pin.panelPos.x;
@@ -263,16 +289,31 @@ void ShadePanelScan(inout PixelIn pin, uint set, float tileMeters, out float3 al
         // Each panel its own crop of both scans (a seeded offset on top of the frame), so set 9's one long crack
         // cannot line up on neighbouring panels.
         float2 own = float2(PanelExposure(pin.seed + 0.37), PanelExposure(pin.seed + 0.53)) * 7.0;
-        float2 skinUv = ScanApply(frame, surfaceUv * (2.71 / 2.2) + own);
+        float2 skinUv = ScanApply(frame, surfaceUv * (2.71 / PANEL_SKIN_M) + own);
         float2 aggUv = ScanApply(frame, surfaceUv * (2.71 / 1.4) + own.yx);
-        float2 sdx = uvDx * (2.71 / 2.2), sdy = uvDy * (2.71 / 2.2);
+        float2 sdx = uvDx * (2.71 / PANEL_SKIN_M), sdy = uvDy * (2.71 / PANEL_SKIN_M);
         float2 adx = uvDx * (2.71 / 1.4), ady = uvDy * (2.71 / 1.4);
-        float3 skin = TexSetMap(TEXSET_CONCRETE_006, TEXMAP_ALBEDO).SampleGrad(sWrap, skinUv, sdx, sdy).rgb;
+        float second = PanelSecondCrop(pin.panelPos.x, pin.panelPos.y, pin.panelSize.x, pin.panelSize.y,
+                                       2.0 * VNoise(pin.panelPos * 3.1 + pin.seed * 61.0) - 1.0);
+        float2 step2 = float2(0.41, 0.37) + 0.2 * own / 7.0;   // the second crop's shift, in scan widths, per panel
+        PanelLayer lay = SamplePanelLayer(frame, skinUv + (second >= 1.0 ? step2 : 0.0), sdx, sdy,
+                                          aggUv + (second >= 1.0 ? step2.yx : 0.0), adx, ady);
+        [branch] if (second > 0.0 && second < 1.0)
+        {
+            // Across the seam the higher skin wins, so a crack ends at a ridge and no two cracks show through each other.
+            PanelLayer other = SamplePanelLayer(frame, skinUv + step2, sdx, sdy, aggUv + step2.yx, adx, ady);
+            float w = HeightBlend(lay.skinH, other.skinH, second, 2.0);
+            lay.skin = lerp(lay.skin, other.skin, w);
+            lay.agg = lerp(lay.agg, other.agg, w);
+            lay.skinH = lerp(lay.skinH, other.skinH, w);
+            lay.aggH = lerp(lay.aggH, other.aggH, w);
+            lay.skinN = lerp(lay.skinN, other.skinN, w);
+            lay.aggN = lerp(lay.aggN, other.aggN, w);
+        }
+        float3 skin = lay.skin, agg = lay.agg, skinN = lay.skinN, aggN = lay.aggN;
+        float skinH = lay.skinH, aggH = lay.aggH;
         float3 skinMean = TexSetMap(TEXSET_CONCRETE_006, TEXMAP_ALBEDO).SampleLevel(sWrap, skinUv, 16.0).rgb;
-        float3 agg = TexSetMap(TEXSET_ASPHALT, TEXMAP_ALBEDO).SampleGrad(sWrap, aggUv, adx, ady).rgb;
         float3 aggMean = TexSetMap(TEXSET_ASPHALT, TEXMAP_ALBEDO).SampleLevel(sWrap, aggUv, 16.0).rgb;
-        float skinH = TexSetMap(TEXSET_CONCRETE_006, TEXMAP_HEIGHT).SampleGrad(sWrap, skinUv, sdx, sdy).r;
-        float aggH = TexSetMap(TEXSET_ASPHALT, TEXMAP_ARM).SampleGrad(sWrap, aggUv, adx, ady).r;   // no disp: AO as height
         float3 lw = float3(0.218, 0.714, 0.068);
         float gSkin = dot(skin, lw) / max(dot(skinMean, lw), 1e-3);
         float gAgg = dot(agg, lw) / max(dot(aggMean, lw), 1e-3);
@@ -285,8 +326,6 @@ void ShadePanelScan(inout PixelIn pin, uint set, float tileMeters, out float3 al
         float gFacing = lerp(1.0, gAgg, 0.55) * 1.02;
         float gSkinC = lerp(1.0, gSkin, 0.8);
         grain = lerp(gSkinC, gFacing, facing);
-        float3 skinN = ScanNormal(frame, TexSetNormalMapGrad(TEXSET_CONCRETE_006, skinUv, sdx, sdy));
-        float3 aggN = ScanNormal(frame, TexSetNormalMapGrad(TEXSET_ASPHALT, aggUv, adx, ady));
         // The facing is relief, not only colour: its stones (4-8 mm at this scale) catch a low sun. The two slopes
         // add (the skin sits on the stones), the stones' weighted by how much of them shows.
         normal = normalize(float3(skinN.xy * (1.0 - 0.5 * facing) + aggN.xy * lerp(0.45, 1.1, facing), skinN.z));
