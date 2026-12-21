@@ -96,7 +96,24 @@ def resolve_agent(explicit="", strict=False):
     return ""
 
 
+def coordinator_account(root):
+    """The account coordinating now: the Owner of handoff/live/TASK-coordinator.md while it is not done or paused."""
+    try:
+        text = (pathlib.Path(root) / "handoff" / "live" / "TASK-coordinator.md").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    owner = re.search(r"^Owner:\s*(\S+)", text, re.M)
+    state = re.search(r"^Status:\s*(\w+)", text, re.M)
+    if not owner or (state and state.group(1).lower() in ("done", "paused")):
+        return ""
+    return owner.group(1).lower()
+
+
 def send(root, to, sender, text):
+    # A message to the coordinating account goes where the coordinator listens (2026-12-21: claude-3's ground-snow
+    # contract went to "claude-2" while claude-2's wait read "coordinator", and sat unseen for 20 minutes).
+    if to != "coordinator" and to == coordinator_account(root):
+        to = "coordinator"
     if to not in AGENTS:
         raise SystemExit(f"inbox: unknown agent {to!r} (one of {', '.join(AGENTS)})")
     if sender not in SENDERS:
@@ -289,6 +306,19 @@ def selftest():
         later.join()
         check("wait wakes on a new message", "Arrived later" in got and time.monotonic() - t0 < 3.0)
         check("wait files it as read", unread(root, "claude-1") == [])
+        # the coordinating account's own name reaches the coordinator's inbox; a paused task stops the routing
+        (live / "TASK-coordinator.md").write_text("# Coord\n\nStatus: active\nOwner: claude-2 (coordinator)\n", encoding="utf-8")
+        p = send(root, "claude-2", "claude-3", "Contract proposal.")
+        check("a message to the coordinating account lands in the coordinator inbox",
+              p.parent.name == "coordinator" and "Contract proposal" in wait(root, "coordinator", timeout_min=0.01, poll_s=0.05))
+        (live / "TASK-coordinator.md").write_text("# Coord\n\nStatus: paused\nOwner: claude-2 (coordinator)\n", encoding="utf-8")
+        check("mutation: a paused coordinator task does not route", send(root, "claude-2", "claude-3", "x").parent.name == "claude-2")
+        # Cyrillic through stdin, with a non-UTF-8 console code page
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+        r = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "--root", str(root), "send", "--to", "codex",
+                            "--from", "claude-2"], input="теплотрасса — сугроб".encode("utf-8"), capture_output=True, env=env)
+        got = take(root, "codex")
+        check("Cyrillic on stdin arrives intact", r.returncode == 0 and "теплотрасса — сугроб" in got)
         for bad in (("nobody", "claude-2", "x"), ("codex", "stranger", "x"), ("codex", "claude-2", "  ")):
             try:
                 send(root, *bad)
@@ -297,6 +327,12 @@ def selftest():
                 pass
     print(f"inbox selftest: {'pass' if not fails else 'FAIL: ' + '; '.join(fails)}")
     return 1 if fails else 0
+
+
+def read_stdin():
+    """stdin as UTF-8 whatever the console's code page: under -I on Windows sys.stdin decodes cp1252, and a message
+    with Cyrillic in it (2026-12-21) became lone surrogates that write_text refused."""
+    return sys.stdin.buffer.read().decode("utf-8", errors="replace")
 
 
 def utf8_stdout():
@@ -338,7 +374,7 @@ def main():
         sender = a.sender or resolve_agent()
         if not sender:
             raise SystemExit("inbox: say who is sending (--from codex, --from claude-3, ...): this session's account is unknown")
-        text = " ".join(a.text) if a.text else sys.stdin.read()
+        text = " ".join(a.text) if a.text else read_stdin()
         path = send(root, a.to.lower(), sender.lower(), text)
         print(f"inbox: sent to {a.to} ({path.relative_to(root).as_posix()})")
     elif a.cmd == "read":
@@ -361,7 +397,7 @@ def main():
         print(status(root))
     elif a.cmd == "hook":
         try:
-            hook = json.loads(sys.stdin.read() or "{}")
+            hook = json.loads(read_stdin() or "{}")
             out = deliver_for_hook(hook, a.account, root)
             if out:
                 print(out)
