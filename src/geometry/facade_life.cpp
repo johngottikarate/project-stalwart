@@ -602,7 +602,7 @@ private:
         const float dishAge = rr.Range(0.2f, 1.0f);
         Mat(MAT_PAINTED_METAL, rr.Uniform(), 0);
         const size_t vShell = V0();
-        const int rings = 5, segs = 16;
+        const int rings = 5, segs = 40;   // 40: the rim's facets stay under 1 mm
         auto at = [&](float a, float bb) { return C + X * (rx * a) + Y * (ry * bb) + F * (dep * (a * a + bb * bb)); };
         auto nrm = [&](float a, float bb) {
             V3 da = X * rx + F * (2.0f * dep * a), db = Y * ry + F * (2.0f * dep * bb);
@@ -978,7 +978,7 @@ private:
         float fx = xa + w * 0.38f, fy = y + h * 0.5f, fr = h * 0.4f;
         Mat(MAT_PAINTED_METAL, rr.Uniform(), 0);
         const size_t vFan = V0();
-        const int segs = 16;
+        const int segs = 40;
         V3 c = P(s, fx, fy, front - 0.012f);
         uint32_t ci = b_.Emit(c, s.normal, s.right, kUp);
         std::vector<uint32_t> ids;
@@ -1007,18 +1007,19 @@ private:
             const V3 r0 = rimAt(k, fr, front), r1 = rimAt(k + 1, fr, front);
             Para(r0, r1 - r0, s.normal * 0.012f, (r0 + r1) * 0.5f - P(s, fx, fy, front));
         }
-        for (int q = 1; q <= 5; ++q)
+        for (int q = 2; q <= 9; ++q)
         {
             std::vector<V3> ring;
-            for (int k = 0; k <= segs; ++k) ring.push_back(rimAt(k, fr * static_cast<float>(q) / 5.0f, front - 0.018f));
+            for (int k = 0; k <= segs; ++k) ring.push_back(rimAt(k, fr * static_cast<float>(q) / 9.0f, front - 0.020f));
             Tube(ring, 0.0022f, 3);
         }
-        for (int k = 0; k < 4; ++k)
+        for (int k = 0; k < 4; ++k)   // spokes in front of the disc, under the rings they carry
         {
-            float a = kPi * static_cast<float>(k) / 4.0f;
+            float a = kPi * (static_cast<float>(k) + 0.5f) / 4.0f;
             V3 e = s.right * std::cos(a) + kUp * std::sin(a);
-            Rod(c - e * fr - s.normal * 0.004f, c + e * fr - s.normal * 0.004f, 0.0035f, 3);
+            Rod(c - e * fr + s.normal * 0.005f, c + e * fr + s.normal * 0.005f, 0.003f, 3);
         }
+        Rod(P(s, fx, fy, front - 0.012f), P(s, fx, fy, front - 0.022f), fr * 0.2f, 20);   // the badge plate at the hub
         Finish(vGuard, FINISH_COATED_STEEL, ivory, 0.45f, 0.25f, acAge);
         // Brackets: L angles from the wall under the unit.
         Mat(MAT_RUST_METAL, rr.Uniform(), 0);
@@ -1195,6 +1196,7 @@ private:
         // Dead stems from last summer.
         Mat(MAT_BARK, rr.Uniform(), 0);
         int stems = rr.IRange(3, 9);
+        const size_t vStems = V0();
         for (int k = 0; k < stems; ++k)
         {
             float sx = rr.Range(x0 + 0.04f, x1 - 0.04f), sd = rr.Range(front + 0.04f, dBack - 0.04f);
@@ -1203,6 +1205,11 @@ private:
             V3 lean = s.right * rr.Range(-0.06f, 0.06f) - s.normal * rr.Range(0.0f, 0.06f);
             std::vector<V3> pts{a, a + kUp * (sh * 0.5f) + lean * 0.3f, a + kUp * sh + lean - kUp * rr.Range(0.0f, 0.05f)};
             Tube(pts, 0.0028f, 3);
+        }
+        for (size_t i = vStems; i < V0(); ++i)   // straw, not the tree material's birch
+        {
+            b_.mesh().vertices[i].flags |= VF_ALBEDO_OVERRIDE;
+            b_.mesh().vertices[i].windowRect = {0.21f, 0.165f, 0.10f, 0.9f};
         }
         // Brackets.
         Mat(MAT_RUST_METAL, rr.Uniform(), 0);
