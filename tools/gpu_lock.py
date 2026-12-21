@@ -43,6 +43,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -231,6 +232,22 @@ def board(marker: Path) -> str:
     return "\n".join(lines)
 
 
+def drop(p: Path, tries: int = 60, poll_s: float = 0.05, empty: bool = False) -> None:
+    """Remove a file that others may be reading. Windows refuses to delete a file somebody has open, and one status
+    board at the wrong moment ended a build before it began (2026-12-21). One that cannot go is left: its writer's
+    pid makes it stale. empty: a mark whose writer lives on is emptied instead, and readers skip a mark without text."""
+    for i in range(tries):
+        try:
+            p.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if i + 1 < tries:
+                time.sleep(poll_s)
+    if empty:
+        with contextlib.suppress(OSError):
+            p.write_text("", encoding="utf-8")
+
+
 def acquire(marker: Path, who: str, max_wait_min: float | None = None, poll_s: float = 10.0,
             busy=games_running, estimate_min: float = DEFAULT_ESTIMATE_MIN) -> str | None:
     """Queue for the GPU and take the marker, or return None when this process tree already holds it. Waits its turn
@@ -271,7 +288,7 @@ def acquire(marker: Path, who: str, max_wait_min: float | None = None, poll_s: f
                   f"ahead; GPU_BUSY {describe(marker)}; games: {blockers}", flush=True)
             time.sleep(poll_s)
     finally:
-        ticket.unlink(missing_ok=True)
+        drop(ticket)
 
 
 def release(marker: Path, token: str | None) -> None:
@@ -279,7 +296,7 @@ def release(marker: Path, token: str | None) -> None:
     if not token:
         return
     if read_marker(marker) == token:
-        marker.unlink()
+        drop(marker)
     if os.environ.get(TOKEN_ENV) == token:
         del os.environ[TOKEN_ENV]
 
@@ -312,7 +329,7 @@ def cpu_marks(marker: Path) -> list[tuple[Path, str]]:
         if text and writer_alive(text):
             out.append((p, text))
         elif text:
-            p.unlink(missing_ok=True)
+            drop(p, tries=1)
     return out
 
 
@@ -351,7 +368,7 @@ def cmd_cpu(root: Path, who: str, command: list[str], cwd: Path | None = None, m
                 # (2026-12-21) and would have held every timing up. Without a keyboard it ends at once.
                 return subprocess.run(command, cwd=cwd or root, stdin=subprocess.DEVNULL).returncode
             if quiet:
-                mark.unlink()
+                drop(mark, empty=True)
             if not told:
                 print(f"{now_ct()} CPU work waits for " + (f"a timing: {holder}" if quiet else f"its turn ({CPU_JOBS} at a time)"), flush=True)
                 told = True
@@ -360,7 +377,7 @@ def cmd_cpu(root: Path, who: str, command: list[str], cwd: Path | None = None, m
                 return 3
             time.sleep(poll_s)
     finally:
-        mark.unlink(missing_ok=True)
+        drop(mark)
 
 
 def cmd_run(root: Path, who: str, command: list[str], max_wait_min: float | None, estimate_min: float,
@@ -554,6 +571,14 @@ def selftest() -> int:
         check(cmd_cpu(root, "selftest", say, max_wait_s=0, poll_s=0.01) == 0, "dead jobs take nobody's turn")
         check(cmd_cpu(root, "selftest", [sys.executable, "-c", "import sys; sys.exit(9 if sys.stdin.read() == '' else 1)"],
                       max_wait_s=0, poll_s=0.01) == 9, "a command that asks for a key gets the end of input, not a wait")
+        busy.write_text(f"claude-3 build {mine}", encoding="utf-8")
+        with open(busy, encoding="utf-8"):   # another agent's board reads the mark at the moment it should go
+            drop(busy, tries=2, poll_s=0.01, empty=True)
+            check(not cpu_marks(marker), "a mark that is being read is emptied, and an empty mark holds nobody up")
+        reader = open(marker.parent / "held.txt", "w+", encoding="utf-8")
+        threading.Timer(0.1, reader.close).start()
+        drop(marker.parent / "held.txt")
+        check(not (marker.parent / "held.txt").exists(), "a file goes as soon as its reader lets go")
         busy.write_text("claude-3 build pid=999999 t=1", encoding="utf-8")
         check(wait_cpu_idle(marker, 0, 0.01), "a dead build holds no timing up")
 
