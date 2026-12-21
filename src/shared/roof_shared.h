@@ -77,6 +77,34 @@ RF_FN float TreadSnowKeep(float across, float halfWidth, float toNosing, float g
     return 1.0f - 0.95f * RfSmooth(0.0f, 0.3f, trod);
 }
 
+// ---- Snow from its causes (roofs today; built so the ground can call it with its own causes later)
+// The scene's one prevailing winter wind: south-westerly, blowing FROM azimuth 225 deg (+z north, +x east, as the sun's
+// azimuth). Moscow sodar 2004-2014 (Russ. Meteorol. Hydrol. 2015, doi 10.3103/S1068373915100015): a stable SW mode, easterly in
+// Siberian-high spells. Drift, scour and later chimney smoke all read these two numbers.
+#define SCENE_WIND_TO_X 0.70711f   // the direction the wind blows TOWARD (north-east), unit, in the xz plane
+#define SCENE_WIND_TO_Z 0.70711f
+#define SNOW_FALL_DEPTH_M 0.25f    // settled depth on open level ground at snow amount 1 (m); scene.cfg [weather] snow scales it
+
+// Relative depth (1 = the open-ground fall) from what moves snow, each cause 0..1:
+//   shelter  - the lee of an obstruction or the foot of a windward face, where the wind drops what it carries
+//   exposure - open, wind-swept surface the wind scours down to a thin crust
+//   melt     - heat leaking from a stack, a warm wall or a roof light
+//   wear     - feet, wheels, a shovel
+// The causes are inputs, the physics is here: the roof bakes its own (block_roof.cpp), the ground could pass the
+// building lee, paths and trees.
+RF_FN float SnowDepthFromCauses(float shelter, float exposure, float melt, float wear)
+{
+    float d = (1.0f + 1.8f * RfSat(shelter)) * (1.0f - 0.92f * RfSat(exposure));
+    return d * (1.0f - RfSat(melt)) * (1.0f - 0.9f * RfSat(wear));
+}
+
+// Cover (0..1) from settled depth (m) and the surface's grain (0..1: sastrugi, the scan's relief): under ~1 cm the
+// snow lies in a patchy crust between the bumps, grey where it is thin (the snow shader's slush); 5 cm hides it.
+RF_FN float SnowCoverFromDepth(float depthM, float grain)
+{
+    return RfSmooth(0.012f, 0.050f, depthM * (0.55f + 0.9f * RfSat(grain)));
+}
+
 #ifdef __cplusplus
 } // namespace sw
 #endif
