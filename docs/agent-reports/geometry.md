@@ -371,6 +371,11 @@ a steep first hit counts as ground when it lies within a few cm of the walkable 
   -0.915 to +1.139). Both are re-timed with steadyab after the rebase; that is the number to land on.
 - **SnowScanDropTile (7d65729, 5822287):** the tile removal as a function beside SnowSample, for the ground snow.
   scene.ps.cso byte-identical before and after.
+- **Albedo against distance** (the same ground area at 2 / 10 / 30 m, fov 50, final albedo with its snow, inverted through
+  the post chain with the material forced to 0, .25, .5, .75, 1 as `review/windows/albedo_exact.py`; budget 2 %):
+  open roof snow 0.6759 / 0.6745 / 0.6735 (-0.4 % at 30 m); the edge of a scour patch 0.5138 / 0.5159 / 0.5157 (+0.4 %);
+  the entrance_3 landing 0.2809 / 0.2851 / 0.2859 (+1.8 %, inside the budget with little to spare). One patch each,
+  1.5 x 1.5 m on the roof, 1.7 x 0.84 m on the landing (654 px at 30 m). `review/shading/sidebyside/roofs/roof10/albedo/`.
 - **Known misses:** faint crack relief within ~2 m (features under 3 cm pass the high-pass); lap lines faintly visible
   through the snow from above; no snow volume or cornice; two near-black scour ovals by the parapet; plain concrete ledges
   (stack tops under the hoods) keep the flat 0.45 depth. roof_top has no reference photo of the same kind.
