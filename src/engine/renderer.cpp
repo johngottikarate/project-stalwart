@@ -1145,10 +1145,9 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     // Pass 6: transparent surfaces over the lit frame (no depth write).
     if (transparentCount_)
     {
-        constexpr uint32_t batchSize = 192;
-        const uint32_t stride = desc_.warp ? batchSize : transparentCount_;
-        for (uint32_t first = 0; first < transparentCount_; first += stride)
+        for (uint32_t first = 0; first < transparentCount_;)
         {
+            const uint32_t stride = !desc_.warp ? transparentCount_ : (first < 192 ? 3u : 192u);
             if (desc_.warp)
             {
                 list_->OMSetRenderTargets(1, &hdrRtv, FALSE, &depthDsv);
@@ -1164,6 +1163,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
                 std::snprintf(label, sizeof label, "transparent indices [%u,%u)", first, first + count);
                 checkpoint(label);
             }
+            first += count;
         }
     }
     stamp();
