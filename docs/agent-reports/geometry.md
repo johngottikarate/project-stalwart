@@ -347,7 +347,9 @@ a steep first hit counts as ground when it lies within a few cm of the walkable 
   on steep MAT_ROOF triangles, plan uv as mutation 0.00). Sheets: `review/shading/sidebyside/roofs/roof3b/`.
 - **GPU, main vs 3b** (5 runs): roof_from_above +0.085, rf_drain +0.096, rf_stack -0.180, roof_top +0.666,
   street_overview +0.375 ms. NOT a valid result: the GPU was not idle (perfab waited twice), roof_top ranged
-  1.43-3.36 ms on 3b and 1.32-3.58 on main. Re-timing roof_top and street_overview with 7 runs.
+  1.43-3.36 ms on 3b and 1.32-3.58 on main. Re-timed (7 runs, idle-gated, no waits): roof_top +0.161 ms,
+  street_overview -0.053 ms (one 5.69 ms outlier on 3b, the median holds). All timed views within +0.3 ms.
+- Not re-measured after 9c / 3b: BuildScene (last +0.24 s median at 4d12d08, +20k tris since).
 
 ### Restart point
 1. Done 2026-12-21 (see Verification above).
