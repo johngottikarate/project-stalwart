@@ -93,4 +93,7 @@ cmake -S . -B build -G Ninja
 cmake --build build
 build\stalwart.exe                          # windowed, Director running
 build\stalwart.exe --shot 2 --time 9 --out shot2.png   # render one frame to PNG and exit
+build\stalwart.exe --batch shots.txt         # many captures from one startup: one line of capture options each
+build\stalwart.exe --view street_entry --steady 1.5 --out x.png    # GPU times at full clocks, with their spread
+build\stalwart.exe --view street_entry --jitter-average 64 --out ref.png   # the ideal anti-aliased picture, to measure against
 ```
