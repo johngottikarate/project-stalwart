@@ -1002,11 +1002,14 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     SW_CHECK(allocators_[slot]->Reset());
     SW_CHECK(list_->Reset(allocators_[slot].Get(), psoShadow_.Get()));
     ID3D12DescriptorHeap* heaps[] = {srvHeap_.Get()};
-    list_->SetDescriptorHeaps(1, heaps);
-    list_->SetGraphicsRootSignature(rootSig_.Get());
-    list_->SetGraphicsRootConstantBufferView(0, cb);
-    list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    list_->IASetIndexBuffer(&ibv_);
+    auto bindSceneInputs = [&] {
+        list_->SetDescriptorHeaps(1, heaps);
+        list_->SetGraphicsRootSignature(rootSig_.Get());
+        list_->SetGraphicsRootConstantBufferView(0, cb);
+        list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        list_->IASetIndexBuffer(&ibv_);
+    };
+    bindSceneInputs();
 
     D3D12_CPU_DESCRIPTOR_HANDLE dsvBase = dsvHeap_->GetCPUDescriptorHandleForHeapStart();
     D3D12_CPU_DESCRIPTOR_HANDLE shadowDsv = dsvBase, depthDsv = dsvBase;
@@ -1067,7 +1070,50 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     list_->OMSetRenderTargets(1, &hdrRtv, FALSE, &depthDsv);
     setViewport(width_, height_);
     setPass(1);
-    if (indexCount_)
+    if (indexCount_ && desc_.warp)
+    {
+        // Keep triangle order and the same attachments across submissions. Clear only above.
+        // Wait before reusing this allocator so a failed chunk is reported at its own fence.
+        constexpr uint32_t chunkIndices = 64 * 1024 * 3;
+        auto commitHeadroom = [] {
+            PERFORMANCE_INFORMATION memory = {};
+            if (!K32GetPerformanceInfo(&memory, sizeof(memory))) return std::string("unavailable");
+            const auto pages = memory.CommitLimit > memory.CommitTotal ? memory.CommitLimit - memory.CommitTotal : 0;
+            return std::to_string(static_cast<unsigned long long>(pages) * memory.PageSize) + " bytes";
+        };
+        auto drawChunks = [&](const char* pass, ID3D12PipelineState* pso, uint32_t firstIndex) {
+            for (uint32_t offset = 0; offset < indexCount_;)
+            {
+                const uint32_t count = std::min(chunkIndices, indexCount_ - offset);
+                list_->SetPipelineState(pso);
+                list_->DrawIndexedInstanced(count, 1, firstIndex + offset, 0, 0);
+                const double start = NowSeconds();
+                Log("WARP %s chunk [%u, %u) submitting at fence %llu, system commit headroom %s.",
+                    pass, firstIndex + offset, firstIndex + offset + count,
+                    static_cast<unsigned long long>(fenceCounter_ + 1), commitHeadroom().c_str());
+                CheckDeviceRemoved(list_->Close(), "WARP chunk close");
+                ID3D12CommandList* lists[] = {list_.Get()};
+                queue_->ExecuteCommandLists(1, lists);
+                Signal(slot);
+                WaitForFence(frameFence_[slot]);
+
+                Log("WARP %s chunk complete: %.3f s, fence %llu, system commit headroom %s.", pass,
+                    NowSeconds() - start, static_cast<unsigned long long>(warpLastCompletedFence_), commitHeadroom().c_str());
+                cpuStart += NowSeconds() - start;
+                offset += count;
+
+                SW_CHECK(allocators_[slot]->Reset());
+                SW_CHECK(list_->Reset(allocators_[slot].Get(), nullptr));
+                bindSceneInputs();
+                list_->OMSetRenderTargets(1, &hdrRtv, FALSE, &depthDsv);
+                setViewport(width_, height_);
+                setPass(1);
+            }
+        };
+        drawChunks("opaque depth", psoScenePrepass_.Get(), 0);
+        drawChunks("opaque shaded", psoScene_.Get(), reversedStart_);
+    }
+    else if (indexCount_)
     {
         // Depth first, then shade only the fragment that stays (EQUAL): without it the scene shader ran 2.6 to 2.8
         // times per visible pixel in the rooms (docs/agent-reports/perf.md). Both draws are inside the "scene" timing.
