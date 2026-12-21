@@ -143,6 +143,19 @@ private:
             v.windowRect = {c.r, c.g, c.b, rough};
         }
     }
+    // Factory finish (shader_shared.h FINISH_*): rust exposure `rust` over the piece, rising to `low` at its lowest edge.
+    void Finish(size_t v0, float finish, RGB c, float rough, float rust = 0.0f, float low = 0.0f, float age = 0.0f)
+    {
+        Paint(v0, c, rough);
+        auto& vs = scene_.mesh.vertices;
+        float yMin = 1e30f;
+        for (size_t i = v0; i < vs.size(); ++i) yMin = std::min(yMin, vs[i].pos.y);
+        for (size_t i = v0; i < vs.size(); ++i)
+        {
+            vs[i].panelSize = {0.0f, finish};
+            vs[i].panelPos = {vs[i].pos.y < yMin + 0.002f ? low : rust, age};
+        }
+    }
     void SnowKind(size_t v0, float kind)
     {
         for (size_t i = v0; i < scene_.mesh.vertices.size(); ++i) scene_.mesh.vertices[i].extra.y = kind;
@@ -415,7 +428,7 @@ private:
             const size_t v0 = V0();
             b_.material = MAT_PAINTED_METAL;
             AxisBoxW(W(lu - 0.1f, ly - 0.12f, p.towerFront), W(lu + 0.1f, ly + 0.12f, p.towerFront + 0.04f));
-            Paint(v0, kPaintGrey, 0.6f);
+            Finish(v0, FINISH_COATED_STEEL, kPaintGrey, 0.6f, 0.15f, 0.65f, 0.8f);
             b_.material = MAT_LAMP;
             AxisBoxW(W(lu - 0.07f, ly - 0.09f, p.towerFront + 0.04f), W(lu + 0.07f, ly + 0.09f, p.towerFront + 0.15f));
             PointLight L{};
@@ -439,8 +452,10 @@ private:
             const size_t v0 = V0();
             b_.material = MAT_PAINTED_METAL;
             AxisBoxW(W(0.86f, 1.32f, p.towerFront), W(1.0f, 1.58f, p.towerFront + 0.045f));
+            Finish(v0, FINISH_COATED_STEEL, kPaintGrey, 0.4f, 0.08f, 0.50f, 0.6f);
+            const size_t vc = V0();
             AxisBoxW(W(0.925f, 1.58f, p.towerFront), W(0.94f, cu - 0.01f, p.towerFront + 0.018f));
-            Paint(v0, kPaintGrey, 0.4f);
+            Finish(vc, FINISH_PLASTIC, {0.42f, 0.42f, 0.40f}, 0.5f);   // PVC cable trunking
             const size_t v1 = V0();
             AxisBoxW(W(0.88f, 1.36f, p.towerFront + 0.045f), W(0.98f, 1.44f, p.towerFront + 0.052f));
             Paint(v1, {0.55f, 0.56f, 0.52f}, 0.35f);   // aluminium key pad
