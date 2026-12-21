@@ -7,6 +7,7 @@
 #include <iterator>
 #include <cmath>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 
@@ -863,6 +864,23 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
     ibv_.SizeInBytes = static_cast<UINT>(sizeof(uint32_t) * std::max<size_t>(inds.size(), 1));
     ibv_.Format = DXGI_FORMAT_R32_UINT;
     indexCount_ = static_cast<uint32_t>(opaque.size());   // a triangle list: a multiple of 3
+    if (desc_.warp)
+    {
+        size_t first = 0;
+        while (first < scene.transparentIndices.size())
+        {
+            const auto& v = verts[scene.transparentIndices[first]];
+            size_t end = first + 3;
+            while (end < scene.transparentIndices.size())
+            {
+                const auto& other = verts[scene.transparentIndices[end]];
+                if (other.material != v.material || other.flags != v.flags) break;
+                end += 3;
+            }
+            Log("WARP transparent mesh [%zu,%zu): material %u flags 0x%x", first, end, v.material, v.flags);
+            first = end;
+        }
+    }
     transparentCount_ = static_cast<uint32_t>(scene.transparentIndices.size());
     reversedStart_ = static_cast<uint32_t>(opaque.size() + scene.transparentIndices.size());
     Log("uploaded %zu vertices, %zu indices, %zu materials, %zu lights (%.1f MB staging) in %.0f ms", verts.size(),
@@ -986,12 +1004,28 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
 
     SW_CHECK(allocators_[slot]->Reset());
     SW_CHECK(list_->Reset(allocators_[slot].Get(), psoShadow_.Get()));
-    ID3D12DescriptorHeap* heaps[] = {srvHeap_.Get()};
-    list_->SetDescriptorHeaps(1, heaps);
-    list_->SetGraphicsRootSignature(rootSig_.Get());
-    list_->SetGraphicsRootConstantBufferView(0, cb);
-    list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    list_->IASetIndexBuffer(&ibv_);
+    auto bindFrame = [&] {
+        ID3D12DescriptorHeap* heaps[] = {srvHeap_.Get()};
+        list_->SetDescriptorHeaps(1, heaps);
+        list_->SetGraphicsRootSignature(rootSig_.Get());
+        list_->SetGraphicsRootConstantBufferView(0, cb);
+        list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        list_->IASetIndexBuffer(&ibv_);
+    };
+    bindFrame();
+    auto checkpoint = [&](const char* pass) {
+        if (!desc_.warp) return;
+        FlushBarriers();
+        SW_CHECK(list_->Close());
+        ID3D12CommandList* lists[] = {list_.Get()};
+        queue_->ExecuteCommandLists(1, lists);
+        const uint64_t marker = ++fenceCounter_;
+        Log("WARP pass %s submitted at fence %llu", pass, static_cast<unsigned long long>(marker));
+        CheckDeviceRemoved(queue_->Signal(fence_.Get(), marker), "WARP pass signal");
+        // A closed list can be reset without resetting its allocator.
+        SW_CHECK(list_->Reset(allocators_[slot].Get(), nullptr));
+        bindFrame();
+    };
 
     D3D12_CPU_DESCRIPTOR_HANDLE dsvBase = dsvHeap_->GetCPUDescriptorHandleForHeapStart();
     D3D12_CPU_DESCRIPTOR_HANDLE shadowDsv = dsvBase, depthDsv = dsvBase;
@@ -1029,6 +1063,8 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
 
     if (lampShadowPending_) RenderLampShadow();  // once: static lamp and geometry, outside the timed passes
 
+    checkpoint("lamp shadow");
+    if (desc_.warp) list_->SetPipelineState(psoShadow_.Get());
     stamp();
     // Pass 0: sun shadow map.
     Transition(shadowMap_.Get(), kSrvState, D3D12_RESOURCE_STATE_DEPTH_WRITE);
@@ -1041,6 +1077,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     if (indexCount_) list_->DrawIndexedInstanced(indexCount_, 1, 0, 0, 0);
     Transition(shadowMap_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kSrvState);
     stamp();
+    checkpoint("sun shadow");
 
     // Pass 1: main scene into HDR.
     Transition(hdr_.Get(), kSrvState, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -1058,21 +1095,35 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
         // times per visible pixel in the rooms (docs/agent-reports/perf.md). Both draws are inside the "scene" timing.
         list_->SetPipelineState(psoScenePrepass_.Get());
         list_->DrawIndexedInstanced(indexCount_, 1, 0, 0, 0);
+        checkpoint("scene depth prepass");
+        if (desc_.warp)
+        {
+            list_->OMSetRenderTargets(1, &hdrRtv, FALSE, &depthDsv);
+            setViewport(width_, height_);
+            setPass(1);
+        }
         list_->SetPipelineState(psoScene_.Get());
         list_->DrawIndexedInstanced(indexCount_, 1, reversedStart_, 0, 0);   // reverse order: see UploadScene
     }
     stamp();
+    checkpoint("scene opaque");
+    if (desc_.warp)
+    {
+        list_->OMSetRenderTargets(1, &hdrRtv, FALSE, &depthDsv);
+        setViewport(width_, height_);
+    }
 
     // Pass 2: sky where depth is still 1.
     list_->SetPipelineState(psoSky_.Get());
     setPass(2);
     list_->DrawInstanced(3, 1, 0, 0);
     stamp();
+    checkpoint("sky");
 
     // Passes 8-9: mirrored puddles between sky and transparent (stamps "ppr project", "ppr resolve" either way).
     if (pprReady_ && frame.ppr.pprGrid.w != 0u)
     {
-        RecordPpr(frame, cb, stamp);
+        RecordPpr(frame, cb, stamp, checkpoint);
         // Back to the scene's targets for the transparent pass.
         list_->OMSetRenderTargets(1, &hdrRtv, FALSE, &depthDsv);
         list_->SetGraphicsRootSignature(rootSig_.Get());
@@ -1085,22 +1136,46 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
         stamp();
     }
 
+    if (desc_.warp)
+    {
+        list_->OMSetRenderTargets(1, &hdrRtv, FALSE, &depthDsv);
+        setViewport(width_, height_);
+    }
+
     // Pass 6: transparent surfaces over the lit frame (no depth write).
     if (transparentCount_)
     {
-        list_->SetPipelineState(psoTransparent_.Get());
-        setPass(6);
-        list_->DrawIndexedInstanced(transparentCount_, 1, indexCount_, 0, 0);
+        constexpr uint32_t batchSize = 192;
+        const uint32_t stride = desc_.warp ? batchSize : transparentCount_;
+        for (uint32_t first = 0; first < transparentCount_; first += stride)
+        {
+            if (desc_.warp)
+            {
+                list_->OMSetRenderTargets(1, &hdrRtv, FALSE, &depthDsv);
+                setViewport(width_, height_);
+            }
+            list_->SetPipelineState(psoTransparent_.Get());
+            setPass(6);
+            const uint32_t count = std::min(stride, transparentCount_ - first);
+            list_->DrawIndexedInstanced(count, 1, indexCount_ + first, 0, 0);
+            if (desc_.warp)
+            {
+                char label[96];
+                std::snprintf(label, sizeof label, "transparent indices [%u,%u)", first, first + count);
+                checkpoint(label);
+            }
+        }
     }
     stamp();
+    checkpoint("transparent");
 
     // Passes 4-5: bloom downsample, HDR -> 1/4 -> 1/16.
     Transition(hdr_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kSrvState);
     Transition(depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kSrvState);
-    list_->SetPipelineState(psoBloom_.Get());
     const uint32_t bloomRtvIndex[2] = {kRtvBloomQ, kRtvBloomS};
     for (uint32_t l = 0; l < 2; ++l)
     {
+        list_->SetPipelineState(psoBloom_.Get());
         Transition(bloom_[l].Get(), kSrvState, D3D12_RESOURCE_STATE_RENDER_TARGET);
         FlushBarriers();
         D3D12_CPU_DESCRIPTOR_HANDLE br = rtvBase;
@@ -1111,6 +1186,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
         list_->DrawInstanced(3, 1, 0, 0);
         Transition(bloom_[l].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kSrvState);
         stamp();
+        checkpoint(l == 0 ? "bloom quarter" : "bloom sixteenth");
     }
 
     // Pass 3: post to the backbuffer.
@@ -1123,6 +1199,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     setPass(3);
     list_->DrawInstanced(3, 1, 0, 0);
     stamp();
+    checkpoint("post");
 
     if (capture)
     {
@@ -1158,6 +1235,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     if (recordGpu)
         list_->ResolveQueryData(queryHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, q, kTimestampsPerFrame,
                                 queryReadback_.Get(), static_cast<uint64_t>(q) * sizeof(uint64_t));
+    checkpoint("capture copy and query resolve");
     SW_CHECK(list_->Close());
 
     ID3D12CommandList* lists[] = {list_.Get()};
@@ -1176,7 +1254,8 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
 //   resolve: map -> shader resource (the transition orders it after the projection), HDR -> UAV (in-place, receivers
 //            only), depth stays a shader resource.
 //   restore: HDR -> RENDER_TARGET, depth -> DEPTH_WRITE, map -> UNORDERED_ACCESS for the next frame's clear.
-void Renderer::RecordPpr(const FrameConstants& frame, D3D12_GPU_VIRTUAL_ADDRESS cb, const std::function<void()>& stamp)
+void Renderer::RecordPpr(const FrameConstants& frame, D3D12_GPU_VIRTUAL_ADDRESS cb, const std::function<void()>& stamp,
+                         const std::function<void(const char*)>& checkpoint)
 {
     list_->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
     Transition(hdr_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kSrvState);
@@ -1200,6 +1279,12 @@ void Renderer::RecordPpr(const FrameConstants& frame, D3D12_GPU_VIRTUAL_ADDRESS 
     list_->SetPipelineState(psoPprProject_.Get());
     list_->Dispatch((pprGridW_ + PPR_GROUP_X - 1) / PPR_GROUP_X, (pprGridH_ + PPR_GROUP_Y - 1) / PPR_GROUP_Y, 1);
     stamp();
+    checkpoint("PPR project");
+    if (desc_.warp)
+    {
+        list_->SetComputeRootSignature(rootSig_.Get());
+        list_->SetComputeRootConstantBufferView(0, cb);
+    }
 
     Transition(pprMap_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kSrvState);
     Transition(hdr_.Get(), kSrvState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -1215,6 +1300,7 @@ void Renderer::RecordPpr(const FrameConstants& frame, D3D12_GPU_VIRTUAL_ADDRESS 
     Transition(pprMap_.Get(), kSrvState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     FlushBarriers();
     stamp();
+    checkpoint("PPR resolve");
 }
 
 void Renderer::ReadCapture(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height, size_t& rowPitch)
@@ -1249,7 +1335,12 @@ void Renderer::WaitForFence(uint64_t value)
     SW_CHECK(fence_->SetEventOnCompletion(value, fenceEvent_));
     const DWORD timeout = desc_.warp ? 90000 : 10000;
     if (WaitForSingleObject(fenceEvent_, timeout) != WAIT_OBJECT_0)
+    {
+        if (desc_.warp)
+            Log("WARP fence pending: requested %llu, last completed %llu",
+                static_cast<unsigned long long>(value), static_cast<unsigned long long>(fence_->GetCompletedValue()));
         CheckDeviceRemoved(E_FAIL, desc_.warp ? "WARP fence wait (90 s timeout)" : "GPU fence wait (10 s timeout)");
+    }
 }
 
 void Renderer::DrainBeforeRelease() noexcept
