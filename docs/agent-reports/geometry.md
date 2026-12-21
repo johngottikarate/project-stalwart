@@ -351,10 +351,32 @@ a steep first hit counts as ground when it lies within a few cm of the walkable 
   street_overview -0.053 ms (one 5.69 ms outlier on 3b, the median holds). All timed views within +0.3 ms.
 - Not re-measured after 9c / 3b: BuildScene (last +0.24 s median at 4d12d08, +20k tris since).
 
+### Round 10 (2026-12-21, after claude-2's verdict on 9c / 3b)
+- **Hook marks in the snow:** printed in snow_02 (2.4 % of it under 0.7 of its mean) and in its normals (tilt 0.53 under
+  0.6 of the mean, 0.30 above it). Flooring the colour alone (first pass, `roof10/first/`) left a grid from above. Colour
+  and normal are now high-passed against the scan's own mip 5 (~3 cm), then floored at 0.85. Roof path of ApplySnow only.
+  Scan height was left alone: it differs by 0.03-0.06 at the marks.
+- **White strips over the melt rings:** lap beads halve their runs until a straight run is within 0.03 of the relative
+  depth. A first version split on the keep (0.04) and still left a short strip: the lee drift multiplies it by up to 2.8.
+  rooftest compares beads with the membrane's own triangles: 0.058 off, 0.738 with 1 m runs (the mutation).
+- **Caps, lids, stack hoods:** RoofLedgeBox bakes the sheet's own plan, RoofLedgeRelDepth bares every edge, wider behind
+  a windward one, and the cover feathers as the membrane's does (HeightBlend 0.9).
+- **roof_top** reframed over the open roof: eye 10.2, 28.1, 6.0, look 16, 26.4, 8.2 (in the rf-*10 variants' cfg only).
+- rooftest 45/45, run_tests 26/26. Bare from above 10.9 % (3b: 10.9 %). Sheets: `review/shading/sidebyside/roofs/roof10/`.
+- **BuildScene, main 086d533 vs r10** (8 clean interleaved pairs, quiet machine, timestamped): median 9013 -> 9223 ms,
+  +0.21 s (median of paired deltas +0.27, range -0.04 to +0.84; budget +0.5 s). Three earlier sets the same afternoon were
+  thrown away: other agents were compiling.
+- **GPU, main vs r10** (perfab, 1600x900, 5 runs, median of paired deltas; budget +0.3 ms): roof_top +0.208 ms (pairs
+  +0.605, +0.208, +0.174, +0.234, -2.513: one 4.86 ms run on main). roof_from_above: cannot tell (median +0.181, pairs
+  -0.915 to +1.139). Both are re-timed with steadyab after the rebase; that is the number to land on.
+- **SnowScanDropTile (7d65729, 5822287):** the tile removal as a function beside SnowSample, for the ground snow.
+  scene.ps.cso byte-identical before and after.
+- **Known misses:** faint crack relief within ~2 m (features under 3 cm pass the high-pass); lap lines faintly visible
+  through the snow from above; no snow volume or cornice; two near-black scour ovals by the parapet; plain concrete ledges
+  (stack tops under the hoods) keep the flat 0.45 depth. roof_top has no reference photo of the same kind.
+
 ### Restart point
-1. Done 2026-12-21 (see Verification above).
-2. Stage rf-roof9, render (scratchpad `roof0.sh` with V=rf-roof9 O=roof9), bare.py, then the roof_top sheet beside
-   `review/shading/refphotos/norilsk_canopy_snow_drift.jpg` (claude-2 asked for it).
-3. Step 3b done (fd794ba); its renders and look-gate sheet pending (views rf_drain, rf_stack, rf_exit, staged in
-   review/perf/variants/rf-roof3b only).
-4. GPU timing done for 9c; re-time after 3b with the close views added.
+1. Round 10 PASSED the look gate (claude-2, 2:57 PM CT). When anti-aliasing is on main: rebase, full rebuild, run_tests,
+   check_pr, then steadyab on roof_from_above, roof_top, street_overview, street_entry against main. Then it lands.
+   Follow-ups: the scour patches beside two rooms are near twins from above (vary them by the room's position); canopy tops.
+2. At landing the coordinator adds roof_from_above, roof_top (new framing), rf_drain, rf_stack, rf_exit to data/scene.cfg.
