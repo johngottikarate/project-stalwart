@@ -34,7 +34,8 @@ alone leaves every picture byte-identical (measured below).
 | Slots | Use |
 |---|---|
 | 0..7 | fixed: vertices, materials, lights, sun shadow, HDR, sky, depth, lamp shadow |
-| 8..19 | reserved, unused (the old texture sets); keep the null SRV |
+| 8..18 | reserved, unused (the old texture sets); keep the null SRV |
+| 19 | `SLOT_AA_GLOW`: the light the multisample resolve keeps out of the picture, for bloom |
 | 20..26 | fixed: bloom 1/4, 1/16, lamp shadow data, bake, PPR winner map UAV/SRV, HDR UAV |
 | 27..31 | free |
 | 32..159 | texture sets: set s, map k at `TexSetSlot(s, k) = 32 + 4 s + k`, s < `TEXSET_MAX` = 32 |

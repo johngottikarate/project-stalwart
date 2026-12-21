@@ -34,7 +34,8 @@ using uint4 = DirectX::XMUINT4;
 #define SLOT_SKY           5   // Texture2D<float4>  (equirect HDR sky, full mip chain)
 #define SLOT_SCENE_DEPTH   6   // Texture2D<float>   (main depth, read by post)
 #define SLOT_LAMP_SHADOW   7   // Texture2DArray<float> (6 faces: depth around the light with shadowSlot = 1)
-// Slots 8..19: reserved, unused (the first four texture sets until 2026-12-18; they keep the null SRV).
+// Slots 8..18: reserved, unused (the first four texture sets until 2026-12-18; they keep the null SRV).
+#define SLOT_AA_GLOW       19  // Texture2D<float3>  light the multisample resolve took from the picture, for bloom alone (aa_shared.h)
 // Texture sets: slots SLOT_TEXSET_BASE (32) .. SLOT_TEXSET_END (160), set s map k at TexSetSlot(s, k). Set ids, maps
 // and the per-object scan variation are in texset_shared.h.
 #define SLOT_BLOOM_QUARTER 20  // Texture2D<float4>  bright part of the HDR frame at 1/4 size (bloom.hlsl pass 4)

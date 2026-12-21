@@ -17,10 +17,10 @@
 #define STALWART_TEXSET_SHARED_H
 
 // ---- descriptor slots -----------------------------------------------------------------------------------------------
-// Slots 8..19 held the first four sets (3 maps each) until 2026-12-18. They are reserved and unused now: nothing reads
+// Slots 8..19 held the first four sets (3 maps each) until 2026-12-18. 8..18 are reserved and unused now: nothing reads
 // them and they keep the null SRV, so a stale shader that still indexes them reads 0 rather than a wrong texture.
 #define SLOT_TEXSET_LEGACY_BEGIN 8u   // reserved, unused (was SLOT_TEXSET_BASE)
-#define SLOT_TEXSET_LEGACY_END   20u  // exclusive
+#define SLOT_TEXSET_LEGACY_END   19u  // exclusive (19 is SLOT_AA_GLOW)
 #define SLOT_TEXSET_BASE   32u   // set s, map k: SLOT_TEXSET_BASE + TEXSET_MAPS * s + k (TexSetSlot)
 #define TEXSET_MAX         32u   // the most sets [textures] may list (set0 .. set31)
 #define TEXSET_MAPS        4u

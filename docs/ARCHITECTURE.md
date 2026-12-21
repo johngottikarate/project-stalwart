@@ -26,7 +26,7 @@ textures and the sky are CC0 photo scans from Poly Haven (`assets/third_party/po
 
 - `src/shared/texset_shared.h` (C++ and HLSL, included by `shader_shared.h`): up to `TEXSET_MAX` = 32 scanned sets,
   4 maps each: `TEXMAP_ALBEDO` (sRGB), `TEXMAP_NORMAL` (OpenGL), `TEXMAP_ARM`, `TEXMAP_HEIGHT` (R16, 0.5 where the scan
-  has none). Set s, map k sits at slot `TexSetSlot(s, k)` = 32 + 4 s + k; `SLOT_COUNT` = 160. Slots 8..19 (the old
+  has none). Set s, map k sits at slot `TexSetSlot(s, k)` = 32 + 4 s + k; `SLOT_COUNT` = 160. Slots 8..18 (the old
   sets) are reserved and unused. Ids: `TEXSET_PRECAST` 0, `CONCRETE` 1, `RUST` 2, `ASPHALT` 3, then the Milestone 2
   scans 4..13 (`SNOW_02`, `SNOW_03`, `ASPHALT_SNOW`, `CONCRETE_PANELS`, `PRECONCRETE`, `CONCRETE_006`, `RUSTY_PAINT`,
   `SHUTTER`, `METAL_PLATE`, `CORRUGATED`) in `[textures]` order.
