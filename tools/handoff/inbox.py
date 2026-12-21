@@ -7,7 +7,8 @@ coordinator's session, so until now every correction was a prompt the owner had 
 
     python -I tools/handoff/inbox.py send --to claude-3 --from claude-2 "Stop round 6; the giveaway is the skirt edge."
     python -I tools/handoff/inbox.py read --agent codex        print unread messages and file them as read
-    python -I tools/handoff/inbox.py status                    unread count per agent (the coordinator's board)
+    python -I tools/handoff/inbox.py status                    the coordinator's board: unread messages, and what each
+                                                               agent is doing, from four independent signs of life
     python -I tools/handoff/inbox.py wait --agent claude-3     block until a message arrives, print it, exit (see below)
     python -I tools/handoff/inbox.py --selftest                CI: the inbox's own checks
 
@@ -29,12 +30,19 @@ command, which wakes the session when it exits; Codex: in the foreground). It re
 or after --timeout minutes (exit code 2), and the agent carries on with the reply. The coordinator waits on its own
 inbox the same way, so neither side needs the owner to relay "done".
 
+The board never says "stalled" (owner, 2026-12-21: "there may be false stalls watch out for them"). An agent in a long
+render, in the GPU queue or in `wait` is silent for good reasons, so `status` looks at a live `wait`, the GPU marker and
+queue, the heartbeat and the last message sent, and calls an agent "quiet" only when all four are old. Quiet means: look
+at its log and worktree before deciding anything.
+
 A message is steering from the coordinator, never an approval: it cannot grant what only the owner grants (downloads,
 installs, deletions, GitHub settings, xbox changes), and every delivered message says so.
 """
 
 import argparse
+import contextlib
 import datetime
+import importlib.util
 import json
 import os
 import pathlib
@@ -192,14 +200,15 @@ def deliver_for_hook(hook, account="", root=None):
 def wait(root, agent, timeout_min=60.0, poll_s=5.0, peek=False):
     """Block until `agent` has a message (returns it, filed as read unless peek) or the timeout passes (returns '')."""
     deadline = time.monotonic() + max(0.0, timeout_min) * 60.0
-    while True:
-        if unread(root, agent):
-            text = take(root, agent, peek)
-            if text:
-                return text
-        if time.monotonic() >= deadline:
-            return ""
-        time.sleep(max(0.05, min(poll_s, deadline - time.monotonic())))
+    with listening(root, agent, timeout_min):
+        while True:
+            if unread(root, agent):
+                text = take(root, agent, peek)
+                if text:
+                    return text
+            if time.monotonic() >= deadline:
+                return ""
+            time.sleep(max(0.05, min(poll_s, deadline - time.monotonic())))
 
 
 def open_tasks(root, agent):
@@ -234,11 +243,99 @@ def nothing_new(root, agent):
     return "\n".join(lines)
 
 
+QUIET_MIN = 15.0   # the age resume.py uses to call a heartbeat old
+
+
+def _gpu_lock():
+    """tools/gpu_lock.py, for its queue and its test that a pid is still the process that wrote a file."""
+    spec = importlib.util.spec_from_file_location("stalwart_gpu_lock", pathlib.Path(__file__).resolve().parents[1] / "gpu_lock.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def listening_path(root, agent):
+    return pathlib.Path(root) / "handoff" / "live" / "listening" / f"{agent}.txt"
+
+
+@contextlib.contextmanager
+def listening(root, agent, timeout_min):
+    """Marks `agent` as reachable while its `wait` runs. A killed wait leaves the file; its dead pid gives it away."""
+    path = listening_path(root, agent)
+    text = f"{agent} waiting since {now_ct()} for up to {timeout_min:g} min pid={os.getpid()} t={time.time():.0f}"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    try:
+        yield
+    finally:
+        try:
+            if path.read_text(encoding="utf-8").strip() == text:   # a newer wait may have taken the file over
+                path.unlink()
+        except OSError:
+            pass
+
+
+def minutes_since_heartbeat(root, agent, now):
+    """Age of the newest handoff/live/active/*.txt written for this account (an agent may beat under its track's name)."""
+    best = None
+    for p in (pathlib.Path(root) / "handoff" / "live" / "active").glob("*.txt"):
+        try:
+            text = p.read_text(encoding="utf-8")
+            account = re.search(r"^account:\s*(\S+)", text, re.M)
+            last = re.search(r"^last:\s*(\S+)", text, re.M)
+            if last and agent in (p.stem, account.group(1) if account else ""):
+                age = (now - datetime.datetime.fromisoformat(last.group(1)).timestamp()) / 60.0
+                best = age if best is None else min(best, age)
+        except (OSError, ValueError):
+            continue
+    return best
+
+
+def minutes_since_message(root, agent, now):
+    """Age of the last message this agent sent to anyone."""
+    times = []
+    for p in (pathlib.Path(root) / "handoff" / "live" / "inbox").glob(f"**/*-{agent}.md"):
+        try:
+            times.append(datetime.datetime.strptime("-".join(p.name.split("-")[:2]), "%Y%m%d-%H%M%S").timestamp())
+        except ValueError:
+            continue
+    return (now - max(times)) / 60.0 if times else None
+
+
+def activity(root, agent, now=None):
+    """(state, evidence): state is "listening", "on the GPU", "in the GPU queue", "working" or "quiet"."""
+    now = time.time() if now is None else now
+    gpu = _gpu_lock()
+    try:
+        text = listening_path(root, agent).read_text(encoding="utf-8").strip()
+    except OSError:
+        text = ""
+    if text and gpu.writer_alive(text):
+        return "listening", text.split(" pid=")[0].split(" ", 1)[1]
+    marker = gpu.marker_path(root)
+    held = gpu.read_marker(marker)
+    if held and held.split()[0] == agent and gpu.writer_alive(held):
+        return "on the GPU", held.split(" pid=")[0]
+    for _, ticket, alive in gpu.tickets(marker):
+        if alive and ticket.split()[0] == agent:
+            return "in the GPU queue", ticket.split(" pid=")[0]
+    signs = {"heartbeat": minutes_since_heartbeat(root, agent, now), "message": minutes_since_message(root, agent, now)}
+    seen = ", ".join(f"{k} {v:.0f} min ago" for k, v in signs.items() if v is not None and v < 24 * 60) or "no sign today"
+    fresh = [v for v in signs.values() if v is not None and v < QUIET_MIN]
+    return ("working", seen) if fresh else ("quiet", seen + "; no wait, no GPU work. Look at its log before calling it stopped")
+
+
 def status(root):
+    coordinator = coordinator_account(root)
     lines = []
     for a in AGENTS:
-        n = len(unread(root, a))
-        lines.append(f"  {a:12} {n} unread")
+        if a == coordinator:
+            continue   # it reads the coordinator inbox (send() routes its messages there)
+        state, evidence = activity(root, a)
+        lines.append(f"  {a:12} {len(unread(root, a))} unread   {state}: {evidence}")
     return "inbox (handoff/live/inbox):\n" + "\n".join(lines)
 
 
@@ -306,6 +403,26 @@ def selftest():
         later.join()
         check("wait wakes on a new message", "Arrived later" in got and time.monotonic() - t0 < 3.0)
         check("wait files it as read", unread(root, "claude-1") == [])
+        # the board: each sign of life is enough on its own, and only their absence is "quiet"
+        now = time.time()
+        check("no sign at all is quiet, with the evidence", activity(root, "claude-3", now + 3600)[0] == "quiet")
+        beat = live / "active" / "ground-snow.txt"
+        beat.parent.mkdir()
+        beat.write_text(f"agent: ground-snow\naccount: claude-3\nlast: {datetime.datetime.now().astimezone().isoformat(timespec='seconds')}\n",
+                        encoding="utf-8")
+        check("a heartbeat under the track's name counts for its account", activity(root, "claude-3")[0] == "working")
+        check("mutation: the same heartbeat an hour later does not", activity(root, "claude-3", now + 3600)[0] == "quiet")
+        (live / "GPU_BUSY").write_text(f"claude-3 snow r5 pid={os.getpid()} est=3 since x t={now + 60:.0f}\n", encoding="utf-8")
+        check("a long render is not quiet", activity(root, "claude-3", now + 3600)[0] == "on the GPU")
+        (live / "GPU_BUSY").write_text(f"claude-3 snow r5 pid=999999 est=3 since x t={now:.0f}\n", encoding="utf-8")
+        check("mutation: a dead holder is not a sign of life", activity(root, "claude-3", now + 3600)[0] == "quiet")
+        (live / "GPU_BUSY").unlink()
+        (live / "gpu_queue").mkdir()
+        (live / "gpu_queue" / "1-1.ticket").write_text(f"claude-3 snow r5 pid={os.getpid()} est=3 since x t={now + 60:.0f}\n", encoding="utf-8")
+        check("a place in the GPU queue is not quiet", activity(root, "claude-3", now + 3600)[0] == "in the GPU queue")
+        with listening(root, "claude-3", 50):
+            check("a running wait shows as listening", activity(root, "claude-3", now + 3600)[0] == "listening" and "listening" in status(root))
+        check("the mark goes when the wait ends", not listening_path(root, "claude-3").exists())
         # the coordinating account's own name reaches the coordinator's inbox; a paused task stops the routing
         (live / "TASK-coordinator.md").write_text("# Coord\n\nStatus: active\nOwner: claude-2 (coordinator)\n", encoding="utf-8")
         p = send(root, "claude-2", "claude-3", "Contract proposal.")
