@@ -4,6 +4,8 @@
 //   ClothKindOf   which thing a MAT_CLOTH surface is: laundry, rope, rug, refuse, tarpaulin, paper, paint, flower
 //   ClothDyeOf    a household's textile from one seed: ground colour, ink, woven pattern, how wet it still is
 //   ClothWeave    the pattern at a point in metres, box-filtered over the pixel, so it never shimmers
+//   ClothPegU     where the pegs hold a piece; ClothFold: the folds that hang from them. The mesh (geometry/hung_cloth.cpp)
+//                 takes the broad folds and the shader the fine ones from the same pegs, so shape and shading agree
 //   ClothRug      a Turkmen (Tekke) carpet: guls on a red field, plus borders where the rug's size is known
 // Everything is a pure function of (seed, u, v), so the two faces of a sheet, which share their uv, always match, and
 // any other textile (curtains, flags, upholstery) can call ClothDyeOf and ClothWeave with its own seed.
@@ -19,11 +21,17 @@ namespace sw {
 #define CL_PRECISE
 inline float ClAbs(float x) { return std::fabs(x); }
 inline float ClSqrt(float x) { return std::sqrt(x); }
+inline float ClCos(float x) { return std::cos(x); }
+inline float ClExp(float x) { return std::exp(x); }
+inline float ClAtan2(float y, float x) { return std::atan2(y, x); }
 #else
 #define CL_FN
 #define CL_PRECISE precise   // no fused multiply-add: the CPU must find the same hash
 float ClAbs(float x) { return abs(x); }
 float ClSqrt(float x) { return sqrt(x); }
+float ClCos(float x) { return cos(x); }
+float ClExp(float x) { return exp(x); }
+float ClAtan2(float y, float x) { return atan2(y, x); }
 #endif
 
 #define CLOTH_LAUNDRY 0u
@@ -34,7 +42,8 @@ float ClSqrt(float x) { return sqrt(x); }
 #define CLOTH_PAPER   5u   // notices
 #define CLOTH_PAINTED 6u   // painted rubber and boards: tyre planters, signs
 #define CLOTH_FLOWER  7u   // faded red ribbon and paper flowers
-#define CLOTH_KINDS   8u
+#define CLOTH_PEG     8u   // wooden clothes pegs
+#define CLOTH_KINDS   9u
 
 CL_FN float ClMin(float a, float b) { return a < b ? a : b; }
 CL_FN float ClMax(float a, float b) { return a > b ? a : b; }
@@ -198,6 +207,46 @@ CL_FN float3 ClothWeave(ClothDye d, float u, float v, float fpu, float fpv, floa
     return ClScale(c, 1.0f - 0.25f * TexSat(hem));
 }
 
+// ---- pegs and folds --------------------------------------------------------------------------------------------------
+// The cloth between two pegs is longer than the gap on the line. That slack (extra length / gap) is the one cause of
+// the shape: it sets how far the top edge sags and how deep the folds are. A wave of length L that takes up the slack e
+// has the amplitude L sqrt(e) / pi.
+CL_FN uint ClothPegs(float width) { return width < 0.16f ? 1u : (width < 0.62f ? 2u : (width < 1.05f ? 3u : 4u)); }
+CL_FN float ClothPegU(float width, uint k)   // metres across the piece; the outer pegs sit 15 mm in from the corners
+{
+    uint n = ClothPegs(width);
+    return n == 1u ? 0.5f * width : ClMix(0.015f, width - 0.015f, float(k) / float(n - 1u));
+}
+CL_FN float ClothSlack(float seed) { return ClMix(0.030f, 0.105f, ClHash(seed, 41u)); }
+
+// Depth (m) of the folds at u across and v below the line. lobes: folds in the full turn round a peg (the mesh takes
+// CLOTH_FOLD_BROAD, the shader CLOTH_FOLD_FINE); reach: how far from the peg they last (m). They fan out from every
+// peg, widen with distance as the cloth between them does, and fade toward the hem.
+#define CLOTH_FOLD_BROAD 6.0f
+#define CLOTH_FOLD_FINE  17.0f
+CL_FN float ClothFold(float seed, float width, float u, float v, float lobes, float reach)
+{
+    float root = ClSqrt(ClothSlack(seed)), sum = 0.0f;
+    uint n = ClothPegs(width), salt = uint(lobes);
+    for (uint k = 0u; k < n; ++k)
+    {
+        float du = u - ClothPegU(width, k);
+        float rr = ClSqrt(du * du + v * v);
+        float turn = ClAtan2(du, v + 0.01f);   // 0 straight down, a quarter turn along the line
+        sum += 2.0f * rr * root / lobes * ClExp(-rr / reach) * ClCos(lobes * turn + 6.2831853f * ClHash(seed, salt + k));
+    }
+    return sum;
+}
+// The slow swell the folds run out into: about one wave per peg gap, still there at the hem, which so waves in depth.
+CL_FN float ClothSwell(float seed, float width, float u, float v)
+{
+    uint n = ClothPegs(width);
+    float wave = n == 1u ? 2.0f * width : 0.85f * width / float(n - 1u);
+    if (wave > 0.34f) wave = 0.5f * wave;
+    float a = 0.55f * wave * ClSqrt(ClothSlack(seed)) / 3.14159f;
+    return a * ClCos(6.2831853f * (u / wave + ClHash(seed, 43u) + 0.25f * v)) * ClSmooth(0.02f, 0.35f, v);
+}
+
 // ---- water ----------------------------------------------------------------------------------------------------------
 // Hung washing drains: the top dries first and the water stands in the lowest part. v: metres below the line; front:
 // 0..1 noise that breaks the edge. Returns the water content 0..1.
@@ -283,6 +332,8 @@ CL_FN float3 ClothPlain(uint kind, float seed)
     if (kind == CLOTH_TARP)   // proofed canvas: khaki, grey, weathered green
         return ClMix3(a < 0.4f ? float3(0.150f, 0.135f, 0.085f) : (a < 0.7f ? float3(0.175f, 0.175f, 0.165f) : float3(0.085f, 0.110f, 0.075f)),
                       float3(0.24f, 0.235f, 0.21f), 0.45f * b);
+    if (kind == CLOTH_PEG)    // beech or birch, silvered outdoors
+        return ClMix3(float3(0.40f, 0.285f, 0.165f), float3(0.245f, 0.225f, 0.195f), 0.35f + 0.6f * b);
     if (kind == CLOTH_PAPER) return ClMix3(float3(0.66f, 0.64f, 0.58f), float3(0.52f, 0.45f, 0.32f), b);
     if (kind == CLOTH_FLOWER) return ClMix3(float3(0.30f, 0.030f, 0.028f), float3(0.38f, 0.10f, 0.085f), b);
     if (kind == CLOTH_PAINTED)

@@ -682,7 +682,11 @@ void CheckGroundSeams(const Config& cfg, const geo::ScenerySite& site, const Mes
     CheckStepCover(mesh, firstVertex, firstIndex, steps, strict);
 }
 
-const char* kMat[MAT_COUNT] = {"panel", "concrete", "sealant", "glass", "frame", "rust_metal", "roof", "asphalt", "bark", "lamp", "dirt"};
+const char* kMat[] = {
+    "panel", "concrete", "sealant", "glass", "frame", "rust_metal", "roof", "asphalt", "bark", "lamp", "dirt",
+    "statue", "paving", "cloth", "plaster", "wallpaper", "tile", "flooring", "wood", "enamel", "metal",
+    "fabric", "plastic", "glassware", "bulb", "painted_metal", "snow", "pvc_frame", "plywood", "tread"};
+static_assert(std::size(kMat) == MAT_COUNT, "a missing name crashes the failure report instead of printing it");
 
 struct RGB { float r, g, b; };
 RGB MatColour(uint32_t m)
