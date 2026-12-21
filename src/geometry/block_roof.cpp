@@ -804,7 +804,27 @@ bool InObstacle(const RoofSite& r, float x0, float z0, float x1, float z1, float
 //   - repair patches of newer felt, cut square, 3 mm proud with a bevelled edge;
 //   - at the parapet a cant fillet with sides up to 100 mm (5.1.17), and the membrane turned 300 mm up the face (5.1.20)
 //     under a metal pressure bar sealed along its top (5.1.21).
-void BuildRoofDetails(MeshBuilder& b, const RoofSite& r)
+void RoofLedgeBox(MeshBuilder& b, V3 p, V3 q, V3 windLocal, bool joinX, bool joinZ)
+{
+    const V3 lo = Min(p, q), hi = Max(p, q);
+    b.Box(lo, hi, F_PY);
+    const float ex = joinX ? 1.0f : 0.0f, ez = joinZ ? 1.0f : 0.0f;
+    PanelMap m;
+    m.origin = {lo.x - ex, hi.y, lo.z - ez};
+    m.right = {1, 0, 0};
+    m.up = {0, 0, 1};
+    m.normal = {0, 1, 0};
+    m.w = hi.x - lo.x + 2.0f * ex;
+    m.h = hi.z - lo.z + 2.0f * ez;
+    m.wx0 = windLocal.x;
+    m.wy0 = windLocal.z;
+    const PanelMap* const old = b.panel;
+    b.panel = &m;
+    b.Rect({lo.x, hi.y, lo.z}, hi, {0, 1, 0});
+    b.panel = old;
+}
+
+void BuildRoofDetails(MeshBuilder& b, const RoofSite& r, bool splitBeads)
 {
     b.material = MAT_ROOF;
     b.seed = r.seed;
@@ -812,8 +832,19 @@ void BuildRoofDetails(MeshBuilder& b, const RoofSite& r)
     b.flags = 0;
     const float y = r.y;
     const uint64_t key = static_cast<uint64_t>(r.seed * 16777216.0f);
-    // Lap beads, segmented every metre so the baked room and stack terms follow them, every 0.125 m across a sump so
-    // they bend down into its dish with the membrane.
+    // Lap beads in runs of up to a metre, every 0.125 m across a sump so they bend down into its dish with the
+    // membrane, and halved where a straight run would miss the baked terms by over 0.04 (a stack's melt ring, a walked
+    // line): a 1 m run carried its snow straight across a bare ring as a white strip.
+    auto runOk = [&](float xa, float xb, float z) {
+        const RoofSnowCauses a = RoofCausesAt(r, xa, z), c = RoofCausesAt(r, xb, z);
+        for (float t : {0.25f, 0.5f, 0.75f})
+        {
+            const RoofSnowCauses m = RoofCausesAt(r, LerpF(xa, xb, t), z);
+            if (std::fabs(m.keep - LerpF(a.keep, c.keep, t)) > 0.04f ||
+                std::fabs(m.bakedShelter - LerpF(a.bakedShelter, c.bakedShelter, t)) > 0.04f) return false;
+        }
+        return true;
+    };
     auto acrossSump = [&](float xa, float xb, float z) {
         for (const RoofSite::Drain& d : r.drains)
             if (std::fabs(z - d.z) < kSumpR + 0.05f && xb > d.x - kSumpR && xa < d.x + kSumpR) return true;
@@ -824,7 +855,9 @@ void BuildRoofDetails(MeshBuilder& b, const RoofSite& r)
     {
         for (float x = r.x0, xe = x; x < r.x1 - 1e-3f; x = xe)
         {
-            xe = std::min(x + (acrossSump(x, x + 1.0f, z) ? 0.125f : 1.0f), r.x1);
+            float run = acrossSump(x, x + 1.0f, z) ? 0.125f : 1.0f;
+            while (splitBeads && run > 0.1f && !runOk(x, std::min(x + run, r.x1), z)) run *= 0.5f;
+            xe = std::min(x + run, r.x1);
             const float hb = 0.003f, wl = 0.004f, wr = 0.022f;   // the proud edge, then the squeezed-out bead
             RoofQuad(b, r, {x, y, z - wl}, {xe, y, z - wl}, {xe, y + hb, z}, {x, y + hb, z});
             RoofQuad(b, r, {x, y + hb, z}, {xe, y + hb, z}, {xe, y + 0.0005f, z + wr}, {x, y + 0.0005f, z + wr});

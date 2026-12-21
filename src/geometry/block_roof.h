@@ -93,6 +93,12 @@ void RoofMembraneLeaves(const RoofSite& r, std::vector<RoofLeaf>& leaves);
 
 // The membrane's built-up detail (block_roof.cpp: laps, repair patches, the parapet's cant, upstand, pressure bar and
 // sealant), its MAT_ROOF vertices carrying the same snow terms as the membrane's.
-void BuildRoofDetails(MeshBuilder& b, const RoofSite& r);
+// The lap beads split where a straight run would miss the baked terms (false: rooftest's mutation, plain 1 m runs).
+void BuildRoofDetails(MeshBuilder& b, const RoofSite& r, bool splitBeads = true);
+
+// A sheet-metal box whose top carries its own plan for the snow (RoofLedgeRelDepth): panelPos = metres from its corner,
+// panelSize = its size, windowRect.xy = the local wind. joinX / joinZ: the sheet butts others at both ends along that
+// axis, so those ends are not edges.
+void RoofLedgeBox(MeshBuilder& b, V3 p, V3 q, V3 windLocal, bool joinX = false, bool joinZ = false);
 
 } // namespace sw::geo

@@ -214,6 +214,24 @@ int main()
     FootFn spill = [](float a, float hw, float t, float g, float tr) { return std::min(1.0f, Footfall(a * 0.5f, hw, t, g, tr) + 0.0f * hw); };
     Check(!FootfallOk(spill, why), "selftest footfall: wear past the step ends passed");
 
+    // ---- metal ledges: bare at every edge, covered in the middle, barer behind the windward edge than at the lee one;
+    //      the mutation turns the wind round
+    {
+        auto ledgeOk = [](float wx) {
+            for (float w : {0.35f, 3.36f})
+            {
+                const float mid = RoofLedgeRelDepth(w * 0.5f, 1.68f, w, 3.36f, wx, 0.0f);
+                if (RoofLedgeRelDepth(0.0f, 1.68f, w, 3.36f, wx, 0.0f) > 0.0f || RoofLedgeRelDepth(w, 1.68f, w, 3.36f, wx, 0.0f) > 0.0f) return false;
+                if (mid < 0.85f || RoofLedgeRelDepth(0.05f, 1.68f, w, 3.36f, wx, 0.0f) >= RoofLedgeRelDepth(w - 0.05f, 1.68f, w, 3.36f, wx, 0.0f)) return false;
+            }
+            return true;
+        };
+        Check(ledgeOk(1.0f), "roof ledge: an edge holds snow, the middle is bare, or the windward edge is not the barer");
+        Check(!ledgeOk(-1.0f), "selftest roof ledge: the wind blowing the other way passed");
+        Check(SnowScanSoftFloor(0.0f) > 0.84f && SnowScanSoftFloor(0.2f) > 0.84f && std::fabs(SnowScanSoftFloor(1.1f) - 1.1f) < 0.02f,
+              "snow scan floor: a printed crack stays dark, or the grain is changed");
+    }
+
     // ---- snow keep
     float onLine = TreadSnowKeep(0.0f, 1.05f, 0.05f, 0.30f, 1.0f), atEnd = TreadSnowKeep(1.0f, 1.05f, 0.05f, 0.30f, 1.0f);
     Check(onLine < 0.30f && atEnd > 0.95f, "snow_keep: walked line keeps too much or the ends too little");
@@ -426,6 +444,52 @@ int main()
             MeshBuilder mmb(mm), dmb(dm);
             BuildRoofMembrane(mmb, r);
             BuildRoofDetails(dmb, r);
+            // a lap bead keeps the snow the membrane beside it keeps (sampled between its vertices, against the membrane's
+            // own triangles). The mutation runs the beads straight for a metre, across the stack's melt ring.
+            auto membraneKeep = [&](float x, float z) {
+                for (size_t t = 0; t + 2 < mm.indices.size(); t += 3)
+                {
+                    const Vertex &A = mm.vertices[mm.indices[t]], &B = mm.vertices[mm.indices[t + 1]], &C = mm.vertices[mm.indices[t + 2]];
+                    const float den = (B.pos.z - C.pos.z) * (A.pos.x - C.pos.x) + (C.pos.x - B.pos.x) * (A.pos.z - C.pos.z);
+                    if (std::fabs(den) < 1e-9f) continue;
+                    const float u = ((B.pos.z - C.pos.z) * (x - C.pos.x) + (C.pos.x - B.pos.x) * (z - C.pos.z)) / den;
+                    const float v = ((C.pos.z - A.pos.z) * (x - C.pos.x) + (A.pos.x - C.pos.x) * (z - C.pos.z)) / den;
+                    if (u < -1e-4f || v < -1e-4f || u + v > 1.0001f) continue;
+                    return u * A.panelPos.y + v * B.panelPos.y + (1.0f - u - v) * C.panelPos.y;
+                }
+                return -1.0f;
+            };
+            auto beadError = [&](const Mesh& m, size_t& samples) {
+                float worst = 0.0f;
+                samples = 0;
+                for (size_t t = 0; t + 2 < m.indices.size(); t += 3)
+                    for (int e = 0; e < 3; ++e)
+                    {
+                        const Vertex &A = m.vertices[m.indices[t + e]], &B = m.vertices[m.indices[t + (e + 1) % 3]];
+                        // an edge along x, 3 mm up: the crest of a bead (or a patch's rim), near the warm stack
+                        if (std::fabs(A.pos.z - B.pos.z) > 1e-4f || std::fabs(A.pos.y - B.pos.y) > 1e-4f) continue;
+                        if (std::fabs(A.pos.y - r.y - 0.003f) > 5e-4f || std::fabs(A.pos.x - B.pos.x) > 1.01f) continue;
+                        if (std::min(A.pos.x, B.pos.x) > 12.0f || std::max(A.pos.x, B.pos.x) < 8.5f) continue;
+                        for (float q : {0.25f, 0.5f, 0.75f})
+                        {
+                            const float x = A.pos.x + (B.pos.x - A.pos.x) * q, keep = A.panelPos.y + (B.panelPos.y - A.panelPos.y) * q;
+                            worst = std::max(worst, std::fabs(keep - membraneKeep(x, A.pos.z)));
+                            ++samples;
+                        }
+                    }
+                return worst;
+            };
+            {
+                Mesh sm;
+                MeshBuilder smb(sm);
+                BuildRoofDetails(smb, r, false);
+                size_t nFine = 0, nPlain = 0;
+                const float eFine = beadError(dm, nFine), ePlain = beadError(sm, nPlain);
+                std::printf("  roof beads: keep off the membrane's by %.3f (%zu samples), plain 1 m runs %.3f; detail tris %zu, plain %zu\n",
+                            eFine, nFine, ePlain, dm.indices.size() / 3, sm.indices.size() / 3);
+                Check(nFine > 0 && eFine < 0.12f, "roof beads: a lap's snow differs from the membrane's beside it");
+                Check(ePlain > 0.12f, "selftest roof beads: 1 m runs across the melt ring passed");
+            }
             const RoofSite::Drain& dr = r.drains[0];
             auto inSump = [&](float x, float z) { return (x - dr.x) * (x - dr.x) + (z - dr.z) * (z - dr.z) < 0.75f * 0.75f; };
             auto dishError = [&](const Mesh& m) {

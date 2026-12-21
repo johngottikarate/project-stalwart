@@ -928,6 +928,8 @@ private:
     void Roof(const std::vector<Wall>& walls)
     {
         ResetState();
+        const V3 windLocal{b_.xf.c * SCENE_WIND_TO_X - b_.xf.s * SCENE_WIND_TO_Z, 0.0f,
+                           b_.xf.s * SCENE_WIND_TO_X + b_.xf.c * SCENE_WIND_TO_Z};
         for (const Wall& w : walls)
         {
             b_.material = MAT_CONCRETE;
@@ -935,7 +937,9 @@ private:
             b_.Rect(At(w, 0.25f, Htop_, 0.25f), At(w, w.len - 0.25f, Htop_ + ph_, 0.25f), -w.N);
             float ua = w.id < 2 ? -0.05f : 0.3f, ub = w.id < 2 ? w.len + 0.05f : w.len - 0.3f;
             b_.material = MAT_RUST_METAL;
-            b_.Box(At(w, ua, Htop_ + ph_, -0.05f), At(w, ub, Htop_ + ph_ + 0.035f, 0.3f));
+            const bool butts = w.id >= 2;   // the end caps butt the long ones
+            RoofLedgeBox(b_, At(w, ua, Htop_ + ph_, -0.05f), At(w, ub, Htop_ + ph_ + 0.035f, 0.3f), windLocal,
+                         butts && std::fabs(w.N.z) > 0.5f, butts && std::fabs(w.N.x) > 0.5f);
         }
         // The membrane is emitted after the roof furniture (BuildRoofMembrane, block_roof.cpp), which shelters, scours
         // and melts its snow; the wind is the scene's (roof_shared.h) turned into this block's frame.
@@ -946,8 +950,7 @@ private:
         site.z1 = D_ - 0.25f;
         site.y = Htop_;
         site.parapetH = ph_;
-        site.windLocal = {b_.xf.c * SCENE_WIND_TO_X - b_.xf.s * SCENE_WIND_TO_Z, 0.0f,
-                          b_.xf.s * SCENE_WIND_TO_X + b_.xf.c * SCENE_WIND_TO_Z};
+        site.windLocal = windLocal;
         site.seed = H(94, 0);
 
         Rng rng(HashU(seed_, 4242));
@@ -962,7 +965,7 @@ private:
             b_.seed = rng.Uniform();
             b_.Box({sc - 1.6f, Htop_, 0.9f}, {sc + 1.6f, Htop_ + 2.4f, 4.1f}, F_NY);
             b_.material = MAT_RUST_METAL;
-            b_.Box({sc - 1.68f, Htop_ + 2.4f, 0.82f}, {sc + 1.68f, Htop_ + 2.46f, 4.18f});
+            RoofLedgeBox(b_, {sc - 1.68f, Htop_ + 2.4f, 0.82f}, {sc + 1.68f, Htop_ + 2.46f, 4.18f}, windLocal);
             // the exit door stands on a raised threshold (SP 17.13330.2017: the membrane turned up 250-300 mm at every
             // wall, doors included): a 0.3 m concrete sill block the door sits on, and a low step out onto the roof
             b_.Box({sc - 0.45f, Htop_ + 0.3f, 4.1f}, {sc + 0.45f, Htop_ + 2.2f, 4.14f}, F_NY | F_NZ);
@@ -989,7 +992,7 @@ private:
                 b_.seed = rng.Uniform();
                 b_.Box({x - 0.25f, Htop_, z - 0.25f}, {x + 0.25f, Htop_ + h, z + 0.25f}, F_NY);
                 b_.material = MAT_RUST_METAL;
-                b_.Box({x - 0.32f, Htop_ + h + 0.1f, z - 0.32f}, {x + 0.32f, Htop_ + h + 0.14f, z + 0.32f});
+                RoofLedgeBox(b_, {x - 0.32f, Htop_ + h + 0.1f, z - 0.32f}, {x + 0.32f, Htop_ + h + 0.14f, z + 0.32f}, windLocal);
                 b_.Pole({x, Htop_ + h, z}, {x, Htop_ + h + 0.1f, z}, 0.04f, 0.04f, 6, false, false);
                 RecordSolid({x - 0.32f, Htop_, z - 0.32f}, {x + 0.32f, Htop_ + h + 0.14f, z + 0.32f});
                 site.obstacles.push_back({x - 0.25f, z - 0.25f, x + 0.25f, z + 0.25f, h, 1.0f});   // warm flat air
