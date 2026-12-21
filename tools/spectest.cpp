@@ -4,6 +4,7 @@
 #include "geometry/facade_life.h"
 #include "geometry/scenery.h"
 #include "shared/cloth_shared.h"
+#include "shared/roof_shared.h"
 #include "shared/shader_shared.h"
 #include "shared/light_desc.h"
 #include "shared/ppr_shared.h"
@@ -532,6 +533,77 @@ bool RuleSoftEdges(const std::vector<Hung>& all, float fpShown = 0.0f)
     return worst < 0.45f;
 }
 
+// How the washing hangs (src/geometry/hung_cloth.cpp), judged on the emitted pieces alone.
+using Lines = std::vector<sw::geo::LaundryLine>;
+bool IsWashing(const sw::geo::LaundryCloth& c) { return c.pegs > 0 || c.lineRow > 0; }   // rugs have neither
+// Cloth does not stretch: along every row, folds and all, it is as long as it is wide.
+bool RuleKeepsWidth(const Lines& lines, float spread = 1.0f)
+{
+    double sum = 0;
+    size_t rows = 0;
+    float worst = 0;
+    for (const auto& l : lines)
+        for (const auto& c : l.cloths)
+        {
+            if (!IsWashing(c) || c.openCells || c.cols < 4) continue;
+            for (int j = 0; j <= c.rows; ++j, ++rows)
+            {
+                float len = 0;
+                for (int i = 1; i <= c.cols; ++i)
+                {
+                    sw::geo::V3 d = c.rest[static_cast<size_t>(j * (c.cols + 1) + i)] - c.rest[static_cast<size_t>(j * (c.cols + 1) + i - 1)];
+                    const sw::geo::V3 depth = c.side * Dot(d, c.side);
+                    len += Length((d - depth) * spread + depth);
+                }
+                worst = std::max(worst, std::fabs(len / c.width - 1.0f));
+                sum += std::fabs(len / c.width - 1.0f);
+            }
+        }
+    return rows > 500 && sum / static_cast<double>(rows) < 0.012 && worst < 0.05f;
+}
+// The top edge hangs between its pegs and the hem waves in depth. flatten 0: a board.
+bool RuleDrapes(const Lines& lines, float flatten = 1.0f)
+{
+    size_t judged = 0, good = 0;
+    for (const auto& l : lines)
+        for (const auto& c : l.cloths)
+        {
+            if (!IsWashing(c) || c.openCells || c.lineRow || c.width < 0.4f) continue;
+            float hi = -1e9f, lo = 1e9f, front = -1e9f, rear = 1e9f;
+            for (int i = 0; i <= c.cols; ++i)
+            {
+                const float t = static_cast<float>(i) / static_cast<float>(c.cols);
+                const auto &top = c.rest[static_cast<size_t>(i)], &hem = c.rest[static_cast<size_t>(c.rows * (c.cols + 1) + i)];
+                const auto &a = c.rest[static_cast<size_t>(c.rows * (c.cols + 1))], &b = c.rest.back();
+                const float below = (l.points.front().y - top.y) * flatten, z = Dot(hem - Lerp(a, b, t), c.side) * flatten;
+                hi = std::max(hi, -below); lo = std::min(lo, -below);
+                front = std::max(front, z); rear = std::min(rear, z);
+            }
+            ++judged;
+            good += hi - lo > 0.015f && front - rear > 0.006f;
+        }
+    return judged > 100 && static_cast<float>(good) > 0.95f * static_cast<float>(judged);
+}
+// Everything leans with the scene's one wind (roof_shared.h).
+bool RuleWind(const Lines& lines, float windX = SCENE_WIND_TO_X, float windZ = SCENE_WIND_TO_Z)
+{
+    size_t judged = 0;
+    for (const auto& l : lines)
+        for (const auto& c : l.cloths)
+        {
+            if (!IsWashing(c) || c.openCells || c.lineRow || c.length < 0.4f) continue;
+            float lean = 0;
+            for (int i = 0; i <= c.cols; ++i)
+                lean += Dot(c.rest[static_cast<size_t>(c.rows * (c.cols + 1) + i)] - c.rest[static_cast<size_t>(i)], c.side);
+            lean /= static_cast<float>(c.cols + 1);
+            const float into = windX * c.side.x + windZ * c.side.z;
+            if (std::fabs(lean) < 0.03f) continue;   // the folds' own offset
+            ++judged;
+            if (lean * into < 0) return false;
+        }
+    return judged > 20;
+}
+
 void CheckClothScene(const sw::Config& cfg)
 {
     using namespace sw;
@@ -592,9 +664,35 @@ void CheckClothScene(const sw::Config& cfg)
         if ((vs[i].flags & VF_NO_SNOW) != 0u && vs[i].seed < 1.0f && !vehicle) highest = std::max(highest, vs[i].extra.x);
         astray += vehicle != (k == CLOTH_TARP) || (vs[i].seed < 1.0f && (k == CLOTH_RUG || k == CLOTH_ROPE));
     }
+    size_t tris = 0, pegs = 0, overLine = 0, cut = 0, thick = 0;
+    bool pegged = true;
+    for (const auto& line : lines)
+    {
+        tris += line.indexCount / 3;
+        thick += line.radius > 0.0025f;
+        for (const auto& c : line.cloths)
+        {
+            tris += (c.indexCount + c.pegIndexCount) / 3;
+            pegs += static_cast<size_t>(c.pegs);
+            overLine += c.lineRow > 0;
+            cut += c.openCells > 0;
+            pegged = pegged && c.pegs <= 4 && (c.pegs == 0 || c.pegs == static_cast<int>(ClothPegs(c.width)));
+        }
+    }
+    std::printf("spectest cloth: %zu pegs, %zu pieces thrown over the line, %zu shirts and trousers; %zu triangles\n", pegs, overLine, cut, tris);
+    Check(pegged && pegs > garments.size() && overLine > 5 && cut > 30, "cloth: one to four pegs a piece, some thrown over the line, shirts and trousers among them");
+    Check(thick == 0, "cloth: every washing line is a cord of 5 mm or less");
+    // 60k over the flat boards (25.5k) for everything; the loggia cords and the yard take 5k of it.
+    Check(tris <= 80500, "cloth: washing, lines and pegs stay within the triangle budget");
+    Check(RuleKeepsWidth(lines), "cloth: a row of cloth keeps its width through every fold");
+    Check(!RuleKeepsWidth(lines, 1.08f), "cloth: planted mistake, cloth stretched by 8 percent, is caught");
+    Check(RuleDrapes(lines), "cloth: the top edge sags between the pegs and the hem waves in depth");
+    Check(!RuleDrapes(lines, 0.1f), "cloth: planted mistake, a stiff board, is caught");
+    Check(RuleWind(lines), "cloth: the washing leans with the scene's wind");
+    Check(!RuleWind(lines, -SCENE_WIND_TO_X, -SCENE_WIND_TO_Z), "cloth: planted mistake, a lean against the wind, is caught");
     const float white = WhiteShare(garments, ClothDyeOf);
     std::printf("spectest cloth: %zu garments (%.0f%% white), %zu lines, %zu rugs, lowest %.2f m; courtyard up to %.2f m, %zu vertices: %zu car cover, "
-                "%zu flower, %zu hanging\n", garments.size(), 100.0f * white, ropes, rugs, lowest, highest, courtyard, tarp, flowers, hanging);
+                "%zu flower, %zu hanging\n", garments.size(), 100.0f * white, ropes, rugs, lowest, std::max(highest, 0.0f), courtyard, tarp, flowers, hanging);
     Check(garments.size() > 100 && rugs > 0 && ropes > 0 && courtyard > 0, "cloth: the shipped scene hangs washing, lines and rugs");
     Check(wrong == 0, "cloth: every facade garment, line and rug is read as what it was built as");
     Check(unpaired == 0, "cloth: both faces of every sheet carry the same uv and seed");

@@ -291,6 +291,20 @@ ShadowCoord MakeShadowCoord(float3 wpos, float3 Ngeo)
 }
 
 // Wide soft PCF: 16 Poisson taps over a disc of g.sunShadowSoftness texels, rotated per pixel.
+// The same plane from a smooth normal instead of the triangle. On curved cloth the per-triangle slope steps at every
+// edge, and with a wide filter that prints the mesh as hard-edged darker triangles. The shadow projection is
+// orthographic, so its columns are the light's axes: a plane with normal N has dz/dx = -(N.x' / |x|) (|z| / N.z').
+float2 ShadowPlaneOf(float3 N)
+{
+    float3 c0 = float3(g.sunViewProj[0][0], g.sunViewProj[1][0], g.sunViewProj[2][0]);
+    float3 c1 = float3(g.sunViewProj[0][1], g.sunViewProj[1][1], g.sunViewProj[2][1]);
+    float3 c2 = float3(g.sunViewProj[0][2], g.sunViewProj[1][2], g.sunViewProj[2][2]);
+    float l2 = max(length(c2), 1e-6);
+    float n2 = dot(N, c2) / l2;
+    float k = l2 / (n2 < 0.0 ? min(n2, -0.15) : max(n2, 0.15));   // grazing: the clamp in SunShadow takes over
+    return 2.0 * k * float2(-dot(N, c0) / max(dot(c0, c0), 1e-12), dot(N, c1) / max(dot(c1, c1), 1e-12));
+}
+
 float SunShadow(ShadowCoord sc, float2 pixel)
 {
     float3 p = sc.uvz;

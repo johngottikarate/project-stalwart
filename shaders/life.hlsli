@@ -17,10 +17,12 @@ struct ClothOptics
 };
 ClothOptics NoCloth() { ClothOptics c; c.kind = CLOTH_REFUSE; c.through = 0; c.sheen = 0; c.sheenRough = 0.5; c.film = 1; return c; }
 
-// Height (m) of the creases drying leaves: long soft folds that hang from the pegs, and finer crumpling.
-float ClothCrease(float2 p, float fine)
+// Height (m) of what the mesh is too coarse for: the fine folds round each peg (the mesh has the broad ones from the same
+// function), the long creases that drying leaves, and finer crumpling. u, v: metres across and below the line.
+float ClothCrease(float seed, float width, float2 p, float2 q, float fine)
 {
-    return 0.0075 * VNoise(float2(p.x * 11.0, p.y * 1.7)) + fine * 0.0011 * VNoise(float2(p.x * 38.0 + p.y * 9.0, p.y * 27.0));
+    float fan = width > 0.0 ? ClothFold(seed, width, p.x, p.y, CLOTH_FOLD_FINE, 0.16) : 0.0;
+    return fan + 0.0035 * VNoise(float2(q.x * 11.0, q.y * 1.7)) + fine * 0.0011 * VNoise(float2(q.x * 38.0 + q.y * 9.0, q.y * 27.0));
 }
 
 ClothOptics ShadeCloth(PixelIn pin, inout float3 albedo, inout float rough, inout float3 N)
@@ -59,17 +61,27 @@ ClothOptics ShadeCloth(PixelIn pin, inout float3 albedo, inout float rough, inou
         float2 size = max(pin.panelSize, 0.0);   // (width, length) where the generator gives it, else 0
         ClothDye d = ClothDyeOf(pin.seed, size.x);
         float v = -uv.y;
+        float below = max(pin.extra.y, 0.0);     // metres below the line; v runs from the first hem, over the line or not
         bool onLine = pin.seed >= 1.0 || pin.extra.x > CLOTH_FACADE_Y;   // uv is measured from the line
         albedo = ClothWeave(d, uv.x, onLine ? v : 1.0, fp.x, fp.y, size.y);
         if (!onLine) albedo = d.ground;
-        float damp = onLine ? ClothDamp(d, v, VNoise(float2(uv.x * 9.0 + pin.seed * 31.0, v * 3.0))) : 0.3 * d.wet;
+        float damp = onLine ? ClothDamp(d, below, VNoise(float2(uv.x * 9.0 + pin.seed * 31.0, v * 3.0))) : 0.3 * d.wet;
         albedo *= lerp(1.0, CLOTH_WET_ALBEDO, damp);
         float2 q = uv + ClHash(pin.seed, 31u) * 17.0;
         const float e = 0.004;
         float fine = 1.0 - smoothstep(0.008, 0.03, fpm);
-        float h0 = ClothCrease(q, fine);
-        slope += side * float2(ClothCrease(q + float2(e, 0), fine) - h0, ClothCrease(q + float2(0, e), fine) - h0) / e
+        float2 p = float2(uv.x, below);
+        float h0 = ClothCrease(pin.seed, size.x, p, q, fine);
+        float hu = ClothCrease(pin.seed, size.x, p + float2(e, 0), q + float2(e, 0), fine);
+        float hv = ClothCrease(pin.seed, size.x, p - float2(0, e), q + float2(0, e), fine);   // uv.y runs up the cloth
+        slope += side * float2(hu - h0, hv - h0) / e
                * (1.0 - smoothstep(0.03, 0.1, fpm));
+        // The hem is the cloth folded double, 18 mm deep: a step of one thickness that catches the light on both faces.
+        if (size.y > 0.0)
+        {
+            float h = max(fp.y, 0.0015);
+            slope.y += 0.0007 / h * (ClBand(v, 0.018, 0.5 * h, fp.y) - ClBand(v, size.y - 0.018, 0.5 * h, fp.y));
+        }
         rough = lerp(0.9, 0.8, damp);
         o.through = lerp(CLOTH_THROUGH_DRY, CLOTH_THROUGH_WET, damp);
         o.sheen = 0.3 * (1.0 - 0.6 * damp); o.sheenRough = 0.6;
@@ -81,8 +93,8 @@ ClothOptics ShadeCloth(PixelIn pin, inout float3 albedo, inout float rough, inou
         albedo = ClothRug(pin.seed, uv.x, -uv.y, size.x, size.y, max(fpm, 0.006));   // pile spreads an edge over 6 mm
         // Abrash: each batch of wool took the dye a little differently, in bands across the loom.
         float band = VNoise1(uv.y * 14.0 + pin.seed * 200.0) * 0.6 + VNoise1(uv.y * 45.0 + pin.seed * 90.0) * 0.4;
-        albedo *= lerp(1.0, lerp(0.72, 1.2, band), 1.0 - smoothstep(0.02, 0.08, fpm));
-        albedo = lerp(albedo, float3(0.13, 0.105, 0.085), 0.10 + 0.12 * Fbm(uv * 3.0 + pin.seed * 60.0, 2));   // dust, why it is out here
+        albedo *= lerp(1.0, lerp(0.60, 1.22, band), 1.0 - smoothstep(0.02, 0.08, fpm));
+        albedo = lerp(albedo, float3(0.13, 0.105, 0.085), 0.14 + 0.26 * Fbm(uv * 3.0 + pin.seed * 60.0, 2));   // dust, why it is out here
         // Pile: the tufts lean in patches where it was brushed or trodden, and each knot differs a little.
         float lie = VNoise(uv * float2(7.0, 5.0) + pin.seed * 40.0);
         float knots = VNoise(uv / 0.004) * (1.0 - smoothstep(0.001, 0.003, fpm)) + 0.5 * smoothstep(0.001, 0.003, fpm);
@@ -100,6 +112,11 @@ ClothOptics ShadeCloth(PixelIn pin, inout float3 albedo, inout float rough, inou
             float strand = ClPeriodic(uv.y + uv.x * 0.6, 0.0047, 0.0008, fpm);
             albedo *= 1.12 - 0.55 * strand;
             o.sheen = 0.2; o.sheenRough = 0.6; o.film = 0.0;
+        }
+        else if (o.kind == CLOTH_PEG)
+        {   // split along the grain and gone grey
+            albedo *= lerp(0.72, 1.12, VNoise(float2(uv.x * 900.0, uv.y * 40.0) + pin.seed * 70.0));
+            rough = 0.8; o.film = 0.4;
         }
         else if (o.kind == CLOTH_FLOWER || o.kind == CLOTH_TARP)
             { o.sheen = 0.2; o.sheenRough = 0.6; o.film = o.kind == CLOTH_TARP ? 0.6 : 0.2; }
@@ -129,6 +146,7 @@ float3 ClothThroughLight(PixelIn pin, Surface s, ClothOptics c, float3 V, float2
     b.occl = s.occl * ((pin.flags & VF_LOGGIA) != 0u ? 0.5 : 1.0);
     b.bake = 0.0;
     ShadowCoord sc = MakeShadowCoord(pin.wpos, -pin.Ng);
+    sc.dzduv = ShadowPlaneOf(pin.Ng);
     return ShadeLit(b, pin.wpos, -pin.Ng, reflect(V, pin.Ng) , SunShadow(sc, pixel), pixel);
 }
 

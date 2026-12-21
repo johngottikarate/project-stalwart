@@ -144,6 +144,8 @@ float4 PSMain(VSOut i) : SV_Target
     if ((i.flags & VF_INDOOR) == 0u)
     {
         ShadowCoord sc = MakeShadowCoord(i.wpos, Ng);
+        if (i.material == MAT_CLOTH)
+            sc.dzduv = ShadowPlaneOf(Ng);   // folds: no triangle edges in the soft shadow
         sunShadow = SunShadow(sc, i.pos.xy);
     }
 
