@@ -120,6 +120,11 @@ using uint4 = DirectX::XMUINT4;
 #define VF_NO_SNOW      64u  // never receives snow (undersides, glass, interiors)
 #define VF_GLASS_ENCLOSURE 128u // outer balcony pane; apartment lamp state belongs to the inner window
 #define VF_REAL_INTERIOR 256u // window pane in front of modelled 3D rooms: drawn transparent (reflection only)
+// Finishes (Vertex.panelSize.y, negative so no real panel can carry one)
+#define FINISH_COATED_STEEL -1.0f // MAT_PAINTED_METAL: factory-coated sheet steel (dishes, air conditioners, intercoms);
+                                  // panelPos = (rust exposure 0..1, age 0..1), rust from the rusty_painted_metal scan
+#define FINISH_PLASTIC      -2.0f // MAT_PAINTED_METAL: moulded or extruded plastic (cable sheaths, hoses, LNB caps)
+#define FINISH_POTTING_SOIL -1.0f // MAT_DIRT: dry potting soil on the dirt scan (set 19); windowRect.rgb = mean albedo
 #define VF_ALBEDO_OVERRIDE 512u // windowRect.rgb = linear albedo replacing the material tint; windowRect.a = roughness (0 = material's)
 #define VF_INDOOR       1024u // surface inside a modelled interior: no sky ambient, no sun, no snow or wetness
 #define VF_INNER_PANE   4096u // inner pane of a paired-sash window, seen through the outer one: reduced glass path
@@ -167,6 +172,9 @@ struct Vertex
     // MAT_PAINTED_METAL with no panel (panelSize = 0): panelPos.y = rain shelter, 0 open sky .. 1 fully covered (a
     // canopy, a recess, a balcony above): sheltered paint gets no run-down streaks, only even fading and wear.
     // panelPos.x = the along-coordinate (wpos.x + wpos.z) of a pull handle on the piece, 0 for none: hand grime there.
+    // panelPos.y above 1 = fully sheltered plus an edge mark: 2 on the rim of a sheet, 1 a few centimetres in, so the
+    // rasteriser hands the shader the distance to the rim, where knocks take the paint off.
+    // panelSize.y < 0 on MAT_PAINTED_METAL and MAT_DIRT picks a finish: FINISH_* below.
     float4 windowRect;                  // window opening inside the panel (m): x0, y0, x1, y1; all zero if none
 };
 

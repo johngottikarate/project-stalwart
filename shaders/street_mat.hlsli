@@ -4,7 +4,8 @@
 // MAT_PAINTED_METAL: old enamel on steel (canopy posts, drip edges, rails, intercom, lamp heads). The colour comes
 //   from the generator (VF_ALBEDO_OVERRIDE: windowRect.rgb albedo, windowRect.a roughness). Paint chips off to rust
 //   in patches, rust streaks run down from them, and road grime splashes up the lowest 0.6 m (extra.x = height above
-//   the ground).
+//   the ground). panelSize.y < 0 picks a factory finish instead (FINISH_COATED_STEEL, FINISH_PLASTIC): dishes, air
+//   conditioners, intercoms, cables.
 // MAT_SNOW; extra.y selects the kind (street_build.cpp):
 //   0 ploughed bank or pile: shaded by ApplySnow in shaders/snow.hlsli from the snow scans (not VF_NO_SNOW; the
 //     shape's attributes: panelPos = (road spray, height above the ground), uv in metres, seed per store);
@@ -91,8 +92,67 @@ void ShadeCarPaint(PixelIn pin, inout float3 albedo, inout float rough, inout fl
     rough = lerp(rough, 0.9, crust);
 }
 
+// Factory-coated sheet steel out of doors (satellite dishes, air-conditioner casings, intercoms): a thin even polyester
+// powder coat over galvanised or phosphated steel (docs/agent-reports/shading.md, facade parts). It neither flakes like
+// brushed enamel nor yellows like PVC: it dulls, holds dust, and fails first at rims, seams and bolt holes, which is what
+// panelPos.x marks. The rust there is the cars' (ShadeCarPaint): the scan's own dark texels, revealed by HeightBlend.
+void ShadeCoatedSteel(PixelIn pin, inout float3 albedo, inout float rough, inout float metal, inout float3 N)
+{
+    float exposure = saturate(pin.panelPos.x);
+    float age = saturate(pin.panelPos.y);
+    metal = 0.0;
+    float3 Ng = pin.Ng;
+    // Dust: a grey film, thickest on faces that look up, and drawn out downwards by rain on upright ones.
+    float along = pin.wpos.x + pin.wpos.z;
+    float film = VNoise(float2(along * 9.0, pin.wpos.y * 1.7) + pin.seed * 23.0);
+    float dust = age * saturate(0.10 + 0.30 * film * film + 0.35 * saturate(Ng.y));
+    albedo = lerp(albedo, float3(0.17, 0.155, 0.135), 0.55 * dust);
+    rough = saturate(rough + 0.30 * dust);
+    float want = saturate(exposure * (0.35 + 0.65 * age));
+    [branch] if (want > 0.01)
+    {
+        float3 up = abs(Ng.y) < 0.75 ? float3(0, 1, 0) : normalize(pin.B - Ng * dot(pin.B, Ng));
+        float3 Bv = normalize(up - Ng * dot(up, Ng));
+        float3 Tv = normalize(cross(Bv, Ng));
+        ScanFrame fr = ScanUvFrame(pin.seed * 5.13 + 0.29, SCAN_UPRIGHT);
+        // 0.7 m a repeat: these parts are a third of a car door's size and rust in smaller spots.
+        float2 tuv = ScanApply(fr, float2(dot(pin.wpos, Tv), -dot(pin.wpos, Bv)) / 0.7);
+        float3 scan = TexSetAlbedo(TEXSET_RUSTY_PAINT, tuv);
+        float rustTexel = 1.0 - smoothstep(0.03, 0.11, dot(scan, float3(0.2126, 0.7152, 0.0722)));
+        float w = HeightBlend(0.5, rustTexel, want, 6.0);
+        // Thin rust wash spread by rain from the bare spots: tints the coat before it is gone.
+        float wash = 0.45 * want * (1.0 - w);
+        albedo = lerp(albedo, albedo * float3(0.80, 0.52, 0.32), wash);
+        albedo = lerp(albedo, scan * float3(1.6, 1.25, 1.1), w);
+        rough = lerp(rough, saturate(TexSetArm(TEXSET_RUSTY_PAINT, tuv).g), w);
+        float3 tn = ScanNormal(fr, TexSetNormalMap(TEXSET_RUSTY_PAINT, tuv));
+        N = normalize(lerp(N, normalize(Tv * tn.x + Bv * tn.y + N * max(tn.z, 0.2)), 0.6 * w));
+    }
+}
+
+// Plastic out of doors (cable sheaths, hoses, caps): one colour through its thickness, so no chips and no rust. Sun and
+// dust turn the upper side paler and duller; nothing else shows on a 7 mm cable.
+void ShadeOutdoorPlastic(PixelIn pin, inout float3 albedo, inout float rough, inout float metal)
+{
+    float up = saturate(pin.Ng.y * 0.8 + 0.2);
+    float fade = up * lerp(0.35, 0.65, VNoise(float2(pin.wpos.x + pin.wpos.z, pin.wpos.y) * 7.0 + pin.seed * 13.0));
+    albedo = lerp(albedo, float3(0.16, 0.155, 0.145), 0.5 * fade);
+    rough = saturate(rough + 0.25 * fade);
+    metal = 0.0;
+}
+
 void ShadePaintedMetal(PixelIn pin, inout float3 albedo, inout float rough, inout float metal, inout float3 N)
 {
+    if (pin.panelSize.y < -1.5)
+    {
+        ShadeOutdoorPlastic(pin, albedo, rough, metal);
+        return;
+    }
+    if (pin.panelSize.y < -0.5)
+    {
+        ShadeCoatedSteel(pin, albedo, rough, metal, N);
+        return;
+    }
     if (pin.panelSize.y > 0.5)
     {
         ShadeCarPaint(pin, albedo, rough, metal, N);
@@ -108,11 +168,15 @@ void ShadePaintedMetal(PixelIn pin, inout float3 albedo, inout float rough, inou
     float handleQ = unpanelled ? pin.panelPos.x : 0.0;
     float hand = handleQ != 0.0 ? shelter * smoothstep(0.80, 0.95, pin.extra.x) * (1.0 - smoothstep(1.50, 1.65, pin.extra.x)) *
                                   (1.0 - smoothstep(0.08, 0.30, abs(q.x - handleQ))) : 0.0;
-    // Chips: patchy noise, more of them with age, and where boots and hands knock the paint off.
-    float chip = Fbm(q * 6.0 + pin.seed * 37.0, 3) + 0.25 * VNoise(q * 31.0 + 3.0);
-    float rusty = smoothstep(0.80, 0.86, chip + 0.12 * g.age + 0.10 * kick + 0.06 * hand);
-    // Under cover a chip shows grey primer and dry steel more than rust.
-    float3 rust = lerp(STREET_RUST, float3(0.13, 0.12, 0.11), 0.6 * shelter) * lerp(0.7, 1.25, VNoise(q * 55.0));
+    float rim = unpanelled ? saturate(pin.panelPos.y - 1.0) : 0.0;                    // 1 on a sheet's folded edge
+    // Chips: patchy noise, more of them with age. Under cover nothing lifts the paint but knocks, so the leaf stays
+    // whole (Moscow I-515 door, geometry.md) and only its rim, the kick band and the handle lose small flakes.
+    float chipFreq = lerp(6.0, 17.0, shelter);
+    float chip = Fbm(q * chipFreq + pin.seed * 37.0, 3) + 0.25 * VNoise(q * (5.2 * chipFreq) + 3.0);
+    float knock = shelter * (0.30 * rim + 0.13 * kick + 0.10 * hand - 0.24);
+    float rusty = smoothstep(0.80, 0.86, chip + 0.12 * g.age + knock);
+    // Under cover a chip shows dark primer and dry steel, hardly rust.
+    float3 rust = lerp(STREET_RUST, float3(0.045, 0.047, 0.046), 0.85 * shelter) * lerp(0.7, 1.25, VNoise(q * 55.0));
     // Streaks: noise stretched vertically, hanging below the chips; none under cover.
     float streak = smoothstep(0.55, 0.9, VNoise(float2(q.x * 14.0, q.y * 0.9) + 5.0)) * 0.45 * (1.0 - shelter);
     // Sheltered enamel chalks evenly instead (a little lighter and greyer).
@@ -132,8 +196,8 @@ void ShadePaintedMetal(PixelIn pin, inout float3 albedo, inout float rough, inou
     rough = lerp(rough, 0.9, grime);
     // A faint relief at the chip edges.
     float e = 0.01;
-    float2 d = float2(Fbm((q + float2(e, 0)) * 6.0 + pin.seed * 37.0, 3), Fbm((q + float2(0, e)) * 6.0 + pin.seed * 37.0, 3)) - chip;
-    N = BumpNormal(N, pin.T, pin.B, d / e * smoothstep(0.7, 0.86, chip), 0.004);
+    float2 d = float2(Fbm((q + float2(e, 0)) * chipFreq + pin.seed * 37.0, 3), Fbm((q + float2(0, e)) * chipFreq + pin.seed * 37.0, 3)) - chip;
+    N = BumpNormal(N, pin.T, pin.B, d / e * smoothstep(0.7, 0.86, chip + min(knock, 0.0)), 0.004);
 }
 
 // Dry asphalt albedo of the carriageway at world xz, as scene.hlsl shades MAT_ASPHALT (scan x tint, macro variation),
