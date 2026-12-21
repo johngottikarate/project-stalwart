@@ -446,7 +446,10 @@ int main()
             BuildRoofDetails(dmb, r);
             // a lap bead keeps the snow the membrane beside it keeps (sampled between its vertices, against the membrane's
             // own triangles). The mutation runs the beads straight for a metre, across the stack's melt ring.
-            auto membraneKeep = [&](float x, float z) {
+            auto relAt = [&](float x, float z, float shelter, float keep) {
+                return RoofRelDepth(RoofParapetAt(x, z, r.x0, r.x1, r.z0, r.z1, r.windLocal.x, r.windLocal.z, r.parapetH), shelter, keep);
+            };
+            auto membraneRel = [&](float x, float z) {
                 for (size_t t = 0; t + 2 < mm.indices.size(); t += 3)
                 {
                     const Vertex &A = mm.vertices[mm.indices[t]], &B = mm.vertices[mm.indices[t + 1]], &C = mm.vertices[mm.indices[t + 2]];
@@ -455,7 +458,9 @@ int main()
                     const float u = ((B.pos.z - C.pos.z) * (x - C.pos.x) + (C.pos.x - B.pos.x) * (z - C.pos.z)) / den;
                     const float v = ((C.pos.z - A.pos.z) * (x - C.pos.x) + (A.pos.x - C.pos.x) * (z - C.pos.z)) / den;
                     if (u < -1e-4f || v < -1e-4f || u + v > 1.0001f) continue;
-                    return u * A.panelPos.y + v * B.panelPos.y + (1.0f - u - v) * C.panelPos.y;
+                    const float w = 1.0f - u - v;
+                    return relAt(x, z, u * A.panelPos.x + v * B.panelPos.x + w * C.panelPos.x,
+                                 u * A.panelPos.y + v * B.panelPos.y + w * C.panelPos.y);
                 }
                 return -1.0f;
             };
@@ -472,8 +477,10 @@ int main()
                         if (std::min(A.pos.x, B.pos.x) > 12.0f || std::max(A.pos.x, B.pos.x) < 8.5f) continue;
                         for (float q : {0.25f, 0.5f, 0.75f})
                         {
-                            const float x = A.pos.x + (B.pos.x - A.pos.x) * q, keep = A.panelPos.y + (B.panelPos.y - A.panelPos.y) * q;
-                            worst = std::max(worst, std::fabs(keep - membraneKeep(x, A.pos.z)));
+                            const float x = LerpF(A.pos.x, B.pos.x, q), z = A.pos.z;
+                            if (std::fabs(x - 10.25f) < 0.27f && std::fabs(z - 6.25f) < 0.27f) continue;   // under the stack
+                            const float rel = relAt(x, z, LerpF(A.panelPos.x, B.panelPos.x, q), LerpF(A.panelPos.y, B.panelPos.y, q));
+                            worst = std::max(worst, std::fabs(rel - membraneRel(x, z)));
                             ++samples;
                         }
                     }
@@ -485,10 +492,10 @@ int main()
                 BuildRoofDetails(smb, r, false);
                 size_t nFine = 0, nPlain = 0;
                 const float eFine = beadError(dm, nFine), ePlain = beadError(sm, nPlain);
-                std::printf("  roof beads: keep off the membrane's by %.3f (%zu samples), plain 1 m runs %.3f; detail tris %zu, plain %zu\n",
+                std::printf("  roof beads: relative depth off the membrane's by %.3f (%zu samples), plain 1 m runs %.3f; detail tris %zu, plain %zu\n",
                             eFine, nFine, ePlain, dm.indices.size() / 3, sm.indices.size() / 3);
-                Check(nFine > 0 && eFine < 0.12f, "roof beads: a lap's snow differs from the membrane's beside it");
-                Check(ePlain > 0.12f, "selftest roof beads: 1 m runs across the melt ring passed");
+                Check(nFine > 0 && eFine < 0.11f, "roof beads: a lap's snow differs from the membrane's beside it");
+                Check(ePlain > 0.11f, "selftest roof beads: 1 m runs across the melt ring passed");
             }
             const RoofSite::Drain& dr = r.drains[0];
             auto inSump = [&](float x, float z) { return (x - dr.x) * (x - dr.x) + (z - dr.z) * (z - dr.z) < 0.75f * 0.75f; };

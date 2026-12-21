@@ -833,15 +833,15 @@ void BuildRoofDetails(MeshBuilder& b, const RoofSite& r, bool splitBeads)
     const float y = r.y;
     const uint64_t key = static_cast<uint64_t>(r.seed * 16777216.0f);
     // Lap beads in runs of up to a metre, every 0.125 m across a sump so they bend down into its dish with the
-    // membrane, and halved where a straight run would miss the baked terms by over 0.04 (a stack's melt ring, a walked
-    // line): a 1 m run carried its snow straight across a bare ring as a white strip.
+    // membrane, and halved where a straight run would miss the relative depth by over 0.03 (a stack's melt ring, a
+    // walked line; the drift multiplies an error in the keep by up to 2.8): a 1 m run carried its snow straight across a bare ring as a white strip.
     auto runOk = [&](float xa, float xb, float z) {
         const RoofSnowCauses a = RoofCausesAt(r, xa, z), c = RoofCausesAt(r, xb, z);
         for (float t : {0.25f, 0.5f, 0.75f})
         {
             const RoofSnowCauses m = RoofCausesAt(r, LerpF(xa, xb, t), z);
-            if (std::fabs(m.keep - LerpF(a.keep, c.keep, t)) > 0.04f ||
-                std::fabs(m.bakedShelter - LerpF(a.bakedShelter, c.bakedShelter, t)) > 0.04f) return false;
+            const float rel = RoofRelDepth(m.parapet, LerpF(a.bakedShelter, c.bakedShelter, t), LerpF(a.keep, c.keep, t));
+            if (std::fabs(rel - m.relDepth) > 0.03f) return false;
         }
         return true;
     };
