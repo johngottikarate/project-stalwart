@@ -90,6 +90,17 @@ void Weights()
     Check(plain.mean > 0.25, "mutation: a plain mean must miss", plain.mean);
     const double flat[4] = {0.3, 0.3, 0.3, 0.3};
     Check(Near(ResolveGrey(flat, 4, -1.0), 0.3, 1e-6), "a flat pixel keeps its value", ResolveGrey(flat, 4, -1.0));
+    // Glow: a lamp covering one sample of four. What the picture shows plus what bloom gets back is all of its light.
+    {
+        const double lamp[4] = {50.0, 0.05, 0.05, 0.05};
+        double plainMean = 0.0;
+        for (double v : lamp) plainMean += v / 4.0;
+        const double shown = ResolveGrey(lamp, 4, AA_TONE_K);
+        const double glow = AaGlow(static_cast<float>(plainMean), static_cast<float>(shown));
+        Check(Near(shown + glow, plainMean, 1e-4), "bloom gets all of a small lamp's light", shown + glow);
+        Check(shown < 0.1 * plainMean, "mutation: without the glow target bloom must lose the lamp", shown / plainMean);
+        Check(AaGlow(0.3f, 0.3f) == 0.0f && AaGlow(0.2f, 0.3f) == 0.0f, "a flat pixel or a gaining channel adds no glow");
+    }
     Check(AaSampleWeight(0.0f) == 1.0f && AaSampleWeight(-1.0f) == 1.0f && AaSampleWeight(1e6f) > 0.0f, "weights stay in (0, 1]");
 }
 

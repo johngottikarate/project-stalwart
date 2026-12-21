@@ -3,6 +3,7 @@
 // takes the premultiplied glass, tested against the multisampled depth. Here the layer is averaged and composited by the
 // pipeline's blend (ONE, INV_SRC_ALPHA), so a pane ends as smoothly at its frame as the frame does, after the mirrored
 // puddles as before and without a third target. Alpha writes are masked: SceneHDR keeps its puddle tags.
+// The glow behind the pane (SLOT_AA_GLOW) gets the same blend with nothing added, so it dims by the same transmittance.
 #include "common.hlsli"
 
 struct AaVSOut
@@ -17,7 +18,13 @@ AaVSOut VSMain(uint id : SV_VertexID)
     return o;
 }
 
-float4 PSMain(AaVSOut i) : SV_Target
+struct AaPSOut
+{
+    float4 color : SV_Target0;
+    float4 glow  : SV_Target1;
+};
+
+AaPSOut PSMain(AaVSOut i)
 {
     Texture2DMS<float4> color = ResourceDescriptorHeap[SLOT_SCENE_HDR_MS];
     const int2 px = int2(i.pos.xy);
@@ -25,5 +32,8 @@ float4 PSMain(AaVSOut i) : SV_Target
     float4 layer = 0.0;
     for (uint s = 0; s < n; ++s) layer += color.Load(px, s);
     if (!any(layer > 0.0)) discard;   // no glass here: SceneHDR stays bit-exact
-    return layer / float(n);
+    AaPSOut o;
+    o.color = layer / float(n);
+    o.glow = float4(0.0, 0.0, 0.0, o.color.a);
+    return o;
 }

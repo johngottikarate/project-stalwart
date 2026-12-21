@@ -485,6 +485,7 @@ Main had no anti-aliasing: window frames, panel joints, wires and twigs broke in
 - **Opaque and sky, pass 10 (`aa_resolve.hlsl`, `aa_shared.h`).** Colour is weighted by `1 / (1 + k L)` so one lamp sample cannot outweigh three dark ones. The method is described with k = 1 in [AMD, Optimized Reversible Tonemapper for Resolve](https://gpuopen.com/learn/optimized-reversible-tonemapper-for-resolve/); k belongs to the tone curve, and a sweep against ours gave 2.5 (mean miss 0.050 of the display range against 0.123).
 - **Puddle tags** are classes in HDR alpha, so they are never averaged. Any water sample makes the pixel a receiver with its share of the weight and the water's own depth, so mirrored puddles run at one sample as before.
 - **Glass, pass 11 (`aa_composite.hlsl`).** The same colour target is cleared and reused as a premultiplied layer in front of the multisampled depth, then blended over the frame after the puddles. No third target; alpha writes are masked, so tags survive.
+- **Glow (`SLOT_AA_GLOW`, 19).** The weight that keeps an edge smooth takes light away from its bright samples, and in the first look round (judged by claude-1) far street lamps lost their halo. The resolve now also writes plain mean minus weighted mean (R11G11B10), and only bloom's first downsample adds it back, so a lamp glows with all of its light and its edge stays clean. The glass pass dims that light by the pane's own transmittance.
 - WARP stays at one sample unless `--msaa` asks for more, so the CI smoke is unchanged.
 
 **The reference.** `--jitter-average 64` renders 64 sub-pixel shifted frames (Halton 2, 3) and averages them in display-linear light. `tools/aa_error.py` measures a capture against it on edge pixels and splits the error into pixels the method changed and pixels it could not (a hard edge drawn inside a shader).
@@ -510,7 +511,7 @@ Edge error, 1600x900, in 8-bit code values (review/aa/r2):
 The target (half of main's error) holds in 9 of 9 views on the edges multisampling can change, and in 5 of 9 on all edges. What is left in the wide views is mostly the ground snow's hard blob mask, which the ground-snow branch replaces.
 
 - `msaa = 1` is byte-identical to main in 3 of 3 views, and `--batch` to a single run in 9 of 9 captures.
-- The debug layer at 4x logs 0 errors and 0 warnings. `aatest`: 25 checks. `aa_error.py` and `steadyab.py` have self-tests.
+- The debug layer at 4x logs 0 errors and 0 warnings. `aatest`: 28 checks. `aa_error.py` and `steadyab.py` have self-tests.
 - Memory: the 4x targets take 72 MB at 1600x900. @VRAM4K@
 - Cost: @COST@
 

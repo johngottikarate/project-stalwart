@@ -143,7 +143,7 @@ private:
     // Anti-aliasing ([render] msaa, aa_shared.h): with samples_ > 1 the scene, sky and transparent passes draw into
     // these, and passes 10-11 bring them back to hdr_ and depth_, so puddles, bloom and post never see a sample.
     uint32_t samples_ = 1;
-    ComPtr<ID3D12Resource> hdrMs_, depthMs_;   // kSrvState between uses; null at one sample
+    ComPtr<ID3D12Resource> hdrMs_, depthMs_, aaGlow_;   // kSrvState between uses; null at one sample
     ComPtr<ID3D12PipelineState> psoAaResolve_, psoAaComposite_;
     ComPtr<ID3D12Resource> lampShadow_, lampShadowData_;  // six-face depth array and its LampShadowGPU
     bool lampShadowPending_ = false;                      // render the static faces before the next frame

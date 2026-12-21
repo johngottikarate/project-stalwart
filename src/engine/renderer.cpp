@@ -23,7 +23,8 @@ const D3D12_RESOURCE_STATES kSrvState = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE
 
 // RTV heap layout: backbuffers 0..2, HDR 3, bloom 4..5, multisampled HDR 6. DSV heap: scene depth 0, shadow map 1, lamp
 // faces 2..7, multisampled scene depth 8.
-const uint32_t kRtvHdr = 3, kRtvBloomQ = 4, kRtvBloomS = 5, kRtvHdrMs = 6, kRtvCount = 7;
+const uint32_t kRtvHdr = 3, kRtvBloomQ = 4, kRtvBloomS = 5, kRtvHdrMs = 6, kRtvAaGlow = 7, kRtvCount = 8;
+const DXGI_FORMAT kGlowFormat = DXGI_FORMAT_R11G11B10_FLOAT;   // light only, never negative: half of SceneHDR's size
 const uint32_t kDsvDepth = 0, kDsvShadow = 1, kDsvLampFace0 = 2, kDsvDepthMs = 8, kDsvCount = 9;
 const float kLampShadowFovDegrees = 95.0f;  // a little over 90 so PCF taps at face edges stay inside
 
@@ -445,6 +446,8 @@ void Renderer::CreatePipelines()
         c.SampleDesc.Count = 1;
         c.DepthStencilState.DepthEnable = FALSE;
         c.DSVFormat = DXGI_FORMAT_UNKNOWN;
+        c.NumRenderTargets = 2;
+        c.RTVFormats[1] = kGlowFormat;   // the same blend and mask for both
         c.BlendState.RenderTarget[0].RenderTargetWriteMask =
             D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
         build(c, psoAaComposite_, "aa composite");
@@ -456,8 +459,9 @@ void Renderer::CreatePipelines()
         r.PS = {resolvePs.data(), resolvePs.size()};
         r.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
         r.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-        r.NumRenderTargets = 1;
+        r.NumRenderTargets = 2;
         r.RTVFormats[0] = kHdrFormat;
+        r.RTVFormats[1] = kGlowFormat;
         r.DSVFormat = DXGI_FORMAT_D32_FLOAT;
         build(r, psoAaResolve_, "aa resolve");
     }
@@ -642,9 +646,18 @@ void Renderer::CreateMsaaSizeDependent()
     sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMS;
     sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     device_->CreateShaderResourceView(depthMs_.Get(), &sv, SrvCpu(SLOT_SCENE_DEPTH_MS));
-    const D3D12_RESOURCE_DESC both[2] = {cd, dd};
+
+    D3D12_RESOURCE_DESC gd = Tex2DDesc(kGlowFormat, width_, height_, 1, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+    cv = {};
+    cv.Format = kGlowFormat;
+    SW_CHECK(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &gd, kSrvState, &cv, IID_PPV_ARGS(&aaGlow_)));
+    aaGlow_->SetName(L"AA glow");
+    rtv.ptr += static_cast<SIZE_T>(kRtvAaGlow - kRtvHdrMs) * rtvStride_;
+    device_->CreateRenderTargetView(aaGlow_.Get(), nullptr, rtv);
+    device_->CreateShaderResourceView(aaGlow_.Get(), nullptr, SrvCpu(SLOT_AA_GLOW));
+    const D3D12_RESOURCE_DESC all[3] = {cd, dd, gd};
     Log("msaa: %ux targets at %ux%u, %.1f MB", samples_, width_, height_,
-        static_cast<double>(device_->GetResourceAllocationInfo(0, 2, both).SizeInBytes) / 1048576.0);
+        static_cast<double>(device_->GetResourceAllocationInfo(0, 3, all).SizeInBytes) / 1048576.0);
 }
 
 // The winner map and the two UAVs for the current size. A size whose map does not fit the key turns the feature off
@@ -705,6 +718,7 @@ void Renderer::Resize(uint32_t width, uint32_t height)
     depth_.Reset();
     hdrMs_.Reset();
     depthMs_.Reset();
+    aaGlow_.Reset();
     pprMap_.Reset();
     captureBuffer_.Reset();
     SW_CHECK(swapchain_->ResizeBuffers(kFrames, width, height, kBackbufferFormat, 0));
@@ -1119,8 +1133,10 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     ID3D12Resource* const sceneColor = msaa ? hdrMs_.Get() : hdr_.Get();
     ID3D12Resource* const sceneDepth = msaa ? depthMs_.Get() : depth_.Get();
     D3D12_CPU_DESCRIPTOR_HANDLE sceneRtv = hdrRtv, sceneDsv = depthDsv;
+    D3D12_CPU_DESCRIPTOR_HANDLE hdrAndGlow[2] = {hdrRtv, rtvBase};   // passes 10 and 11 write both
     if (msaa)
     {
+        hdrAndGlow[1].ptr += static_cast<SIZE_T>(kRtvAaGlow) * rtvStride_;
         sceneRtv.ptr = rtvBase.ptr + static_cast<SIZE_T>(kRtvHdrMs) * rtvStride_;
         sceneDsv.ptr = dsvBase.ptr + static_cast<SIZE_T>(kDsvDepthMs) * dsvStride_;
     }
@@ -1243,8 +1259,9 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
         Transition(sceneDepth, D3D12_RESOURCE_STATE_DEPTH_WRITE, kSrvState);
         Transition(hdr_.Get(), kSrvState, D3D12_RESOURCE_STATE_RENDER_TARGET);
         Transition(depth_.Get(), kSrvState, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        Transition(aaGlow_.Get(), kSrvState, D3D12_RESOURCE_STATE_RENDER_TARGET);
         FlushBarriers();
-        list_->OMSetRenderTargets(1, &hdrRtv, FALSE, &depthDsv);
+        list_->OMSetRenderTargets(2, hdrAndGlow, FALSE, &depthDsv);
         DrawFullscreen(psoAaResolve_.Get(), 10);
     }
     stamp();
@@ -1284,7 +1301,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
             Transition(sceneColor, D3D12_RESOURCE_STATE_RENDER_TARGET, kSrvState);
             Transition(sceneDepth, D3D12_RESOURCE_STATE_DEPTH_WRITE, kSrvState);
             FlushBarriers();
-            list_->OMSetRenderTargets(1, &hdrRtv, FALSE, nullptr);
+            list_->OMSetRenderTargets(2, hdrAndGlow, FALSE, nullptr);
             DrawFullscreen(psoAaComposite_.Get(), 11);
         }
     }
@@ -1293,7 +1310,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     // Passes 4-5: bloom downsample, HDR -> 1/4 -> 1/16.
     Transition(hdr_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kSrvState);
     Transition(depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kSrvState);
-    list_->SetPipelineState(psoBloom_.Get());
+    if (msaa) Transition(aaGlow_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kSrvState);
     const uint32_t bloomRtvIndex[2] = {kRtvBloomQ, kRtvBloomS};
     for (uint32_t l = 0; l < 2; ++l)
     {
@@ -1303,8 +1320,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
         br.ptr += static_cast<SIZE_T>(bloomRtvIndex[l]) * rtvStride_;
         list_->OMSetRenderTargets(1, &br, FALSE, nullptr);
         setViewport(BloomW(l), BloomH(l));
-        setPass(4 + l);
-        list_->DrawInstanced(3, 1, 0, 0);
+        DrawFullscreen(psoBloom_.Get(), 4 + l);
         Transition(bloom_[l].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kSrvState);
         stamp();
     }
@@ -1365,7 +1381,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     timingPending_[slot] = measure;
 }
 
-// A fullscreen pass of the anti-aliasing resolve; DrawConstants.a = samples per pixel.
+// A fullscreen pass of the anti-aliasing resolve or of bloom; DrawConstants.a = samples per pixel.
 void Renderer::DrawFullscreen(ID3D12PipelineState* pso, uint32_t pass)
 {
     const DrawConstants dc = {pass, samples_, 0, 0};

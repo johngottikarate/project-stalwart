@@ -23,6 +23,7 @@ float4 PSMain(BloomVSOut i) : SV_Target
     Texture2D<float4> src = ResourceDescriptorHeap[first ? SLOT_SCENE_HDR : SLOT_BLOOM_QUARTER];
     uint sw, sh;
     src.GetDimensions(sw, sh);
+    const bool addGlow = first && dc.a > 1;   // multisampled: the light aa_resolve.hlsl kept out of the picture
     const float2 srcSize = float2(sw, sh);
     const float2 dstSize = max(float2(sw / 4u, sh / 4u), 1.0);
     const float2 center = i.pos.xy / dstSize;
@@ -37,6 +38,11 @@ float4 PSMain(BloomVSOut i) : SV_Target
             // across the whole frame, including sizes not divisible by sixteen.
             float2 uv = center + float2(x, y) * (1.75 / srcSize);
             float3 c = src.SampleLevel(sClamp, uv, 0).rgb;
+            if (addGlow)
+            {
+                Texture2D<float4> glow = ResourceDescriptorHeap[SLOT_AA_GLOW];
+                c += glow.SampleLevel(sClamp, uv, 0).rgb;
+            }
             float w = float((2 - abs(x)) * (2 - abs(y)));
             if (first)
             {
