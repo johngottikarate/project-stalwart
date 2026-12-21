@@ -1373,7 +1373,14 @@ private:
         }
         c.vertexCount = static_cast<uint32_t>(m.vertices.size()) - c.firstVertex;
         c.indexCount = static_cast<uint32_t>(m.indices.size()) - c.firstIndex;
+        SetClothSize(c);
         return c;
+    }
+
+    // The piece's size for cloth_shared.h: the lower hem, a towel's second band, a rug's border and centre.
+    void SetClothSize(const LaundryCloth& c)
+    {
+        for (uint32_t i = 0; i < c.vertexCount; ++i) b_.mesh().vertices[c.firstVertex + i].panelSize = {c.width, c.length};
     }
 
     void Laundry()
@@ -1565,6 +1572,7 @@ private:
         }
         c.vertexCount = static_cast<uint32_t>(m.vertices.size()) - c.firstVertex;
         c.indexCount = static_cast<uint32_t>(m.indices.size()) - c.firstIndex;
+        SetClothSize(c);
         line.cloths.push_back(std::move(c));
         ++st_.cloths;
         if (lines_) lines_->push_back(std::move(line));

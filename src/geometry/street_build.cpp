@@ -16,6 +16,7 @@
 #include "geometry/slab_shade.h"
 #include "shared/light_desc.h"
 #include "geometry/street.h"
+#include "shared/cloth_shared.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -573,7 +574,7 @@ private:
         Ring(base, 0.26f, 0.62f, 0.2f, 0.62f, n, false);          // rim (flat ring, faces up via hint below)
         Ring(base, 0.2f, 0.62f, 0.16f, 0.2f, n, true);            // inner wall
         b_.material = MAT_CLOTH;
-        b_.seed = 0.77f;
+        b_.seed = ClothSeed(CLOTH_REFUSE, 0.77f);
         Disc({c.x, g + 0.47f, c.z}, 0.185f, n, kUp);              // rubbish level
     }
 
