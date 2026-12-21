@@ -219,12 +219,12 @@ void TestConfig(const fs::path& assetRoot)
     uint32_t sets = 0;
     while (sets < TEXSET_MAX && cfg.Has("textures", "set" + std::to_string(sets))) ++sets;
     Check(sets >= TEXSET_COUNT, "[textures] has every required set (TEXSET_COUNT)", std::to_string(sets) + " sets");
-    Check(sets == TEXSET_GLASS_GRIME + 1, "[textures] lists every TEXSET_* id", std::to_string(sets) + " sets");
+    Check(sets == TEXSET_BARK + 1, "[textures] lists every TEXSET_* id", std::to_string(sets) + " sets");
     const char* expect[] = {"precast_concrete_wall", "concrete_wall_008", "rusty_metal_02", "asphalt_02", "snow_02", "snow_03",
                             "asphalt_snow", "concrete_panels", "preconcrete_wall_001", "concrete_wall_006",
                             "rusty_painted_metal", "painted_metal_shutter", "metal_plate", "rusty_corrugated_iron",
                             "wood_peeling_paint_weathered", "weathered_pvc_tank", "plywood", "tarred_gravel",
-                            "concrete_floor_worn_001", "dirt", "cotton_jersey", "glass_imperfections"};
+                            "concrete_floor_worn_001", "dirt", "cotton_jersey", "glass_imperfections", "bark_willow"};
     static_assert(std::size(expect) == TEXSET_COUNT, "one expected scan per TEXSET_* id: add the new set here too");
     int present = 0, heights = 0;
     for (uint32_t s = 0; s < sets && s < std::size(expect); ++s)

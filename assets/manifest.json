@@ -1020,6 +1020,54 @@
       "color_type": 2
     },
     {
+      "path": "assets/third_party/polyhaven/bark_willow/bark_willow_diff_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/bark_willow/bark_willow_diff_2k.png",
+      "md5": "11d41fafbf0bed0376149524f68ac42d",
+      "size": 22304928,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/bark_willow",
+      "width": 2048,
+      "height": 2048,
+      "bits": 16,
+      "color_type": 2
+    },
+    {
+      "path": "assets/third_party/polyhaven/bark_willow/bark_willow_nor_gl_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/bark_willow/bark_willow_nor_gl_2k.png",
+      "md5": "5fd4287a95dc8234f034aca38e8843ea",
+      "size": 23991171,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/bark_willow",
+      "width": 2048,
+      "height": 2048,
+      "bits": 16,
+      "color_type": 2
+    },
+    {
+      "path": "assets/third_party/polyhaven/bark_willow/bark_willow_arm_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/bark_willow/bark_willow_arm_2k.png",
+      "md5": "36070aa7de5cd67deb21843736c07e20",
+      "size": 17176710,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/bark_willow",
+      "width": 2048,
+      "height": 2048,
+      "bits": 16,
+      "color_type": 2
+    },
+    {
+      "path": "assets/third_party/polyhaven/bark_willow/bark_willow_disp_2k.png",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/bark_willow/bark_willow_disp_2k.png",
+      "md5": "24f3754db7a7cf1c320277d62fdc610c",
+      "size": 6477884,
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/bark_willow",
+      "width": 2048,
+      "height": 2048,
+      "bits": 16,
+      "color_type": 0
+    },
+    {
       "path": "assets/third_party/ambientcg/glass_imperfections/glass_imperfections_diff_2k.png",
       "made_by": "tools/make_glass_grime.py",
       "how": "download SurfaceImperfections008_2K-PNG.zip from https://ambientcg.com/view?id=SurfaceImperfections008 (owner's yes), unpack it to assets/third_party/ambientcg/SurfaceImperfections008, then run python -I tools/make_glass_grime.py",
