@@ -375,6 +375,9 @@ int main(int argc, char** argv)
             if (lp.kind == "heating_main")
                 std::printf("  %s (%.1f, %.1f) - (%.1f, %.1f)\n", lp.name.c_str(), lp.points.front().x, lp.points.front().z,
                             lp.points.back().x, lp.points.back().z);
+        for (const geo::CarBuild& c : carsBuilt)
+            std::printf("  car at (%.1f, %.1f) forward (%.2f, %.2f) %s\n", c.origin.x, c.origin.z, c.ax.x, c.ax.z,
+                        geo::CarMovedSinceSnow(c) ? "moved since the fall" : "not moved");
         for (const auto& bl : blocks)
             std::printf("  block at (%.1f, %.1f) c %.2f s %.2f, %.1f x %.1f\n", bl.xf.t.x, bl.xf.t.z, bl.xf.c, bl.xf.s, bl.length, bl.depth);
     }

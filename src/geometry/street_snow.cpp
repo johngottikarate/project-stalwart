@@ -455,13 +455,32 @@ SnowGroundStats BakeGroundSnow(const ScenerySite& site, const std::vector<BlockI
             if (d < 1.5f) melt[k] = std::max(melt[k], 0.75f * std::exp(-d / 0.3f));   // the warm plinth
         });
     }
-    // The main's heat spreads through a metre of soil: bare over the channel, a slush rim fading out over ~2 m (r2: a
-    // 1.3 m rim read as a paved strip).
+    // The main's heat spreads through a metre of soil: bare and wet over the channel, a slush rim feathering out over
+    // 1-2.5 m (r2/r3: a uniform band read as a paved strip). The duct is laid in ~6 m sections; each joint leaks
+    // differently, so the line's width breathes from section to section (seeded per section, smooth between joints),
+    // and the chambers where a branch leaves the trunk (teplokamera) run hottest: a wider bare patch.
+    std::vector<V3> chambers;
     for (const Seg& m : mains)
-        forBox(std::min(m.ax, m.bx) - 2.2f, std::min(m.az, m.bz) - 2.2f, std::max(m.ax, m.bx) + 2.2f, std::max(m.az, m.bz) + 2.2f,
+    {
+        chambers.push_back({m.ax, 0.0f, m.az});
+        chambers.push_back({m.bx, 0.0f, m.bz});
+        const float len = std::hypot(m.bx - m.ax, m.bz - m.az), dx = (m.bx - m.ax) / std::max(len, 1e-3f), dz = (m.bz - m.az) / std::max(len, 1e-3f);
+        const uint64_t seed = HashU(static_cast<uint64_t>(std::lround(m.ax * 10.0f)) & 0xFFFFu, static_cast<uint64_t>(std::lround(m.az * 10.0f)) & 0xFFFFu);
+        auto section = [&](int n) { return 0.7f + 0.55f * Hash01(seed, static_cast<uint64_t>(n) & 0xFFFFu); };
+        forBox(std::min(m.ax, m.bx) - 2.8f, std::min(m.az, m.bz) - 2.8f, std::max(m.ax, m.bx) + 2.8f, std::max(m.az, m.bz) + 2.8f,
                [&](size_t k, float px, float pz) {
-                   melt[k] = std::max(melt[k], 0.95f * (1.0f - Smooth(0.3f, 2.2f, SegDist(px, pz, m.ax, m.az, m.bx, m.bz))));
+                   const float along = std::clamp((px - m.ax) * dx + (pz - m.az) * dz, 0.0f, len) / 6.0f;
+                   const int n = static_cast<int>(std::floor(along));
+                   const float f = along - static_cast<float>(n);
+                   const float w = section(n) + (section(n + 1) - section(n)) * f * f * (3.0f - 2.0f * f);
+                   const float r = SegDist(px, pz, m.ax, m.az, m.bx, m.bz);
+                   melt[k] = std::max(melt[k], 0.95f * (1.0f - Smooth(0.3f * w, 2.2f * w, r)));
                });
+    }
+    for (const V3& c : chambers)
+        forBox(c.x - 3.0f, c.z - 3.0f, c.x + 3.0f, c.z + 3.0f, [&](size_t k, float px, float pz) {
+            melt[k] = std::max(melt[k], 0.95f * (1.0f - Smooth(0.8f, 3.0f, std::hypot(px - c.x, pz - c.z))));
+        });
     for (const Seg& sg : trodden)
     {
         const float r = 1.3f * sg.halfWidth;
@@ -494,7 +513,7 @@ SnowGroundStats BakeGroundSnow(const ScenerySite& site, const std::vector<BlockI
                 const size_t k = G.Idx(i, j);
                 float mt = melt[k], wear = 0, sh = shelter[k], ex = exposure[k];
                 const uint8_t surf = surface[k];
-                if (surf == 2) wear = 0.55f;        // shovelled by the yard keeper: a patchy packed layer stays (r1 0.85 and r2 0.7 left smooth slabs bare)
+                if (surf == 2) wear = std::max(0.45f, trod[k]);   // shovelled: a thin packed layer stays; the walked line wears through it (r3: bare slabs)
                 else if (surf == 3) wear = 0.75f;   // ploughed and driven
                 else
                 {

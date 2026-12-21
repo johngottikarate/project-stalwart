@@ -351,8 +351,17 @@ float SnowGround(PixelIn pin, inout Surface s, float slope)
     float depth = t.rel * fall * slope;
     // Thin snow lies first in the scan's hollows (low height), then hides it from ~5 cm (roof_shared.h).
     float hG = SnowSurfaceHeight(pin);
+    // Over a heating main the ground is wet before it is bare: dark, with a sheen, whatever snow is left (r3: the
+    // melted line returned before this and stayed dry, a paved strip).
+    float wet = smoothstep(0.45, 0.9, t.melt);
+    s.albedo *= lerp(1.0, 0.55, wet);
+    s.rough = lerp(s.rough, 0.12, wet);
     float want = SnowCoverFromDepth(depth, 1.0 - hG);
     if (want <= 0.0) return 0.0;
+    // Snow fills the substrate's cracks and hollows first, so its relief is the first thing to vanish: past ~4 cm
+    // the ground's own height and occlusion stop reaching the colour, the normal and the shadowing (r3: asphalt
+    // cracks printed through 10 cm).
+    float deep = smoothstep(0.01, 0.04, depth);
     // One world-space frame for the whole ground: the snow is one sheet across the ground grid's triangles, so no
     // per-object crop (a seam at every triangle edge, round 1).
     ScanFrame f = ScanUvFrame(1.31, SCAN_ALL);
@@ -360,11 +369,12 @@ float SnowGround(PixelIn pin, inout Surface s, float slope)
     SnowScan b = SnowSample(TEXSET_SNOW_03, f, pin.wpos.xz + 0.37, SNOW_MEAN_03);
     // The grain is already in `want` (hollows first). The heights only break up the transition band, so a flat-topped
     // scan (paving: height near 1 everywhere) cannot win over the snow everywhere (r3: HeightBlend left slabs bare).
-    float snow = saturate(want + (a.h - hG) * 1.0 * want * (1.0 - want));
+    float snow = saturate(want + (a.h - hG * (1.0 - deep)) * want * (1.0 - want));
     if (snow <= 0.0) return 0.0;
     // Worked (trodden, shovelled, driven) snow is snow_03, packed and greyer; untouched snow is snow_02.
     float worked = HeightBlend(a.h, b.h, t.wear, 3.0);
     b.alb = lerp(1.0, b.alb, 0.5);   // snow_03 at half contrast: packed snow, not soil (as SnowBank)
+    a.alb = lerp(1.0, a.alb, 0.75);  // snow_02's twigs and specks, as on a bank top
     float3 alb = lerp(a.alb, b.alb, worked);
     float3 nScan = lerp(a.n, b.n, worked);
     float rough = lerp(a.rough, b.rough, worked);
@@ -383,7 +393,7 @@ float SnowGround(PixelIn pin, inout Surface s, float slope)
     float3 Nd = normalize(pin.Ng - float3(t.gradRel.x, 0.0, t.gradRel.y) * fall);
     float3 Ns = SnowTangentNormal(pin, nScan, lerp(1.0, 0.7, worked));
     s.N = normalize(lerp(s.N, normalize(Ns + Nd - pin.Ng), snow));
-    s.occl = lerp(s.occl, saturate(s.occl * 1.15), snow);
+    s.occl = lerp(s.occl, lerp(saturate(s.occl * 1.15), 1.0, deep), snow);
     SnowGlints(pin, s, s.N, snow * (1.0 - slush) * lerp(1.0, 1.4, scour) * (1.0 - 0.6 * worked));
     return snow;
 }
