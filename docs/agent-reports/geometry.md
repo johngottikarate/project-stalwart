@@ -368,7 +368,13 @@ a steep first hit counts as ground when it lies within a few cm of the walkable 
   thrown away: other agents were compiling.
 - **GPU, main vs r10** (perfab, 1600x900, 5 runs, median of paired deltas; budget +0.3 ms): roof_top +0.208 ms (pairs
   +0.605, +0.208, +0.174, +0.234, -2.513: one 4.86 ms run on main). roof_from_above: cannot tell (median +0.181, pairs
-  -0.915 to +1.139). Both are re-timed with steadyab after the rebase; that is the number to land on.
+  -0.915 to +1.139). Superseded by the steady timing below.
+- **After the rebase onto 4x anti-aliasing (main 9cc7712), the numbers to land on.** steadyab, 1600x900, 3 rounds, main vs
+  roofs, budget +0.3 ms: roof_top 1.171 -> 1.354 (**+0.183**, noise 0.078: inside even with its noise); roof_from_above
+  1.842 -> 2.078 (**+0.236**, noise 0.109: inside at the median, not proven, since difference plus noise is 0.345);
+  street_overview 4.076 -> 4.245 (+0.169, noise 0.294: steadyab says within noise, but all three rounds went the same way,
+  +0.101, +0.112, +0.169, on a view already over its own budget); street_entry 2.603 -> 2.592 (-0.011, within noise).
+  The pictures match the passed r10 ones (`roofs/roof11/pair_r10_vs_rebased.png`); the lap lines from above are fainter.
 - **SnowScanDropTile (7d65729, 5822287):** the tile removal as a function beside SnowSample, for the ground snow.
   scene.ps.cso byte-identical before and after.
 - **Albedo against distance** (the same ground area at 2 / 10 / 30 m, fov 50, final albedo with its snow, inverted through
@@ -381,7 +387,7 @@ a steep first hit counts as ground when it lies within a few cm of the walkable 
   (stack tops under the hoods) keep the flat 0.45 depth. roof_top has no reference photo of the same kind.
 
 ### Restart point
-1. Round 10 PASSED the look gate (claude-2, 2:57 PM CT). When anti-aliasing is on main: rebase, full rebuild, run_tests,
-   check_pr, then steadyab on roof_from_above, roof_top, street_overview, street_entry against main. Then it lands.
+1. Round 10 PASSED the look gate (claude-2, 2:57 PM CT 2026-12-21); rebased on main 9cc7712, rebuilt, tested and timed the
+   same day. Ready to land.
    Follow-ups: the scour patches beside two rooms are near twins from above (vary them by the room's position); canopy tops.
 2. At landing the coordinator adds roof_from_above, roof_top (new framing), rf_drain, rf_stack, rf_exit to data/scene.cfg.
