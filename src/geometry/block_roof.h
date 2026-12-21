@@ -45,6 +45,7 @@ struct RoofObstacle
     float x0, z0, x1, z1;  // plan box (local m)
     float h;               // height above the membrane (m)
     float heat = 0;        // 0..1: warm air leaking out (vent stacks over the flats); melts a ring round it
+    float doorU0 = 0, doorU1 = 0;   // a door's span (local x) in the +z face: no apron there, the threshold instead
 };
 struct RoofSite
 {
@@ -55,6 +56,8 @@ struct RoofSite
     std::vector<RoofObstacle> obstacles;
     struct Walk { float ax, az, bx, bz; };
     std::vector<Walk> walks;   // trodden lines (the exit door to the antennas the technicians tend)
+    struct Drain { float x, z; };
+    std::vector<Drain> drains; // internal funnels: the membrane dips into a sump round each (RoofSumpDip)
     float cell = 0.5f;     // grid spacing (m): drift and melt gradients live at this scale
     float seed = 0;
 };
@@ -68,6 +71,14 @@ struct RoofSnowCauses
     float relDepth = 0;                                    // RoofRelDepth, what the shader computes
 };
 RoofSnowCauses RoofCausesAt(const RoofSite& r, float x, float z);
+
+// The drain sump (SP 17.13330.2017 5.1.25: the membrane lowered 15-20 mm within 0.5-1 m of an internal funnel): a
+// cosine dish 20 mm deep, 0.75 m in radius. Returns how far below r.y the membrane lies at (x, z); slope (optional)
+// gets d(height)/dx, d(height)/dz for the normal.
+float RoofSumpDip(const RoofSite& r, float x, float z, float* slopeX = nullptr, float* slopeZ = nullptr);
+
+// Each drain's cast-iron clamping ring and ribbed dome grate, seated in its sump.
+void BuildRoofDrains(MeshBuilder& b, const RoofSite& r);
 
 // Emits the membrane (MAT_ROOF) as a restricted quadtree whose vertices carry the smooth snow terms (panelPos = (room /
 // stack shelter, keep), panelSize = (parapet height, 1 = baked), windowRect = the roof rect, extra = the local wind,

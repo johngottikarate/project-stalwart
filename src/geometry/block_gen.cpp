@@ -963,16 +963,20 @@ private:
             b_.Box({sc - 1.6f, Htop_, 0.9f}, {sc + 1.6f, Htop_ + 2.4f, 4.1f}, F_NY);
             b_.material = MAT_RUST_METAL;
             b_.Box({sc - 1.68f, Htop_ + 2.4f, 0.82f}, {sc + 1.68f, Htop_ + 2.46f, 4.18f});
-            b_.Box({sc - 0.45f, Htop_, 4.1f}, {sc + 0.45f, Htop_ + 1.9f, 4.14f}, F_NY | F_NZ);
+            // the exit door stands on a raised threshold (SP 17.13330.2017: the membrane turned up 250-300 mm at every
+            // wall, doors included): a 0.3 m concrete sill block the door sits on, and a low step out onto the roof
+            b_.Box({sc - 0.45f, Htop_ + 0.3f, 4.1f}, {sc + 0.45f, Htop_ + 2.2f, 4.14f}, F_NY | F_NZ);
+            b_.material = MAT_CONCRETE;
+            b_.Box({sc - 0.55f, Htop_, 4.1f}, {sc + 0.55f, Htop_ + 0.3f, 4.3f}, F_NY);
+            b_.Box({sc - 0.55f, Htop_, 4.3f}, {sc + 0.55f, Htop_ + 0.15f, 4.6f}, F_NY);
             RecordSolid({sc - 1.68f, Htop_, 0.82f}, {sc + 1.68f, Htop_ + 2.46f, 4.18f});
-            site.obstacles.push_back({sc - 1.6f, 0.9f, sc + 1.6f, 4.1f, 2.4f, 0.0f});
-            site.walks.push_back({sc, 4.35f, sc, 6.5f});   // out of the machine-room door (it faces +z)
-            // Roof drain.
+            RecordSolid({sc - 0.55f, Htop_, 4.1f}, {sc + 0.55f, Htop_ + 0.3f, 4.6f});
+            site.obstacles.push_back({sc - 1.6f, 0.9f, sc + 1.6f, 4.1f, 2.4f, 0.0f, sc - 0.55f, sc + 0.55f});
+            site.walks.push_back({sc, 4.6f, sc, 6.5f});   // off the door's step (the door faces +z)
+            // Roof drain: an internal funnel in its sump mid-roof, well over 0.6 m from the parapets (BuildRoofDrains).
             float xd = 0.5f * (sx0 + sx1) + rng.Range(-2.0f, 2.0f);
-            b_.Box({xd - 0.18f, Htop_, D_ * 0.5f - 0.18f}, {xd + 0.18f, Htop_ + 0.04f, D_ * 0.5f + 0.18f}, F_NY);
-            RecordSolid({xd - 0.18f, Htop_, D_ * 0.5f - 0.18f}, {xd + 0.18f, Htop_ + 0.05f, D_ * 0.5f + 0.18f});
-            b_.material = MAT_SEALANT;
-            b_.Rect({xd - 0.09f, Htop_ + 0.041f, D_ * 0.5f - 0.09f}, {xd + 0.09f, Htop_ + 0.041f, D_ * 0.5f + 0.09f}, kUp);
+            site.drains.push_back({xd, D_ * 0.5f});
+            RecordSolid({xd - 0.19f, Htop_ - 0.02f, D_ * 0.5f - 0.19f}, {xd + 0.19f, Htop_ + 0.11f, D_ * 0.5f + 0.19f});
             // Vent stacks.
             int nv = rng.IRange(2, 3);
             for (int i = 0; i < nv; ++i)
@@ -1024,6 +1028,7 @@ private:
         }
         BuildRoofMembrane(b_, site);
         BuildRoofDetails(b_, site);
+        BuildRoofDrains(b_, site);
         ResetState();
     }
 };

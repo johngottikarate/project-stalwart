@@ -270,6 +270,7 @@ int main()
         r.windLocal = Normalize(V3{SCENE_WIND_TO_X, 0, SCENE_WIND_TO_Z});
         r.obstacles.push_back({-1.6f, 4.0f, 1.6f, 7.0f, 2.4f, 0.0f});     // a machine room
         r.obstacles.push_back({10.0f, 6.0f, 10.5f, 6.5f, 1.0f, 1.0f});    // a warm vent stack
+        r.drains.push_back({-10.0f, 6.0f});                                  // an internal funnel in its sump
         const V3 trueWind = r.windLocal;
         auto leeOk = [trueWind](const RoofSite& q) {
             // downwind of the machine room (the scene's wind) the snow is sheltered, upwind it is not
@@ -417,6 +418,60 @@ int main()
                     2 * static_cast<int>((r.x1 - r.x0) / r.cell) * static_cast<int>((r.z1 - r.z0) / r.cell), openZip, openPlain);
         Check(openZip == 0, "roof membrane: an edge inside the roof not shared by two triangles (a T-junction or a hole)");
         Check(openPlain > 0, "selftest roof membrane: leaves without the fans passed (the check cannot see T-junctions)");
+        // The sump (SP 17.13330.2017 5.1.25): the membrane dips 20 mm at the funnel, its triangles follow the dish within
+        // 1.5 mm (sampled at each triangle's centroid and edge middles), and the details lie on it (laps 3 mm proud at
+        // most). Mutations: the membrane left flat, and the details left at the roof's plane.
+        {
+            Mesh mm, dm;
+            MeshBuilder mmb(mm), dmb(dm);
+            BuildRoofMembrane(mmb, r);
+            BuildRoofDetails(dmb, r);
+            const RoofSite::Drain& dr = r.drains[0];
+            auto inSump = [&](float x, float z) { return (x - dr.x) * (x - dr.x) + (z - dr.z) * (z - dr.z) < 0.75f * 0.75f; };
+            auto dishError = [&](const Mesh& m) {
+                float worst = 0.0f;
+                for (size_t t = 0; t + 2 < m.indices.size(); t += 3)
+                {
+                    const auto& A = m.vertices[m.indices[t]].pos;
+                    const auto& B = m.vertices[m.indices[t + 1]].pos;
+                    const auto& C = m.vertices[m.indices[t + 2]].pos;
+                    const float w[4][3] = {{1.f / 3, 1.f / 3, 1.f / 3}, {0.5f, 0.5f, 0}, {0, 0.5f, 0.5f}, {0.5f, 0, 0.5f}};
+                    for (const auto& q : w)
+                    {
+                        const float x = q[0] * A.x + q[1] * B.x + q[2] * C.x, z = q[0] * A.z + q[1] * B.z + q[2] * C.z;
+                        if (!inSump(x, z)) continue;
+                        const float y = q[0] * A.y + q[1] * B.y + q[2] * C.y;
+                        worst = std::max(worst, std::fabs(y - (r.y - RoofSumpDip(r, x, z))));
+                    }
+                }
+                return worst;
+            };
+            float bottom = 1.0f;
+            for (const auto& v : mm.vertices) bottom = std::min(bottom, v.pos.y);
+            auto detailsOff = [&](const Mesh& m) {   // worst distance of a sump detail vertex outside [dish - 0.5 mm, dish + 4 mm]
+                float worst = 0.0f;
+                for (const auto& v : m.vertices)
+                {
+                    if (!inSump(v.pos.x, v.pos.z) || v.pos.y > r.y + 0.1f) continue;   // the parapet's upstand is far away
+                    const float rel = v.pos.y - (r.y - RoofSumpDip(r, v.pos.x, v.pos.z));
+                    worst = std::max(worst, std::max(-0.0005f - rel, rel - 0.004f));
+                }
+                return worst;
+            };
+            Mesh flat = mm, lifted = dm;
+            for (auto& v : flat.vertices) v.pos.y = r.y;
+            for (auto& v : lifted.vertices) v.pos.y += RoofSumpDip(r, v.pos.x, v.pos.z);
+            size_t sumpDetail = 0;
+            for (const auto& v : dm.vertices) sumpDetail += inSump(v.pos.x, v.pos.z) ? 1 : 0;
+            const float eDish = dishError(mm), eFlat = dishError(flat), eDet = detailsOff(dm), eLift = detailsOff(lifted);
+            std::printf("  roof sump: bottom %.4f m below, dish error %.4f m (flat %.4f), %zu detail verts in it, off by %.4f m (lifted %.4f)\n",
+                        r.y - bottom, eDish, eFlat, sumpDetail, std::max(eDet, 0.0f), eLift);
+            Check(std::fabs((r.y - bottom) - 0.02f) < 0.001f, "roof sump: the membrane does not dip 20 mm at the funnel");
+            Check(eDish < 0.0015f, "roof sump: the membrane's triangles miss the dish by over 1.5 mm");
+            Check(eFlat > 0.0015f, "selftest roof sump: a flat membrane passed");
+            Check(sumpDetail > 0 && eDet <= 0.0f, "roof sump: a lap or patch floats over the dish or sinks into it");
+            Check(eLift > 0.0f, "selftest roof sump: details left at the roof's plane passed");
+        }
         const float eExact = bandError(false), eGrid = bandError(true);
         std::printf("  roof band: per-pixel error %.4f, whole-depth-baked error %.4f (relative depth)\n", eExact, eGrid);
         // a quarter of the cover transition at the scene's snow (0.14-0.57 relative depth, block_roof.cpp kLineTol)
