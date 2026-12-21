@@ -122,6 +122,7 @@ private:
     ComPtr<ID3D12Fence> fence_;
     HANDLE fenceEvent_ = nullptr;
     uint64_t fenceCounter_ = 0;
+    uint64_t warpLastCompletedFence_ = 0;
     uint64_t frameFence_[kFrames] = {};
 
     ComPtr<ID3D12DescriptorHeap> srvHeap_, rtvHeap_, dsvHeap_;

@@ -2,6 +2,7 @@
 #include "renderer.h"
 #include "shared/ppr_shared.h"
 #include <DirectXMath.h>
+#include <psapi.h>
 #include <algorithm>
 #include <cfloat>
 #include <iterator>
@@ -898,6 +899,17 @@ void Renderer::CheckDeviceRemoved(HRESULT hr, const char* what)
     if (SUCCEEDED(hr)) return;
     debugLog_.Drain();  // the layer's account of what went wrong lands in the log before the failure line
     HRESULT reason = device_ ? device_->GetDeviceRemovedReason() : S_OK;
+    if (desc_.warp && device_)
+    {
+        Log("WARP %s: device reason %s, last observed completed fence %llu, last issued fence %llu.",
+            what, HrText(reason).c_str(), static_cast<unsigned long long>(warpLastCompletedFence_),
+            static_cast<unsigned long long>(fenceCounter_));
+        PROCESS_MEMORY_COUNTERS memory = {};
+        if (K32GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory)))
+            Log("WARP process peak working set %llu bytes, peak commit %llu bytes.",
+                static_cast<unsigned long long>(memory.PeakWorkingSetSize),
+                static_cast<unsigned long long>(memory.PeakPagefileUsage));
+    }
     Fail(std::string(what) + " failed: " + HrText(hr) + (FAILED(reason) ? ", device removed: " + HrText(reason) : std::string()));
 }
 
@@ -1232,7 +1244,10 @@ void Renderer::ReadCapture(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t
     const size_t bytes = static_cast<size_t>(fp.RowPitch) * (fp.Height - 1) + static_cast<size_t>(fp.Width) * 4;
     uint8_t* p = nullptr;
     D3D12_RANGE range = {static_cast<SIZE_T>(captureFootprint_.Offset), static_cast<SIZE_T>(captureFootprint_.Offset + bytes)};
-    SW_CHECK(captureBuffer_->Map(0, &range, reinterpret_cast<void**>(&p)));
+    if (desc_.warp)
+        CheckDeviceRemoved(captureBuffer_->Map(0, &range, reinterpret_cast<void**>(&p)), "ReadCapture Map");
+    else
+        SW_CHECK(captureBuffer_->Map(0, &range, reinterpret_cast<void**>(&p)));
     rgba.assign(p + captureFootprint_.Offset, p + captureFootprint_.Offset + bytes);
     D3D12_RANGE noWrite = {0, 0};
     captureBuffer_->Unmap(0, &noWrite);
@@ -1248,6 +1263,23 @@ void Renderer::Signal(uint32_t slot)
 
 void Renderer::WaitForFence(uint64_t value)
 {
+    if (desc_.warp && value != 0)
+    {
+        const auto completed = [this] {
+            const uint64_t observed = fence_->GetCompletedValue();
+            if (observed == UINT64_MAX)
+                CheckDeviceRemoved(DXGI_ERROR_DEVICE_REMOVED, "WARP fence wait");
+            warpLastCompletedFence_ = observed;
+            return observed;
+        };
+        if (completed() >= value) return;
+        CheckDeviceRemoved(fence_->SetEventOnCompletion(value, fenceEvent_), "WARP fence SetEventOnCompletion");
+        const DWORD result = WaitForSingleObject(fenceEvent_, 90000);
+        const uint64_t observed = completed();
+        if (result != WAIT_OBJECT_0 || observed < value)
+            CheckDeviceRemoved(E_FAIL, result == WAIT_TIMEOUT ? "WARP fence wait (90 s timeout)" : "WARP fence wait");
+        return;
+    }
     if (value == 0 || fence_->GetCompletedValue() >= value) return;
     SW_CHECK(fence_->SetEventOnCompletion(value, fenceEvent_));
     const DWORD timeout = desc_.warp ? 90000 : 10000;
