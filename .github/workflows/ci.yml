@@ -2,8 +2,7 @@
 #   policy      (Linux, seconds): track ownership, report updated, test registry, commit credit, file sizes
 #   build-test  (Windows): MSVC /W4 build with zero warnings, shaders through DXC, every registered test tool,
 #               among them assetcheck: startup's file checks replayed from assets/manifest.json (no assets here)
-# GPU work (render captures, determinism hashes, CPU/GPU pass timings) cannot run on hosted runners;
-# it runs on the owner's PC and is recorded in the track report and HANDOFF.md.
+# Hosted CI captures one software-rendered frame on WARP. Hardware captures and timings run on the owner's PC.
 name: ci
 
 on:
@@ -56,3 +55,40 @@ jobs:
           if ($warnings) { $warnings | ForEach-Object { $_.Line }; Write-Error "build has warnings"; exit 1 }
       - name: Run every registered test tool
         run: python -I tools/run_tests.py build-ci
+      - name: Start Stalwart on WARP with stand-in assets
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          $build = (Resolve-Path build-ci).Path
+          $smoke = Join-Path $build warp-smoke
+          & "$build\assetcheck.exe" --write-standins $smoke
+          if ($LASTEXITCODE -ne 0) { throw "Stand-in asset generation failed" }
+          Copy-Item "$build\stalwart.exe" $smoke
+          Copy-Item "$build\shaders" $smoke -Recurse
+          $frame = Join-Path $smoke frame.png
+          $p = Start-Process -FilePath "$smoke\stalwart.exe" -WorkingDirectory $smoke -WindowStyle Hidden -Wait -PassThru -ArgumentList @(
+            '--adapter', 'warp', '--width', '320', '--height', '180', '--warmup', '1', '--out', ('"' + $frame + '"'))
+          $log = Join-Path $smoke stalwart.log
+          if ($p.ExitCode -ne 0 -or !(Test-Path $log) -or !(Select-String -Path $log -Pattern 'startup complete' -Quiet) -or !(Test-Path $frame)) {
+            throw "WARP smoke failed (exit $($p.ExitCode))"
+          }
+          Add-Type -AssemblyName System.Drawing
+          $image = [Drawing.Bitmap]::new($frame)
+          try {
+            if ($image.Width -ne 320 -or $image.Height -ne 180) { throw "Unexpected WARP frame dimensions" }
+            $nonBlack = $false
+            for ($y = 0; $y -lt $image.Height -and !$nonBlack; $y++) {
+              for ($x = 0; $x -lt $image.Width -and !$nonBlack; $x++) {
+                $pixel = $image.GetPixel($x, $y)
+                $nonBlack = $pixel.R -ne 0 -or $pixel.G -ne 0 -or $pixel.B -ne 0
+              }
+            }
+            if (!$nonBlack) { throw "WARP frame is black" }
+          } finally { $image.Dispose() }
+      - name: Upload WARP startup log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: warp-startup-log
+          path: build-ci/warp-smoke/stalwart.log
+          if-no-files-found: ignore

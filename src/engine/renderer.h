@@ -25,6 +25,7 @@ struct RendererDesc
     bool  vsync = true;
     bool  ppr = false;             // [ppr] enabled at creation: SceneHDR gets a UAV and the mirrored-puddle passes exist
     D3dDebugMode d3dDebug = D3dDebugMode::Off;  // [render] d3d_debug / --d3d-debug: the D3D12 debug layer (d3d_debug.h)
+    bool warp = false;
 };
 
 inline constexpr std::array kTimedRenderPasses = {"shadow", "scene", "sky", "ppr project", "ppr resolve", "transparent",
@@ -94,6 +95,7 @@ private:
     void FlushBarriers();
     void Signal(uint32_t slot);
     void WaitForFence(uint64_t value);
+    void DrainBeforeRelease() noexcept;
     void CollectTimings(uint32_t slot);
     std::vector<uint8_t> LoadShader(const std::wstring& name) const;
     D3D12_CPU_DESCRIPTOR_HANDLE SrvCpu(uint32_t slot) const;

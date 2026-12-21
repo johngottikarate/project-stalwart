@@ -12,6 +12,7 @@
 //     [--d3d-debug [on|gpu|off]]                   D3D12 debug layer (bare: on; gpu adds GPU-based validation),
 //                                                  messages and a "D3D12 debug: N errors, M warnings" line in
 //                                                  stalwart.log; overrides [render] d3d_debug (default off)
+//     [--adapter warp]                            use the Windows software D3D12 adapter
 #include "common.h"
 #include "frame_setup.h"
 #include "image_io.h"
@@ -25,6 +26,7 @@
 #include <atomic>
 #include <barrier>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <mutex>
 #include <thread>
@@ -53,6 +55,7 @@ struct Args
     std::string switches;    // --switch living=0,street=1
     std::string ppr;         // --ppr <PuddlePlane id> | off (overrides [ppr] enabled and plane)
     std::string d3dDebug;    // --d3d-debug [on|gpu|off] (overrides [render] d3d_debug)
+    bool warp = false;
 };
 
 bool g_interactive = false;  // windowed mode: also show errors in a message box
@@ -114,6 +117,12 @@ Args ParseArgs()
         else if (k == L"--drop-circuit") { a.dropCircuit = Narrow(need(i, L"--drop-circuit")); ++i; }
         else if (k == L"--switch") { a.switches = Narrow(need(i, L"--switch")); ++i; }
         else if (k == L"--ppr") { a.ppr = Narrow(need(i, L"--ppr")); ++i; }
+        else if (k == L"--adapter")
+        {
+            if (need(i, L"--adapter") != L"warp") Fail("--adapter expects warp");
+            a.warp = true;
+            ++i;
+        }
         else if (k == L"--d3d-debug")
         {
             // The value is optional: take the next argument only if it is a mode, so "--d3d-debug --view x" works.
@@ -460,140 +469,170 @@ int Run(const fs::path& exeDir)
     rd.vsync = !args.shotMode && !args.noVsync;
     rd.ppr = settings.pprEnabled;
     rd.d3dDebug = settings.d3dDebug;
+    rd.warp = args.warp;
     Renderer renderer;
-    renderer.Init(window.Handle(), rd);
-
-    // The textures go up while the scene is built: this thread waits for the loader's workers, then uploads (about
-    // 1 GB with 14 sets), and the main thread does not touch the renderer until it joins (only PprReady, Width and
-    // Height are read). Startup then costs max(BuildScene, load + upload) instead of their sum.
-    std::string textureError;
-    std::jthread textureUpload([&] {
-        try
-        {
-            std::vector<TextureData> texSets;
-            TextureData sky;
-            loader.Finish(texSets, sky);
-            renderer.UploadTextures(std::move(texSets), std::move(sky));
-        }
-        catch (const std::exception& e)
-        {
-            textureError = e.what();
-        }
-    });
-
-    double t = NowSeconds();
-    if (!args.dropCircuit.empty() && !args.shotMode) Fail("--drop-circuit requires a fixed-time capture");
-    const uint32_t droppedCircuit = args.dropCircuit.empty() ? 0u : LightCircuitFromName(args.dropCircuit);
-    if (droppedCircuit == LIGHT_CHANNEL_HERO) settings.heroSwitch = 0.0f;
-    SceneGeometry scene = BuildScene(cfg, droppedCircuit);
-    Log("BuildScene: %zu vertices, %zu triangles, %zu lights, %zu markers in %.0f ms", scene.mesh.vertices.size(),
-        scene.mesh.indices.size() / 3, scene.lights.size(), scene.markers.size(), (NowSeconds() - t) * 1000.0);
-    for (uint32_t idx : scene.mesh.indices)
-        if (idx >= scene.mesh.vertices.size()) Fail("BuildScene returned an index out of range");
-    // Mirrored puddles: the one active plane ([ppr] plane, a SceneGeometry::PuddlePlane id).
-    const SceneGeometry::PuddlePlane* pprPlane = settings.pprEnabled ? FindPuddlePlane(scene, settings.pprPlane) : nullptr;
-    if (settings.pprEnabled)
+    try
     {
-        if (pprPlane)
-            Log("ppr: plane %s at (%.3f, %.4f, %.3f), radius %.3f m%s", pprPlane->id.c_str(), pprPlane->center.x,
-                pprPlane->center.y, pprPlane->center.z, pprPlane->radius, renderer.PprReady() ? "" : " (renderer not ready: off)");
-        else
+        renderer.Init(window.Handle(), rd);
+
+        // The textures go up while the scene is built: this thread waits for the loader's workers, then uploads (about
+        // 1 GB with 14 sets), and the main thread does not touch the renderer until it joins (only PprReady, Width and
+        // Height are read). Startup then costs max(BuildScene, load + upload) instead of their sum.
+        std::exception_ptr textureError;
+        std::jthread textureUpload([&] {
+            try
+            {
+                std::vector<TextureData> texSets;
+                TextureData sky;
+                loader.Finish(texSets, sky);
+                renderer.UploadTextures(std::move(texSets), std::move(sky));
+            }
+            catch (const std::exception& e)
+            {
+                Log("ERROR during texture upload: %s", e.what());
+                textureError = std::current_exception();
+            }
+            catch (...)
+            {
+                Log("ERROR during texture upload: unknown exception");
+                textureError = std::current_exception();
+            }
+        });
+
+        double t = NowSeconds();
+        if (!args.dropCircuit.empty() && !args.shotMode) Fail("--drop-circuit requires a fixed-time capture");
+        const uint32_t droppedCircuit = args.dropCircuit.empty() ? 0u : LightCircuitFromName(args.dropCircuit);
+        if (droppedCircuit == LIGHT_CHANNEL_HERO) settings.heroSwitch = 0.0f;
+        SceneGeometry scene = BuildScene(cfg, droppedCircuit);
+        Log("BuildScene: %zu vertices, %zu triangles, %zu lights, %zu markers in %.0f ms", scene.mesh.vertices.size(),
+            scene.mesh.indices.size() / 3, scene.lights.size(), scene.markers.size(), (NowSeconds() - t) * 1000.0);
+        for (uint32_t idx : scene.mesh.indices)
+            if (idx >= scene.mesh.vertices.size()) Fail("BuildScene returned an index out of range");
+        // Mirrored puddles: the one active plane ([ppr] plane, a SceneGeometry::PuddlePlane id).
+        const SceneGeometry::PuddlePlane* pprPlane = settings.pprEnabled ? FindPuddlePlane(scene, settings.pprPlane) : nullptr;
+        if (settings.pprEnabled)
         {
-            std::string ids;
-            for (const auto& p : scene.puddles) ids += (ids.empty() ? "" : ", ") + p.id;
-            Log("ppr: off: [ppr] plane = '%s' is not a puddle of this scene (%s)", settings.pprPlane.c_str(), ids.c_str());
+            if (pprPlane)
+                Log("ppr: plane %s at (%.3f, %.4f, %.3f), radius %.3f m%s", pprPlane->id.c_str(), pprPlane->center.x,
+                    pprPlane->center.y, pprPlane->center.z, pprPlane->radius, renderer.PprReady() ? "" : " (renderer not ready: off)");
+            else
+            {
+                std::string ids;
+                for (const auto& p : scene.puddles) ids += (ids.empty() ? "" : ", ") + p.id;
+                Log("ppr: off: [ppr] plane = '%s' is not a puddle of this scene (%s)", settings.pprPlane.c_str(), ids.c_str());
+            }
         }
-    }
-    auto withPpr = [&](FrameConstants fc) {
-        fc.ppr = BuildPprFrame(pprPlane, renderer.PprReady(), settings.debugView, fc.viewProj, fc.cameraPos,
-                               renderer.Width(), renderer.Height());
-        return fc;
-    };
+        auto withPpr = [&](FrameConstants fc) {
+            fc.ppr = BuildPprFrame(pprPlane, renderer.PprReady(), settings.debugView, fc.viewProj, fc.cameraPos,
+                                   renderer.Width(), renderer.Height());
+            return fc;
+        };
 
-    Director director;
-    director.Load(cfg, scene);
-    Log("Director: %d shots", director.ShotCount());
+        Director director;
+        director.Load(cfg, scene);
+        Log("Director: %d shots", director.ShotCount());
 
-    const double textureWait = NowSeconds();
-    textureUpload.join();
-    if (!textureError.empty()) Fail(textureError);
-    Log("textures ready: the main thread waited %.0f ms for them after the scene", (NowSeconds() - textureWait) * 1000.0);
-    renderer.UploadScene(scene, materials);
+        const double textureWait = NowSeconds();
+        textureUpload.join();
+        if (textureError) std::rethrow_exception(textureError);
+        Log("textures ready: the main thread waited %.0f ms for them after the scene", (NowSeconds() - textureWait) * 1000.0);
+        renderer.UploadScene(scene, materials);
 
-    XMFLOAT4X4 sunViewProj;
-    XMStoreFloat4x4(&sunViewProj, FitSunViewProj(XMLoadFloat3(&settings.sunDir), scene.boundsMin, scene.boundsMax, settings.shadowMapSize));
-    const LightCounts lightCounts = CountLights(scene.lights);
-    Log("startup complete in %.0f ms", (NowSeconds() - tStart) * 1000.0);
+        XMFLOAT4X4 sunViewProj;
+        XMStoreFloat4x4(&sunViewProj, FitSunViewProj(XMLoadFloat3(&settings.sunDir), scene.boundsMin, scene.boundsMax, settings.shadowMapSize));
+        const LightCounts lightCounts = CountLights(scene.lights);
+        Log("startup complete in %.0f ms", (NowSeconds() - tStart) * 1000.0);
 
-    uint64_t frameIndex = 0;
-    if (args.shotMode)
-    {
-        if (args.shot < 0 || args.shot >= director.ShotCount())
-            Fail("--shot " + std::to_string(args.shot) + " is out of range (0.." + std::to_string(director.ShotCount() - 1) + ")");
-        director.Seek(args.shot, args.time);
-        ViewOverride view;
-        if (!args.view.empty()) view = ReadView(cfg, args.view, scene);
-        else if (!args.camera.empty()) view = ParseCameraArg(args.camera);
-        if (args.hero >= 0.0f) view.heroWindowOn = args.hero;  // camera stays the Director's unless a view is active
-        const int warmupFrames = args.warmup > 1 ? 1 : 0;
-        double cpuSum = 0;
-        for (int i = 0; i < args.warmup; ++i)
+        uint64_t frameIndex = 0;
+        if (args.shotMode)
         {
-            const bool measure = i >= warmupFrames;
-            const double f0 = measure ? NowSeconds() : 0;
-            director.Update(0.0, InputState{});
+            if (args.shot < 0 || args.shot >= director.ShotCount())
+                Fail("--shot " + std::to_string(args.shot) + " is out of range (0.." + std::to_string(director.ShotCount() - 1) + ")");
+            director.Seek(args.shot, args.time);
+            ViewOverride view;
+            if (!args.view.empty()) view = ReadView(cfg, args.view, scene);
+            else if (!args.camera.empty()) view = ParseCameraArg(args.camera);
+            if (args.hero >= 0.0f) view.heroWindowOn = args.hero;  // camera stays the Director's unless a view is active
+            const int warmupFrames = args.warmup > 1 ? 1 : 0;
+            double cpuSum = 0;
+            const double captureStart = args.warp ? NowSeconds() : 0.0;
+            for (int i = 0; i < args.warmup; ++i)
+            {
+                const bool measure = i >= warmupFrames;
+                const double f0 = measure ? NowSeconds() : 0;
+                director.Update(0.0, InputState{});
+                FrameConstants fc = withPpr(BuildFrameConstants(settings, director, sunViewProj, lightCounts, renderer.Width(),
+                                                                renderer.Height(), frameIndex++, view));
+                renderer.RenderFrame(fc, i == args.warmup - 1, measure);
+                if (measure) cpuSum += NowSeconds() - f0;
+            }
+            std::vector<uint8_t> pixels;
+            uint32_t w = 0, h = 0;
+            size_t pitch = 0;
+            if (args.warp)
+                Log("WARP CPU frame submission %.3f ms/frame", cpuSum * 1000.0 / (args.warmup - warmupFrames));
+            renderer.ReadCapture(pixels, w, h, pitch);
+            if (args.warp)
+                Log("WARP GPU complete and read back in %.3f ms for %d frame(s)",
+                    (NowSeconds() - captureStart) * 1000.0, args.warmup);
+            SavePngRgb(args.out, w, h, pixels.data(), pitch);
+            Log("shot %d t=%.2f %ux%u -> %s (%s)", args.shot, args.time, w, h, Narrow(args.out).c_str(), director.Status().c_str());
+            LogRenderTimings(renderer.AverageTimings());
+            Log("CPU frame submission %.3f ms/frame (includes Director update, slot waits and Present)",
+                cpuSum * 1000.0 / (args.warmup - warmupFrames));
+            return 0;
+        }
+
+        Gamepad pad;
+        double prev = NowSeconds(), titleTimer = 0;
+        int titleFrames = 0;
+        while (window.PumpMessages())
+        {
+            if (window.TakeResized()) renderer.Resize(window.ClientWidth(), window.ClientHeight());
+            if (window.Minimized()) { Sleep(16); prev = NowSeconds(); continue; }
+            const double now = NowSeconds();
+            const double dt = std::min(now - prev, 0.25);
+            prev = now;
+
+            InputState input = window.TakeInput();
+            pad.Poll(now);
+            pad.Apply(input);
+            director.Update(dt, input);
             FrameConstants fc = withPpr(BuildFrameConstants(settings, director, sunViewProj, lightCounts, renderer.Width(),
-                                                            renderer.Height(), frameIndex++, view));
-            renderer.RenderFrame(fc, i == args.warmup - 1, measure);
-            if (measure) cpuSum += NowSeconds() - f0;
+                                                            renderer.Height(), frameIndex++));
+            renderer.RenderFrame(fc, false);
+
+            titleTimer += dt;
+            ++titleFrames;
+            if (titleTimer >= 0.5)
+            {
+                wchar_t extra[112];
+                swprintf_s(extra, L"  |  %.1f fps  |  GPU %.2f ms%s", titleFrames / titleTimer,
+                           renderer.LastGpuMilliseconds(), pad.Connected() ? L"  |  pad" : L"");
+                window.SetTitle(Widen(director.Status()) + extra);
+                titleTimer = 0;
+                titleFrames = 0;
+            }
         }
-        std::vector<uint8_t> pixels;
-        uint32_t w = 0, h = 0;
-        size_t pitch = 0;
-        renderer.ReadCapture(pixels, w, h, pitch);
-        SavePngRgb(args.out, w, h, pixels.data(), pitch);
-        Log("shot %d t=%.2f %ux%u -> %s (%s)", args.shot, args.time, w, h, Narrow(args.out).c_str(), director.Status().c_str());
+        renderer.WaitIdle();
+        Log("exit after %llu frames", static_cast<unsigned long long>(frameIndex));
         LogRenderTimings(renderer.AverageTimings());
-        Log("CPU frame submission %.3f ms/frame (includes Director update, slot waits and Present)",
-            cpuSum * 1000.0 / (args.warmup - warmupFrames));
         return 0;
     }
-
-    Gamepad pad;
-    double prev = NowSeconds(), titleTimer = 0;
-    int titleFrames = 0;
-    while (window.PumpMessages())
+    catch (const EngineError&)
     {
-        if (window.TakeResized()) renderer.Resize(window.ClientWidth(), window.ClientHeight());
-        if (window.Minimized()) { Sleep(16); prev = NowSeconds(); continue; }
-        const double now = NowSeconds();
-        const double dt = std::min(now - prev, 0.25);
-        prev = now;
-
-        InputState input = window.TakeInput();
-        pad.Poll(now);
-        pad.Apply(input);
-        director.Update(dt, input);
-        FrameConstants fc = withPpr(BuildFrameConstants(settings, director, sunViewProj, lightCounts, renderer.Width(),
-                                                        renderer.Height(), frameIndex++));
-        renderer.RenderFrame(fc, false);
-
-        titleTimer += dt;
-        ++titleFrames;
-        if (titleTimer >= 0.5)
-        {
-            wchar_t extra[112];
-            swprintf_s(extra, L"  |  %.1f fps  |  GPU %.2f ms%s", titleFrames / titleTimer,
-                       renderer.LastGpuMilliseconds(), pad.Connected() ? L"  |  pad" : L"");
-            window.SetTitle(Widen(director.Status()) + extra);
-            titleTimer = 0;
-            titleFrames = 0;
-        }
+        throw; // Fail logged the error before unwinding.
     }
-    renderer.WaitIdle();
-    Log("exit after %llu frames", static_cast<unsigned long long>(frameIndex));
-    LogRenderTimings(renderer.AverageTimings());
-    return 0;
+    catch (const std::exception& e)
+    {
+        Log("ERROR during renderer startup, frame or capture: %s", e.what());
+        throw;
+    }
+    catch (...)
+    {
+        Log("ERROR during renderer startup, frame or capture: unknown exception");
+        throw;
+    }
 }
 
 } // namespace

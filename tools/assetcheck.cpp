@@ -16,7 +16,7 @@
 //      records cannot drift from the files.
 // --selftest plants each fault the checks exist for and requires each to be caught.
 //
-//   assetcheck [--selftest] [--manifest PATH] [--assets DIR]
+//   assetcheck [--selftest] [--manifest PATH] [--assets DIR] [--write-standins DIR]
 #include "config.h"
 #include "engine/frame_setup.h"
 #include "engine/image_io.h"
@@ -308,6 +308,81 @@ bool WriteStandIn(const fs::path& path, const Entry& e)
            SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
 }
 
+bool WriteStandInSky(const fs::path& path, const Entry& e)
+{
+    if (e.width < 1 || e.height < 1 || e.width > kMaxImageExtent || e.height > kMaxImageExtent)
+        return false;
+    std::ofstream out(path, std::ios::binary);
+    out << "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y " << e.height << " +X " << e.width << '\n';
+    std::string row;
+    row.reserve(static_cast<size_t>(e.width) * 4);
+    for (int64_t x = 0; x < e.width; ++x) row.append("\x80\x80\x80\x80", 4);
+    for (int64_t y = 0; y < e.height; ++y) out.write(row.data(), static_cast<std::streamsize>(row.size()));
+    out.close();
+    return bool(out);
+}
+
+void WriteStandInTree(const fs::path& sourceConfig, const fs::path& dir,
+                      const std::vector<Need>& needs, const std::vector<Entry>& files)
+{
+    const auto start = std::chrono::steady_clock::now();
+    const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    SW_CHECK(hr);
+    struct ComScope { ~ComScope() { CoUninitialize(); } } com;
+    std::map<std::string, const Entry*> byPath;
+    for (const auto& entry : files) byPath.emplace(entry.path, &entry);
+    size_t written = 0;
+    for (const auto& need : needs)
+    {
+        const auto it = byPath.find(need.path);
+        if (it == byPath.end() && need.optional) continue;
+        if (it == byPath.end()) throw std::runtime_error("no manifest entry for " + need.path);
+        const fs::path path = dir / need.path;
+        fs::create_directories(path.parent_path());
+        const bool ok = need.set < 0 ? WriteStandInSky(path, *it->second) : WriteStandIn(path, *it->second);
+        if (!ok) throw std::runtime_error("could not write " + path.string());
+        ++written;
+    }
+
+    fs::create_directories(dir / "data");
+    std::ifstream input(sourceConfig);
+    std::ofstream output(dir / "data/scene.cfg");
+    if (!input || !output) throw std::runtime_error("could not open stand-in scene config");
+    const std::string prefix = Narrow(dir.generic_wstring()) + "/";
+    bool renderSection = false;
+    for (std::string line; std::getline(input, line);)
+    {
+        const auto first = line.find_first_not_of(" \t");
+        if (first != std::string::npos && line[first] == '[')
+        {
+            renderSection = line.compare(first, 8, "[render]") == 0;
+            if (renderSection)
+            {
+                output << line << "\nshadow_map_size = 512\nlamp_shadow_size = 256\n";
+                continue;
+            }
+        }
+        const auto equals = line.find('=');
+        if (equals != std::string::npos)
+        {
+            if (renderSection && first < equals)
+            {
+                const auto last = line.find_last_not_of(" \t", equals - 1);
+                const auto key = line.substr(first, last - first + 1);
+                if (key == "shadow_map_size" || key == "lamp_shadow_size") continue;
+            }
+            const auto value = line.find_first_not_of(" \t", equals + 1);
+            if (value != std::string::npos && line.compare(value, 7, "assets/") == 0)
+                line.insert(value, prefix);
+        }
+        output << line << '\n';
+    }
+    output.close();
+    if (input.bad() || !output) throw std::runtime_error("could not write stand-in scene config");
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    std::printf("assetcheck: wrote %zu stand-in images in %.3f s\n", written, seconds);
+}
+
 void CheckStandIns(const std::vector<Need>& needs, const std::vector<Entry>& files)
 {
     struct Com { Com() { (void)CoInitializeEx(nullptr, COINIT_MULTITHREADED); } ~Com() { CoUninitialize(); } } com;
@@ -406,7 +481,7 @@ fs::path FindRoot()
 
 int main(int argc, char** argv)
 {
-    std::string manifestArg, assetsArg;
+    std::string manifestArg, assetsArg, standInsArg;
     bool selftest = false;
     for (int i = 1; i < argc; ++i)
     {
@@ -414,6 +489,11 @@ int main(int argc, char** argv)
         if (a == "--selftest") selftest = true;
         else if (a == "--manifest" && i + 1 < argc) manifestArg = argv[++i];
         else if (a == "--assets" && i + 1 < argc) assetsArg = argv[++i];
+        else if (a == "--write-standins")
+        {
+            if (i + 1 == argc) { std::puts("FAIL: --write-standins requires a directory"); return 1; }
+            standInsArg = argv[++i];
+        }
     }
     try
     {
@@ -439,6 +519,12 @@ int main(int argc, char** argv)
         for (const auto& p : CheckStartup(needs, files, root)) Check(false, p);
         Check(files.size() > 0, "assets/manifest.json lists files");
 
+        if (!standInsArg.empty())
+        {
+            if (failures) return 1;
+            WriteStandInTree(root / "data/scene.cfg", fs::absolute(fs::path(standInsArg)), needs, files);
+            return 0;
+        }
         CheckStandIns(needs, files);
 
         // Where the assets exist, the records must match the files (the owner's PC; CI has none).

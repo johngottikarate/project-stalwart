@@ -6,6 +6,7 @@
 #include <cfloat>
 #include <iterator>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 
@@ -67,10 +68,7 @@ uint64_t AlignUp(uint64_t v, uint64_t a) { return (v + a - 1) / a * a; }
 
 Renderer::~Renderer()
 {
-    if (device_ && queue_ && fence_)
-    {
-        try { WaitIdle(); } catch (...) {}
-    }
+    DrainBeforeRelease();
     if (constants_ && constantsPtr_) constants_->Unmap(0, nullptr);
     if (fenceEvent_) CloseHandle(fenceEvent_);
 }
@@ -201,17 +199,30 @@ void Renderer::CreateDevice()
     for (UINT i = 0;; ++i)
     {
         ComPtr<IDXGIAdapter1> a;
-        if (factory_->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&a)) == DXGI_ERROR_NOT_FOUND)
+        if (desc_.warp)
+            SW_CHECK(factory_->EnumWarpAdapter(IID_PPV_ARGS(&a)));
+        else if (factory_->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&a)) == DXGI_ERROR_NOT_FOUND)
             break;
         DXGI_ADAPTER_DESC1 ad = {};
         a->GetDesc1(&ad);
-        if (ad.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
+        if (!desc_.warp && (ad.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
         ComPtr<ID3D12Device> dev;
-        if (FAILED(D3D12CreateDevice(a.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev)))) continue;
+        const HRESULT create = D3D12CreateDevice(a.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev));
+        if (desc_.warp && FAILED(create))
+            Fail("WARP D3D12 device creation at feature level 12_0 failed: " + HrText(create));
+        if (FAILED(create)) continue;
 
         D3D12_FEATURE_DATA_SHADER_MODEL sm = {D3D_SHADER_MODEL_6_6};
-        if (FAILED(dev->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm))) || sm.HighestShaderModel < D3D_SHADER_MODEL_6_6)
+        const HRESULT shaderModel = dev->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm));
+        if (desc_.warp && FAILED(shaderModel))
+            Fail("WARP shader model 6.6 capability query failed: " + HrText(shaderModel));
+        if (FAILED(shaderModel) || sm.HighestShaderModel < D3D_SHADER_MODEL_6_6)
         {
+            if (desc_.warp)
+            {
+                Log("WARP highest shader model: 0x%x", static_cast<unsigned>(sm.HighestShaderModel));
+                Fail("WARP lacks shader model 6.6");
+            }
             Log("adapter %s lacks shader model 6.6, skipping", Narrow(ad.Description).c_str());
             continue;
         }
@@ -225,12 +236,17 @@ void Renderer::CreateDevice()
         fl.pFeatureLevelsRequested = levels;
         device_->CheckFeatureSupport(D3D12_FEATURE_FEATURE_LEVELS, &fl, sizeof(fl));
         D3D12_FEATURE_DATA_D3D12_OPTIONS opt = {};
-        device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &opt, sizeof(opt));
+        const HRESULT options = device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &opt, sizeof(opt));
+        if (desc_.warp && FAILED(options))
+            Fail("WARP resource binding capability query failed: " + HrText(options));
         Log("adapter: %s, %llu MB VRAM, max feature level 0x%x, resource binding tier %d", adapterName_.c_str(),
             static_cast<unsigned long long>(ad.DedicatedVideoMemory >> 20), fl.MaxSupportedFeatureLevel,
             static_cast<int>(opt.ResourceBindingTier));
         if (opt.ResourceBindingTier < D3D12_RESOURCE_BINDING_TIER_3)
+        {
+            if (desc_.warp) Fail("WARP lacks resource binding tier 3 for directly indexed heaps");
             Log("warning: resource binding tier < 3; directly indexed heaps may not work");
+        }
         debugLog_.Attach(device_.Get());
         return;
     }
@@ -377,9 +393,12 @@ void Renderer::CreatePipelines()
 
     // Transparent: scene shaders, premultiplied alpha over the lit frame, depth test without writes,
     // both faces (glass is seen from inside rooms too).
+    // WARP can stall on the shared pixel shader here. The specialized variant
+    // keeps the transparent shading and omits the unreachable opaque path.
+    const auto transparentPs = LoadShader(L"scene.transparent.ps");
     d = base;
     d.VS = {sceneVs.data(), sceneVs.size()};
-    d.PS = {scenePs.data(), scenePs.size()};
+    d.PS = {transparentPs.data(), transparentPs.size()};
     d.NumRenderTargets = 1;
     d.RTVFormats[0] = kHdrFormat;
     d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
@@ -1231,17 +1250,49 @@ void Renderer::WaitForFence(uint64_t value)
 {
     if (value == 0 || fence_->GetCompletedValue() >= value) return;
     SW_CHECK(fence_->SetEventOnCompletion(value, fenceEvent_));
-    if (WaitForSingleObject(fenceEvent_, 10000) != WAIT_OBJECT_0)
-        CheckDeviceRemoved(E_FAIL, "GPU fence wait (10 s timeout)");
+    const DWORD timeout = desc_.warp ? 90000 : 10000;
+    if (WaitForSingleObject(fenceEvent_, timeout) != WAIT_OBJECT_0)
+        CheckDeviceRemoved(E_FAIL, desc_.warp ? "WARP fence wait (90 s timeout)" : "GPU fence wait (10 s timeout)");
 }
 
-void Renderer::WaitIdle()
+void Renderer::DrainBeforeRelease() noexcept
+{
+    if (!device_ || !queue_ || !fence_ || !fenceEvent_) return;
+    const uint64_t marker = ++fenceCounter_;
+    const HRESULT reason = device_->GetDeviceRemovedReason();
+    const HRESULT signal = SUCCEEDED(reason) ? queue_->Signal(fence_.Get(), marker) : reason;
+    // A previous fence wait may still have a signal pending on the ordinary event.
+    const HANDLE drainEvent = SUCCEEDED(signal) ? CreateEventW(nullptr, FALSE, FALSE, nullptr) : nullptr;
+    const HRESULT event = drainEvent ? fence_->SetEventOnCompletion(marker, drainEvent) :
+        (FAILED(signal) ? signal : HRESULT_FROM_WIN32(GetLastError()));
+    if (SUCCEEDED(event) && WaitForSingleObject(drainEvent, 10000) == WAIT_OBJECT_0 &&
+        SUCCEEDED(device_->GetDeviceRemovedReason()) && fence_->GetCompletedValue() >= marker)
+    {
+        CloseHandle(drainEvent);
+        return;
+    }
+
+    Log("ERROR: GPU queue could not be drained before release (signal 0x%08X, event 0x%08X, device 0x%08X). Exiting with resources retained.",
+        static_cast<unsigned>(signal), static_cast<unsigned>(event),
+        static_cast<unsigned>(device_->GetDeviceRemovedReason()));
+    // The process owns these objects. Bypass stack unwinding so no in-flight COM resource is released.
+    TerminateProcess(GetCurrentProcess(), 1);
+    std::_Exit(1);
+}
+
+void Renderer::WaitIdle() try
 {
     ++fenceCounter_;
     CheckDeviceRemoved(queue_->Signal(fence_.Get(), fenceCounter_), "Signal");
     WaitForFence(fenceCounter_);
     for (uint32_t slot = 0; slot < kFrames; ++slot)
         CollectTimings(slot);
+}
+catch (...)
+{
+    // Upload callers may still own staging resources on the stack.
+    DrainBeforeRelease();
+    throw;
 }
 
 // --------------------------------------------------------------------------- sun fit
