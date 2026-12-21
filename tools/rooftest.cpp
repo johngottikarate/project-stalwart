@@ -37,6 +37,33 @@ void Check(bool ok, const std::string& what)
 // Evaluates the check before reading `why` (argument order is unspecified).
 #define CHECKW(expr, label) do { why.clear(); bool ok_ = (expr); Check(ok_, std::string(label) + why); } while (0)
 
+// Snow from its causes: each cause moves depth the way it should and nothing else does. A depth function whose
+// open-ground value is not 1, that a cause moves the wrong way, or that goes negative fails; cover must rise with depth
+// from bare under a few millimetres to full by 5 cm, and coarser grain must hide the surface sooner.
+using DepthFn = std::function<float(float, float, float, float)>;
+using CoverFn = std::function<float(float, float)>;
+bool SnowCausesOk(const DepthFn& depth, const CoverFn& cover, std::string& why)
+{
+    auto fail = [&](const char* m) { why = m; return false; };
+    if (std::fabs(depth(0, 0, 0, 0) - 1.0f) > 1e-5f) return fail("open ground is not depth 1");
+    for (int i = 0; i < 10; ++i)
+    {
+        float a = i / 10.0f, b = (i + 1) / 10.0f;
+        if (depth(b, 0, 0, 0) <= depth(a, 0, 0, 0)) return fail("more shelter did not deepen the snow");
+        if (depth(0, b, 0, 0) >= depth(0, a, 0, 0)) return fail("more exposure did not thin it");
+        if (depth(0, 0, b, 0) > depth(0, 0, a, 0)) return fail("more melt did not thin it");
+        if (depth(0, 0, 0, b) >= depth(0, 0, 0, a)) return fail("more wear did not thin it");
+        if (depth(a, b, a, b) < 0.0f) return fail("negative depth");
+    }
+    if (depth(0, 0, 1, 0) > 1e-5f) return fail("full melt left snow");
+    if (cover(0.002f, 0.5f) > 0.01f) return fail("2 mm already covers");
+    if (cover(0.05f, 0.5f) < 0.99f) return fail("5 cm does not cover");
+    for (int i = 0; i < 40; ++i)
+        if (cover((i + 1) * 0.002f, 0.5f) < cover(i * 0.002f, 0.5f)) return fail("cover fell as depth rose");
+    if (cover(0.02f, 1.0f) <= cover(0.02f, 0.0f)) return fail("coarse grain did not hide the surface sooner");
+    return true;
+}
+
 using FootFn = std::function<float(float, float, float, float, float)>;
 
 bool FootfallOk(const FootFn& f, std::string& why)
@@ -188,6 +215,15 @@ int main()
     // ---- snow keep
     float onLine = TreadSnowKeep(0.0f, 1.05f, 0.05f, 0.30f, 1.0f), atEnd = TreadSnowKeep(1.0f, 1.05f, 0.05f, 0.30f, 1.0f);
     Check(onLine < 0.30f && atEnd > 0.95f, "snow_keep: walked line keeps too much or the ends too little");
+
+    // ---- snow from its causes (the shared depth and cover the roof and the ground both call)
+    DepthFn depthFn = [](float sh, float ex, float me, float we) { return SnowDepthFromCauses(sh, ex, me, we); };
+    CoverFn coverFn = [](float d, float g) { return SnowCoverFromDepth(d, g); };
+    CHECKW(SnowCausesOk(depthFn, coverFn, why), "snow_causes: ");
+    DepthFn shelterBackwards = [](float sh, float ex, float me, float we) { return SnowDepthFromCauses(1.0f - sh, ex, me, we) / 2.8f; };
+    Check(!SnowCausesOk(shelterBackwards, coverFn, why), "selftest snow_causes: shelter thinning the snow passed");
+    CoverFn coverBackwards = [](float d, float g) { return SnowCoverFromDepth(d, 1.0f - g); };
+    Check(!SnowCausesOk(depthFn, coverBackwards, why), "selftest snow_causes: fine grain hiding the surface sooner passed");
 
     // ---- geometry
     Built a = BuildOne(0.37f), b = BuildOne(0.37f), withAngle = BuildOne(0.61f, 1u);
