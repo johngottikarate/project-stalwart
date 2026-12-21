@@ -79,8 +79,7 @@ def tickets(marker: Path) -> list[tuple[Path, str, bool]]:
             text = path.read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
             continue
-        pid = holder_pid(text)
-        out.append((path, text, pid is None or pid_alive(pid)))
+        out.append((path, text, writer_alive(text)))
     return out
 
 
@@ -128,6 +127,51 @@ def pid_alive(pid: int) -> bool:
         return True
 
 
+DENIED = "denied"
+
+
+def process_start_epoch(pid: int):
+    """When process `pid` started (Unix seconds), DENIED when this user may not even ask (a system or service
+    process: never one of ours), or None when it cannot be told (gone, or not Windows)."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    h = k32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return DENIED if ctypes.get_last_error() == 5 else None   # 5 = ERROR_ACCESS_DENIED
+    try:
+        ft = [wintypes.FILETIME() for _ in range(4)]
+        if not k32.GetProcessTimes(h, *[ctypes.byref(f) for f in ft]):
+            return None
+        created = (ft[0].dwHighDateTime << 32) | ft[0].dwLowDateTime   # 100 ns since 1601
+        return created / 1e7 - 11644473600.0
+    finally:
+        k32.CloseHandle(h)
+
+
+def writer_alive(text: str | None) -> bool:
+    """True while the process that wrote a ticket or marker still runs. A pid alone is not enough: Windows reuses
+    pids, and after a reboot an old ticket's pid can belong to a service (2026-12-21: a Dec 19 ticket's pid 3044 was a
+    fresh svchost.exe, and the queue waited on it). So the process must also have started before the text was written
+    (its t=), and be one this user can query: every writer is the owner's own python or shell."""
+    pid = holder_pid(text)
+    if pid is None:
+        return True
+    if not pid_alive(pid):
+        return False
+    t = field(text, "t")
+    if not (t and t.isdigit()):
+        return True   # an old-format text without t=: the pid is all there is
+    start = process_start_epoch(pid)
+    if start == DENIED:
+        return False
+    return start is None or start <= float(t) + 5.0
+
+
 def games_running() -> list[str]:
     if os.name != "nt":
         return []
@@ -140,7 +184,7 @@ def describe(marker: Path) -> str:
     if text is None:
         return "free"
     pid = holder_pid(text)
-    alive = "" if pid is None else (" (holder running)" if pid_alive(pid) else " (holder pid is gone: stale, ask its writer)")
+    alive = "" if pid is None else (" (holder running)" if writer_alive(text) else " (holder pid is gone or reused: stale, ask its writer)")
     mine = " (ours: STALWART_GPU_TOKEN matches)" if held_by_us(marker) else ""
     return f"held: {text}{alive}{mine}"
 
@@ -160,7 +204,7 @@ def board(marker: Path) -> str:
         ahead += float(field(t, "est") or DEFAULT_ESTIMATE_MIN)
     if not live:
         lines.append("  queue empty")
-    lines += [f"  stale ticket (process gone, ignored): {t}" for t in stale]
+    lines += [f"  stale ticket (process gone or pid reused, ignored): {t}" for t in stale]
     return "\n".join(lines)
 
 
@@ -336,6 +380,30 @@ def selftest() -> int:
         check(remaining_min(read_marker(marker)) > 58.0, "the holder's remaining minutes come from its estimate")
         check("holder expects about 60 more min" in board(marker), "board shows the holder's remaining minutes")
         marker.unlink()
+
+        # 10. a reused pid (2026-12-21): a ticket whose pid now belongs to a process that started after the ticket was
+        #     written is stale, and so is one whose pid this user may not query (a system service). Live writers that
+        #     started before their ticket still count (test 8).
+        late = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"])
+        try:
+            q = queue_dir(marker)
+            q.mkdir(parents=True, exist_ok=True)
+            old = q / f"{2:020d}-{late.pid}.ticket"
+            old.write_text(f"claude-1 roof8 pid={late.pid} est=3 since 10:12 PM CT t={time.time() - 3600:.0f}\n", encoding="utf-8")
+            if os.name == "nt":
+                check(process_start_epoch(late.pid) not in (None, DENIED), "a child of ours has a readable start time")
+                check(not writer_alive(old.read_text(encoding="utf-8")), "a pid reused after its ticket was written is stale")
+                check("pid reused" in board(marker), "board calls the reused-pid ticket stale")
+                token = acquire(marker, "selftest", max_wait_min=0.01, poll_s=0.01, busy=no_games)
+                check(token is not None, "a reused-pid ticket never blocks: next in line takes the GPU")
+                release(marker, token)
+                check(not writer_alive(f"svc pid=4 est=3 t={time.time():.0f}"), "a system process (pid 4) is never a writer")
+                fresh = f"claude-1 pid={late.pid} est=3 t={time.time() + 1:.0f}"
+                check(writer_alive(fresh), "mutation guard: the same process with a later ticket is still live")
+            old.unlink()
+        finally:
+            late.kill()
+            late.wait(10)
 
     print(f"gpu_lock selftest: {'passed' if fails == 0 else 'FAILED'} ({fails} failing)")
     return 1 if fails else 0
