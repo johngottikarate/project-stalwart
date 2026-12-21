@@ -1,0 +1,370 @@
+// hung_cloth.cpp - see hung_cloth.h.
+//
+// How a piece gets its shape (references: docs/agent-reports/specular.md "Cloth shape"):
+//   1. The cloth between two pegs is a few percent longer than the gap: ClothSlack.
+//   2. That slack sags the top edge between the pegs and throws folds that fan down from each peg (ClothFold) and run
+//      out into a slow swell at the hem (ClothSwell).
+//   3. Cloth does not stretch. Each row is laid out so that its length along the folds stays the cloth's width, so the
+//      pegs draw together and the sides draw in exactly as much as the folds take up.
+//   4. The wind leans the whole piece: drag against weight, wet cloth less. The direction is the scene's one wind.
+#include "geometry/hung_cloth.h"
+#include "shared/cloth_shared.h"
+#include "shared/roof_shared.h"
+#include <algorithm>
+#include <cmath>
+
+namespace sw::geo {
+namespace {
+constexpr V3 kUpward{0, 1, 0};
+constexpr float kHalf = 0.001f;   // each face stands this far off the cloth's middle
+
+V3 Pos(const Vertex& v) { return {v.pos.x, v.pos.y, v.pos.z}; }
+
+// The cut of a piece: which cells of the grid are cloth, and where a cell's corners lie on the cloth before it hangs.
+struct Cut
+{
+    std::vector<float> us, vs;       // grid lines: metres across, metres along the cloth from the first hem
+    std::vector<uint8_t> open;       // cells that are not cloth (between the legs, beside a sleeve)
+    int lineRow = 0;                 // the row that lies on the line
+    float lineV = 0;
+};
+
+std::vector<float> Steps(float a, float b, int n, float bias = 1.0f)
+{
+    std::vector<float> r;
+    for (int i = 0; i <= n; ++i) r.push_back(a + (b - a) * std::pow(static_cast<float>(i) / static_cast<float>(n), bias));
+    return r;
+}
+
+// Two slats that meet at the jaws under the line and spread above it, as a sprung wooden peg does when it holds.
+void Peg(MeshBuilder& b, V3 at, V3 across, V3 front, V3 up, float seed, bool simple)
+{
+    b.material = MAT_CLOTH;
+    b.seed = ClothSeed(CLOTH_PEG, seed);
+    constexpr float hw = 0.005f, thick = 0.0065f, below = 0.020f, above = 0.046f;
+    if (simple)   // across the yard the two slats are one wedge
+    {
+        const V3 w = across * hw, f = front * 0.006f, h = front * (0.0085f + thick), foot = at - up * below, head = at + up * above;
+        for (float s : {-1.0f, 1.0f})
+        {
+            b.Quad(foot + f * s - w, foot + f * s + w, head + h * s + w, head + h * s - w, front * s);
+            b.Quad(foot - f + w * s, foot + f + w * s, head + h + w * s, head - h + w * s, across * s);
+        }
+        b.Quad(head - h - w, head - h + w, head + h + w, head + h - w, up);
+        return;
+    }
+    for (float s : {-1.0f, 1.0f})
+    {
+        const V3 out = front * s;
+        const V3 foot = at - up * below + out * 0.0022f, head = at + up * above + out * 0.0085f;
+        const V3 w = across * hw, t = out * thick;
+        b.Quad(foot + t * 0.6f - w, foot + t * 0.6f + w, head + t + w, head + t - w, out);          // outer
+        b.Quad(foot - w, foot + w, head + w, head - w, -out);                                       // inner
+        for (float e : {-1.0f, 1.0f})
+            b.Quad(foot + w * e, foot + t * 0.6f + w * e, head + t + w * e, head + w * e, across * e);
+        b.Quad(head - w, head + w, head + t + w, head + t - w, up);
+    }
+}
+} // namespace
+
+std::vector<V3> CordPoints(V3 a, V3 b, float sag, int segments)
+{
+    std::vector<V3> pts;
+    for (int i = 0; i <= segments; ++i)
+    {
+        const float t = static_cast<float>(i) / static_cast<float>(segments);
+        pts.push_back(Lerp(a, b, t) - kUpward * (4.0f * sag * t * (1.0f - t)));
+    }
+    return pts;
+}
+
+LaundryCloth HangPiece(MeshBuilder& b, const std::function<V3(float)>& lineAt, float total, float s0, const HungSpec& h)
+{
+    auto roll = [&](uint32_t salt) { return ClHash(h.seed, 60u + salt); };
+    const float w = h.w;
+    Cut cut;
+    const int across = std::max(2, static_cast<int>(std::lround(w / h.cell)));
+    float len = std::min(h.len, h.maxLen), back = 0.0f;   // back: what hangs behind the line on a piece thrown over it
+    std::function<V3(float, float)> flat = [](float u, float v) { return V3{u, v, 0}; };   // where the cut lies when flat
+    std::function<float(float, float)> tube = [](float, float) { return 0.0f; };   // a sleeve or a leg stands off its plane
+    const auto rowsFor = [&](float l) { return std::max(3, static_cast<int>(std::lround(l / (h.cell * 1.9f)))); };
+
+    if (h.kind == Washing::Shirt)
+    {   // pegged by the hem, so the shoulders and sleeves hang lowest
+        const bool wide = roll(0) < 0.55f;                      // long sleeves
+        const float body = std::min(len, h.maxLen - 0.08f), arm = 0.17f;
+        const float end = std::min(h.maxLen, body + (wide ? 0.34f : 0.08f));
+        const float sleeve = 0.15f;
+        cut.us = {-sleeve, -0.67f * sleeve, -0.33f * sleeve};
+        for (float u : Steps(0, w, across)) cut.us.push_back(u);
+        cut.us.push_back(w + 0.33f * sleeve);
+        cut.us.push_back(w + 0.67f * sleeve);
+        cut.us.push_back(w + sleeve);
+        const int rb = rowsFor(body - arm), rs = std::max(2, rowsFor(end - body) - 1);
+        cut.vs = Steps(0, body - arm, rb, 1.2f);
+        for (int i = 1; i <= 2; ++i) cut.vs.push_back(body - arm + arm * 0.5f * static_cast<float>(i));
+        for (int i = 1; i <= rs; ++i) cut.vs.push_back(LerpF(body, end, static_cast<float>(i) / static_cast<float>(rs)));
+        const int cols = static_cast<int>(cut.us.size()) - 1, rows = static_cast<int>(cut.vs.size()) - 1;
+        for (int j = 0; j < rows; ++j)
+            for (int i = 0; i < cols; ++i)
+            {
+                const bool isSleeve = i < 3 || i >= cols - 3;
+                cut.open.push_back(isSleeve ? j < rb : j >= rb + 2);
+            }
+        const float armTop = body - arm;
+        flat = [=](float u, float v) {
+            const float out = u < 0 ? -u : (u > w ? u - w : 0.0f);
+            if (out > 0 && v < armTop) return V3{u < 0 ? 0.0f : w, v, 0};   // no cloth beside the body: lie on its edge
+            if (out > 0 || v > body)
+            {   // the sleeve drops from the armhole, narrows to the cuff and swings inward a little
+                const float t = Clamp((v - armTop) / std::max(end - armTop, 0.01f), 0.0f, 1.0f);
+                // over a round shoulder: out, then down
+                const float turn = 1.35f * out / sleeve;
+                const float o = LerpF(0.80f * sleeve * std::sin(turn), 0.72f * out, t) - 0.045f * t;
+                return V3{u <= 0 ? -o : (u >= w ? w + o : u), v + sleeve * (1.0f - std::cos(turn)) * (1.0f - t), 0};
+            }
+            // the shoulders slope away from the neck, which is the lowest point of the body
+            const float mid = std::fabs(u / w - 0.5f) * 2.0f, t = Clamp((v - armTop) / arm, 0.0f, 1.0f);
+            return V3{u, v + t * 0.05f * ClSmooth(0.0f, 1.0f, 1.0f - mid), 0};
+        };
+        tube = [=](float u, float v) {
+            const float out = u < 0 ? -u : (u > w ? u - w : 0.0f);
+            return v < armTop ? 0.0f : 0.026f * std::sin(kPi * Clamp(out / sleeve, 0.0f, 1.0f));
+        };
+        len = end;
+    }
+    else if (h.kind == Washing::Trousers)
+    {   // pegged by the waistband, legs below
+        const float crotch = std::min(0.30f, 0.38f * len);
+        const int leg = std::max(2, across / 2);
+        cut.us = Steps(0, 0.48f * w, leg);
+        for (float u : Steps(0.52f * w, w, leg)) cut.us.push_back(u);
+        const int top = std::max(2, rowsFor(crotch)), rest = rowsFor(len - crotch);
+        cut.vs = Steps(0, crotch, top);
+        for (int i = 1; i <= rest; ++i) cut.vs.push_back(LerpF(crotch, len, static_cast<float>(i) / static_cast<float>(rest)));
+        const int cols = static_cast<int>(cut.us.size()) - 1;
+        for (int j = 0; j < top + rest; ++j)
+            for (int i = 0; i < cols; ++i) cut.open.push_back(i == leg && j >= top);
+        tube = [=](float u, float v) {
+            const float f = u < 0.5f * w ? u / (0.48f * w) : (u - 0.52f * w) / (0.48f * w);
+            return 0.022f * std::sin(kPi * Clamp(f, 0.0f, 1.0f)) * ClSmooth(0.05f, crotch, v);
+        };
+        const float splay = 0.02f + 0.05f * roll(1), drop = 0.03f * (roll(2) - 0.5f), full = len;
+        flat = [=](float u, float v) {
+            const float t = Clamp((v - crotch) / (full - crotch), 0.0f, 1.0f);
+            const float s = u < 0.5f * w ? -1.0f : 1.0f, hip = 1.0f + 0.045f * std::sin(kPi * Clamp(v / crotch, 0.0f, 1.0f)) * (1.0f - t);
+            const float legMid = 0.5f * w + s * 0.25f * w;
+            const float x = v < crotch ? 0.5f * w + (u - 0.5f * w) * hip : legMid + (u - legMid) * LerpF(1.0f, 0.80f, t) + s * splay * t;
+            return V3{x, v + (s > 0 ? drop * t : 0.0f), 0};
+        };
+    }
+    else if (h.kind == Washing::Sock)
+    {   // by the cuff; the foot hangs from the heel
+        cut.us = Steps(0, w, 2);
+        cut.vs = Steps(0, len, 8);
+        const float dir = roll(1) < 0.5f ? -1.0f : 1.0f, heel = 0.52f * len, turn = 0.8f + 0.5f * roll(2), full = len;
+        flat = [=](float u, float v) {
+            const float x = u - 0.5f * w;
+            const float a = v < heel ? 0.0f : std::min(1.0f, (v - heel) / (0.2f * full)) * turn, past = std::max(0.0f, v - heel);
+            const float toe = Clamp((v / full - 0.78f) / 0.22f, 0.0f, 1.0f), half = x * std::sqrt(1.0f - 0.88f * toe * toe);   // round toe
+            return V3{0.5f * w + dir * std::sin(a) * past * 0.85f + half * std::cos(a),
+                      std::min(v, heel) + std::cos(a * 0.7f) * past - dir * half * std::sin(a), 0};
+        };
+    }
+    else
+    {   // sheets, towels, pillowcases: rectangles, some of them thrown over the line
+        const float share = h.kind == Washing::Sheet ? 0.35f : (h.kind == Washing::Towel ? 0.30f : 0.0f);
+        const float deep = roll(3) < share ? 0.55f + 0.38f * roll(4) : 0.0f;
+        cut.us = Steps(0, w, across);
+        if (deep > 0 && h.roomBack > 0.08f)
+        {
+            back = deep * len;
+            const float over = 0.012f;   // the strip that lies on the line itself
+            const int rb = std::max(3, rowsFor(back) - 1);
+            for (int i = 0; i <= rb; ++i) cut.vs.push_back(back * static_cast<float>(i) / static_cast<float>(rb));
+            cut.lineRow = rb + 1;
+            cut.lineV = back + over;
+            cut.vs.push_back(back + over);
+            for (float v : Steps(back + 2 * over, back + 2 * over + len, rowsFor(len), 1.2f)) cut.vs.push_back(v);
+        }
+        else cut.vs = Steps(0, len, rowsFor(len), 1.2f);
+    }
+
+    LaundryCloth c;
+    c.cols = static_cast<int>(cut.us.size()) - 1;
+    c.rows = static_cast<int>(cut.vs.size()) - 1;
+    if (cut.open.empty()) cut.open.assign(static_cast<size_t>(c.cols * c.rows), 0);
+    c.lineRow = cut.lineRow;
+    c.width = w;
+    c.length = cut.vs.back();
+    c.seed = h.seed;
+    c.side = h.side;
+    const int nc = c.cols + 1, nr = c.rows + 1;
+    const size_t n = static_cast<size_t>(nc * nr);
+
+    const float slack = ClothSlack(h.seed) * (h.kind == Washing::Sock ? 0.3f : 1.0f);
+    const uint pegs = ClothPegs(w);
+    const bool over = back > 0.0f;
+    const float gap = pegs > 1 ? (w - 0.03f) / static_cast<float>(pegs - 1) : w;
+    // A parabola of span g and sag d is 8/3 (d/g)^2 longer than its span: the sag that takes up the slack.
+    const float topSag = over ? 0.0f : std::min(gap * std::sqrt(0.375f * slack) * 0.75f, 0.07f);
+    auto sagAt = [&](float u) {   // 0 at each peg; the free corners outside the pegs hang a little
+        if (pegs == 1) return std::fabs(u / w - 0.5f) * 0.02f;
+        const float t = (u - 0.015f) / gap;
+        if (t < 0 || t > static_cast<float>(pegs - 1)) return 0.006f;
+        const float f = t - std::floor(t);
+        return topSag * 4.0f * f * (1.0f - f);
+    };
+
+    // Lean: drag of the wind over the weight of the cloth, 0.16 kg/m2 dry and three times that wringing wet.
+    const float into = SCENE_WIND_TO_X * h.side.x + SCENE_WIND_TO_Z * h.side.z;
+    const float mass = 0.16f + 0.32f * ClHash(h.seed, 7u);
+    const float room = std::max(0.0f, (into > 0 ? h.roomFront : h.roomBack) - 0.03f);
+    const float lean = std::min(0.6f * h.wind * h.wind * 1.2f * std::fabs(into) / (mass * 9.81f), std::min(0.45f, 0.6f * room / len)) *
+                       (into > 0 ? 1.0f : -1.0f);
+    const float cs = 1.0f / std::sqrt(1.0f + lean * lean), sn = lean * cs;
+    const float foldRoom = Clamp(std::min(h.roomFront, h.roomBack) / 0.12f, 0.15f, 1.0f);
+
+    // Depth of the folds, and rows laid out so that the cloth keeps its width.
+    std::vector<V3> local(n);   // x: metres along the line from s0, y: metres below it, z: toward the front
+    std::vector<float> below(n);
+    const float grip = h.lineRadius + 0.003f;
+    for (int j = 0; j < nr; ++j)
+    {
+        const float v = cut.vs[static_cast<size_t>(j)];
+        const bool behind = over && j < cut.lineRow, onLine = over && j == cut.lineRow;
+        const float down = !over ? v : (onLine ? 0.0f : std::max(0.0f, std::fabs(v - cut.lineV) - 0.012f));
+        std::vector<float> z(static_cast<size_t>(nc)), y(z);
+        std::vector<V3> q(static_cast<size_t>(nc));
+        for (int i = 0; i < nc; ++i)
+        {
+            const size_t k = static_cast<size_t>(i);
+            q[k] = flat(cut.us[k], over ? down : v);
+            const float u = Clamp(q[k].x, 0.0f, w);
+            float d = ClothFold(h.seed, w, u, down, CLOTH_FOLD_BROAD, 0.34f) + ClothSwell(h.seed, w, u, down);
+            if (h.kind == Washing::Sock) d *= 0.4f;
+            if (behind) d = -0.6f * d;   // the flap behind has folds of its own hand
+            if (over) d *= ClSmooth(0.0f, 0.10f, down);   // thrown over the line, it lies along it
+            if (over)   // never thrown quite square: one corner hangs lower, and the other flap makes up for it
+                q[k].y += (u / w - 0.5f) * 0.09f * (roll(6) - 0.5f) * (behind ? -1.0f : 1.0f) * ClSmooth(0.0f, 0.10f, down);
+            z[k] = (d + tube(cut.us[k], v)) * foldRoom;
+            y[k] = q[k].y + sagAt(u) * (1.0f - 0.55f * ClSmooth(0.0f, 0.6f, down));
+        }
+        // Spread the row from its middle: each step keeps its length, so dx = sqrt(du^2 - dz^2 - dy^2).
+        std::vector<float> x(static_cast<size_t>(nc), 0.0f);
+        const bool pressed = onLine;
+        for (int i = 1; i < nc; ++i)
+        {
+            const size_t k = static_cast<size_t>(i);
+            const float du = q[k].x - q[k - 1].x, dz = z[k] - z[k - 1], dy = sagAt(cut.us[k]) - sagAt(cut.us[k - 1]);
+            const float keep = std::sqrt(std::max(du * du - dz * dz - dy * dy, 0.25f * du * du));
+            x[k] = x[k - 1] + (du < 0 ? -keep : keep);
+        }
+        const float mid = 0.5f * (x.front() + x.back()) - (0.5f * (q.front().x + q.back().x) - 0.5f * w);
+        for (int i = 0; i < nc; ++i)
+        {
+            const size_t k = static_cast<size_t>(i), id = static_cast<size_t>(j * nc + i);
+            const float stand = onLine ? 0.0f : (behind ? -1.0f : 1.0f) * (grip + (over ? 0.05f * down : 0.0f));
+            local[id] = {0.5f * w + x[k] - mid, y[k] * cs - (onLine ? h.lineRadius + 0.0015f : 0.0f), stand + (pressed ? 0.0f : z[k]) + y[k] * sn};
+            below[id] = down;
+        }
+    }
+    // Along the line: the piece keeps its middle, and its columns follow the line's own sag at the top.
+    auto world = [&](const V3& q) {
+        const V3 on = lineAt(Clamp(s0 + q.x, 0.0f, total)), a = lineAt(Clamp(s0, 0.0f, total)), e = lineAt(Clamp(s0 + w, 0.0f, total));
+        V3 along = e - a;
+        along.y = 0;
+        along = Normalize(along);
+        const float past = s0 + q.x - Clamp(s0 + q.x, 0.0f, total);
+        return on + along * past - kUpward * q.y + h.side * q.z;
+    };
+    for (const V3& q : local) c.rest.push_back(world(q));
+    for (int i = 0; i < nc; ++i)
+    {
+        const V3& q = local[static_cast<size_t>(cut.lineRow * nc + i)];
+        c.lineT.push_back(Clamp((s0 + q.x) / total, 0.0f, 1.0f));
+        bool held = i == 0 || i == c.cols || over || pegs == 1;
+        for (uint k = 0; k < pegs; ++k)
+        {
+            int best = 0;
+            for (int m = 1; m < nc; ++m)
+                if (std::fabs(cut.us[static_cast<size_t>(m)] - ClothPegU(w, k)) < std::fabs(cut.us[static_cast<size_t>(best)] - ClothPegU(w, k))) best = m;
+            held = held || best == i;
+        }
+        c.pinned.push_back(held);
+    }
+    for (int i = 1; i < nc; ++i) c.lineT[static_cast<size_t>(i)] = std::max(c.lineT[static_cast<size_t>(i)], c.lineT[static_cast<size_t>(i - 1)]);
+
+    // Smooth normals over the cells that are cloth.
+    std::vector<V3> nrm(n), tu(n), tv(n);
+    auto cellOpen = [&](int i, int j) { return i < 0 || j < 0 || i >= c.cols || j >= c.rows || cut.open[static_cast<size_t>(j * c.cols + i)] != 0; };
+    V3 alongLine = lineAt(Clamp(s0 + w, 0.0f, total)) - lineAt(s0);
+    const float hand = Dot(Cross(alongLine, -kUpward), h.side) < 0 ? -1.0f : 1.0f;   // du x dv is the front, or minus it
+    for (int j = 0; j < c.rows; ++j)
+        for (int i = 0; i < c.cols; ++i)
+        {
+            if (cellOpen(i, j)) { ++c.openCells; continue; }
+            const size_t a = static_cast<size_t>(j * nc + i), ids[4] = {a, a + 1, a + static_cast<size_t>(nc) + 1, a + static_cast<size_t>(nc)};
+            const V3 du = c.rest[ids[1]] + c.rest[ids[2]] - c.rest[ids[0]] - c.rest[ids[3]];
+            const V3 dv = c.rest[ids[3]] + c.rest[ids[2]] - c.rest[ids[0]] - c.rest[ids[1]];
+            for (size_t id : ids) { nrm[id] += Cross(du, dv) * hand; tu[id] += du; tv[id] += dv; }
+        }
+    Mesh& m = b.mesh();
+    c.firstVertex = static_cast<uint32_t>(m.vertices.size());
+    c.firstIndex = static_cast<uint32_t>(m.indices.size());
+    b.material = MAT_CLOTH;
+    b.seed = h.seed;
+    for (float sg : {1.0f, -1.0f})
+    {
+        const uint32_t base = static_cast<uint32_t>(m.vertices.size());
+        for (size_t id = 0; id < n; ++id)
+        {
+            const bool used = Dot(nrm[id], nrm[id]) > 0;
+            const V3 nn = (used ? Normalize(nrm[id]) : h.side) * sg;
+            V3 T = used ? tu[id] : alongLine, B = used ? tv[id] * -1.0f : kUpward;   // uv.y runs against v
+            T = Normalize(T - nn * Dot(T, nn)) * sg;
+            B = Normalize(B - nn * Dot(B, nn) - T * Dot(B, T));
+            const size_t i = id % static_cast<size_t>(nc), j = id / static_cast<size_t>(nc);
+            const uint32_t vi = b.EmitUV(c.rest[id] + nn * kHalf, nn, T, B, cut.us[i], -cut.vs[j]);
+            m.vertices[vi].panelSize = {w, c.length};
+            m.vertices[vi].extra.y = below[id];
+        }
+        for (int j = 0; j < c.rows; ++j)
+            for (int i = 0; i < c.cols; ++i)
+            {
+                if (cellOpen(i, j)) continue;
+                const uint32_t a = base + static_cast<uint32_t>(j * nc + i), bq = a + 1, cc = bq + static_cast<uint32_t>(nc), d = cc - 1;
+                const V3 pa = Pos(m.vertices[a]), pb = Pos(m.vertices[bq]), pc = Pos(m.vertices[cc]), pd = Pos(m.vertices[d]);
+                const V3 hint = Cross(pb + pc - pa - pd, pd + pc - pa - pb) * (hand * sg);
+                // the shorter diagonal follows the fold instead of cutting across it
+                if (Dot(pc - pa, pc - pa) <= Dot(pd - pb, pd - pb)) { b.Tri(a, bq, cc, pa, pb, pc, hint); b.Tri(a, cc, d, pa, pc, pd, hint); }
+                else { b.Tri(a, bq, d, pa, pb, pd, hint); b.Tri(bq, cc, d, pb, pc, pd, hint); }
+            }
+    }
+    c.vertexCount = static_cast<uint32_t>(m.vertices.size()) - c.firstVertex;
+    c.indexCount = static_cast<uint32_t>(m.indices.size()) - c.firstIndex;
+
+    // Pegs, upright on the line and never two alike.
+    c.firstPegIndex = static_cast<uint32_t>(m.indices.size());
+    if (!over || roll(5) < 0.5f)
+        for (uint k = 0; k < pegs; ++k)
+        {
+            // where the hung row carries the peg's place on the cloth
+            const float pu = ClothPegU(w, k);
+            size_t m = 0;
+            while (m + 2 < cut.us.size() && cut.us[m + 1] < pu) ++m;
+            const size_t row = static_cast<size_t>(cut.lineRow * nc);
+            const float px = LerpF(local[row + m].x, local[row + m + 1].x, Clamp((pu - cut.us[m]) / (cut.us[m + 1] - cut.us[m]), 0.0f, 1.0f));
+            const V3 p = world({px, 0, 0});
+            const V3 along = Normalize(alongLine), tip = Normalize(kUpward + along * (0.35f * (ClHash(h.seed, 80u + k) - 0.5f)) + h.side * (0.3f * (ClHash(h.seed, 90u + k) - 0.5f)));
+            const V3 u = Normalize(along - tip * Dot(along, tip));
+            Peg(b, p, u, Normalize(Cross(u, tip)), tip, ClHash(h.seed, 100u + k), h.cell > 0.1f);
+            ++c.pegs;
+        }
+    c.pegIndexCount = static_cast<uint32_t>(m.indices.size()) - c.firstPegIndex;
+    b.material = MAT_CLOTH;
+    b.seed = h.seed;
+    return c;
+}
+
+} // namespace sw::geo

@@ -4,6 +4,8 @@
 // Every facade is described by a Wall: u runs to the right as seen from outside, v is height above
 // ground and d is depth behind the facade plane (positive into the building).
 #include "geometry/block_gen.h"
+#include "geometry/hung_cloth.h"
+#include "shared/cloth_shared.h"
 #include "geometry/block_roof.h"
 #include "shared/roof_shared.h"
 #include "shared/light_desc.h"
@@ -721,7 +723,7 @@ private:
         }
     }
 
-    // Rusty drying rack, a down pipe or a crate inside open loggias.
+    // Washing lines, a down pipe or a crate inside open loggias.
     void LoggiaClutter(const Wall& w, const UVRect& op, float v0, uint64_t key)
     {
         b_.facade = false;
@@ -732,15 +734,21 @@ private:
         {
             int rods = 3 + static_cast<int>(H(key, 42) * 2.0f);
             float sag = 0.02f + H(key, 43) * 0.05f;
+            b_.material = MAT_CLOTH;   // washing line, not rod
+            b_.seed = ClothSeed(CLOTH_ROPE, H(key, 40));
+            b_.flags = VF_LOGGIA | VF_NO_SNOW;
             for (int r = 0; r < rods; ++r)
             {
                 float d = 0.25f + 0.2f * static_cast<float>(r);
                 if (d > Ld_ - 0.15f) break;
                 float y = op.v1 - 0.22f;
-                std::vector<V3> pts{At(w, op.u0, y, d), At(w, 0.5f * (op.u0 + op.u1), y - sag, d), At(w, op.u1, y, d)};
-                b_.Tube(pts, {0.008f, 0.008f, 0.008f}, 6, false, false);
+                const std::vector<V3> pts = CordPoints(At(w, op.u0, y, d), At(w, op.u1, y, d), sag, 4);
+                b_.Tube(pts, std::vector<float>(pts.size(), kRackCord), 5, false, false);
             }
         }
+        b_.flags = VF_LOGGIA;
+        b_.material = MAT_RUST_METAL;
+        b_.seed = H(key, 40);
         if (H(key, 44) < 0.2f)
             b_.Pole(At(w, op.u1 - 0.1f, v0, Ld_ - 0.1f), At(w, op.u1 - 0.1f, op.v1, Ld_ - 0.1f), 0.03f, 0.03f, 8, false, false);
         if (H(key, 45) < 0.3f)

@@ -25,7 +25,7 @@ struct FacadeSlot
     bool pvc = false;                     // window: PVC replacement; block_gen left the opening empty, facade_life fits it
     // Loggia contents the block generated. Glazing frames sit between glazeD0..glazeD1.
     float glazeD0 = 0, glazeD1 = 0;
-    int rackRods = 0;                     // rods at d = 0.25 + 0.2 k, x0..x1, y = rackY, parabolic sag at mid
+    int rackRods = 0;                     // cords at d = 0.25 + 0.2 k, x0..x1, y = rackY, sagging by rackSag (hung_cloth.h CordPoints)
     float rackY = 0, rackSag = 0;
     bool downPipe = false, crate = false; // pipe at (x1 - 0.1, d = frameD - 0.1); crate x crateX0..+0.5, d frameD-0.6..-0.08
     float crateX0 = 0, crateTop = 0;
