@@ -393,10 +393,9 @@ void Renderer::CreatePipelines()
 
     // Transparent: scene shaders, premultiplied alpha over the lit frame, depth test without writes,
     // both faces (glass is seen from inside rooms too).
-    // WARP can stall on the shared pixel shader here. Compile out its unreachable opaque path.
-    std::vector<uint8_t> warpTransparentPs;
-    if (desc_.warp) warpTransparentPs = LoadShader(L"scene.transparent.ps");
-    const auto& transparentPs = desc_.warp ? warpTransparentPs : scenePs;
+    // WARP can stall on the shared pixel shader here. The specialized variant
+    // keeps the transparent shading and omits the unreachable opaque path.
+    const auto transparentPs = LoadShader(L"scene.transparent.ps");
     d = base;
     d.VS = {sceneVs.data(), sceneVs.size()};
     d.PS = {transparentPs.data(), transparentPs.size()};
