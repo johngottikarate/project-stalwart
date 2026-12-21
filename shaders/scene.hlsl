@@ -212,6 +212,10 @@ float4 PSMain(VSOut i) : SV_Target
         return float4(max(tc.rgb * trans + inscatter * tc.a, 0.0), saturate(tc.a));
     }
 
+#ifdef SW_TRANSPARENT_ONLY
+    // The transparent index buffer contains only the materials handled above.
+    return 0.0;
+#else
     // HDR alpha: the mirrored-puddle tag (ppr_shared.h). Neutral 1 unless PPR is on outside the debug views.
     bool pprOn = g.ppr.pprGrid.w != 0u && !DebugScene();
     float tag = PPR_TAG_NEUTRAL;
@@ -310,4 +314,5 @@ float4 PSMain(VSOut i) : SV_Target
     if (!DebugScene())   // the scene's own debug views show the surface terms without fog
         rad = ApplyFog(rad, i.wpos);
     return float4(max(rad, 0.0), tag);
+#endif
 }

@@ -78,6 +78,9 @@ foreach(src ${SW_HLSL})
   if(NOT has_ps EQUAL -1)
     list(APPEND builds "ps_6_6|PSMain|ps")
   endif()
+  if(name STREQUAL "scene")
+    list(APPEND builds "ps_6_6|PSMain|transparent.ps")
+  endif()
   string(REGEX MATCHALL "void[ \t]+[A-Za-z0-9_]+CS[ \t]*\\(" cs_decls "${body}")
   foreach(decl ${cs_decls})
     string(REGEX REPLACE "void[ \t]+([A-Za-z0-9_]+CS)[ \t]*\\(" "\\1" entry "${decl}")
@@ -91,9 +94,13 @@ foreach(src ${SW_HLSL})
     list(GET parts 0 profile)
     list(GET parts 1 entry)
     list(GET parts 2 suffix)
+    set(shader_args)
+    if(suffix STREQUAL "transparent.ps")
+      set(shader_args -D SW_TRANSPARENT_ONLY=1)
+    endif()
     set(out ${SW_SHADER_OUT}/${name}.${suffix}.cso)
     add_custom_command(OUTPUT ${out}
-      COMMAND ${DXC} -nologo -T ${profile} -E ${entry} -HV 2021 -O3 -Zpr
+      COMMAND ${DXC} -nologo -T ${profile} -E ${entry} -HV 2021 -O3 -Zpr ${shader_args}
               -I ${CMAKE_SOURCE_DIR}/src/shared -I ${CMAKE_SOURCE_DIR}/shaders
               -Fo ${out} ${src}
       DEPENDS ${src} ${SW_HLSLI}
