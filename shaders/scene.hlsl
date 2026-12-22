@@ -143,7 +143,8 @@ float4 PSMain(VSOut i) : SV_Target
     float sunShadow = 1.0;
     if ((i.flags & VF_INDOOR) == 0u)
     {
-        ShadowCoord sc = MakeShadowCoord(i.wpos, Ng);
+        // cloth is thin: the lookup is for the face that looks at the sun (lighting.hlsli LitFace)
+        ShadowCoord sc = MakeShadowCoord(i.wpos, i.material == MAT_CLOTH ? LitFace(Ng, g.sunDir) : Ng);
         if (i.material == MAT_CLOTH)
             sc.dzduv = ShadowPlaneOf(Ng);   // folds: no triangle edges in the soft shadow
         sunShadow = SunShadow(sc, i.pos.xy);
@@ -214,6 +215,11 @@ float4 PSMain(VSOut i) : SV_Target
     // Transparent surfaces (pass 6): premultiplied radiance and coverage.
     if (m.kind == KIND_TRANSPARENT || (m.kind == KIND_GLASS && (i.flags & VF_REAL_INTERIOR) != 0u))
     {
+#ifndef SW_TRANSPARENT_ONLY
+        // The opaque list never holds these (scene_build.cpp), so their shading lives in scene.transparent.ps alone: it
+        // brings four more copies of ShadeLit, which every compiler of this shader paid for. Magenta: a broken split.
+        return float4(1.0, 0.0, 1.0, 1.0);
+#else
         float4 tc = ShadeTransparent(pin, V, sunShadow, albedo, rough);
         if (DebugScene()) return float4(max(tc.rgb, 0.0), saturate(tc.a));
         // The surface's radiance is attenuated; the fog in front of it is added in proportion to its coverage.
@@ -221,6 +227,7 @@ float4 PSMain(VSOut i) : SV_Target
         float3 inscatter;
         FogSplit(i.wpos, trans, inscatter);
         return float4(max(tc.rgb * trans + inscatter * tc.a, 0.0), saturate(tc.a));
+#endif
     }
 
 #ifdef SW_TRANSPARENT_ONLY
@@ -314,9 +321,9 @@ float4 PSMain(VSOut i) : SV_Target
         if (g.debugView == DEBUG_ALBEDO)
             return float4(s.albedo, 1.0);
 
+        if (i.material == MAT_CLOTH && !s.indoor)
+            ClothThrough(pin, s, cloth);
         rad = ShadeLit(s, i.wpos, Ng, V, sunShadow, i.pos.xy);
-        if (cloth.through > 0.0 && !s.indoor)
-            rad += ClothThroughLight(pin, s, cloth, V, i.pos.xy);
         if (s.indoor && DebugKeepIndirect() && g.debugView != DEBUG_SPECULAR)
             rad += BakeIndoorAmbient(s.bake, s.albedo * (1.0 - s.metal), IndoorAmbient(s, pin, V));
 

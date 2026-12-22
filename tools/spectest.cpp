@@ -426,6 +426,27 @@ void CheckFilm(const std::string& weathering)
           "ApplyWetness mixes the film's roughness, f0 and normal by its share, before the coverage grows");
     Check(Contains(wet, "s.coatRough=lerp(s.coatRough,WET_FILM_ROUGH_FULL,edge*share);"), "a puddle's edge smooths only the film");
 }
+
+// ---- the scene shader stays small enough to compile (2026-12-21) ---------------------------------------------------
+// WARP (hosted CI) turns the scene shader into processor code at its first use. At 315 KB it no longer finished within
+// 300 s; at 246 KB it takes about as long as before. What made it grow were further inlined copies of ShadeLit.
+constexpr uintmax_t kSceneShaderMaxBytes = 275000;
+bool ShaderFits(uintmax_t bytes) { return bytes > 0 && bytes <= kSceneShaderMaxBytes; }
+
+void CheckSceneShaderSize(const char* executable, std::string_view scene)
+{
+    size_t lit = 0;
+    for (size_t at = scene.find("ShadeLit("); at != std::string_view::npos; at = scene.find("ShadeLit(", at + 1)) ++lit;
+    Check(lit == 1, "scene.hlsl lights an opaque pixel with one ShadeLit");
+    Check(scene.find("#ifndefSW_TRANSPARENT_ONLYreturnfloat4(1.0,0.0,1.0,1.0);#elsefloat4tc=ShadeTransparent(") !=
+              std::string_view::npos, "see-through shading is compiled into scene.transparent.ps alone");
+    std::error_code ec;
+    const uintmax_t bytes = fs::file_size(fs::absolute(executable).parent_path() / "shaders" / "scene.ps.cso", ec);
+    if (ec) { std::puts("spectest: scene.ps.cso not beside the test, size not checked"); return; }
+    std::printf("spectest: scene.ps.cso %ju bytes (limit %ju)\n", bytes, kSceneShaderMaxBytes);
+    Check(ShaderFits(bytes), "scene.ps.cso is small enough for the software renderer");
+    Check(!ShaderFits(315356), "mutation: the size that stopped CI is refused");
+}
 } // namespace
 
 // ---- cloth (src/shared/cloth_shared.h) -----------------------------------------------------------------------------
@@ -769,8 +790,11 @@ void CheckClothShader(std::string_view life, std::string_view scene)
           life.find("ClothWeave(d,") != std::string_view::npos && life.find("ClothRug(pin.seed,") != std::string_view::npos,
           "cloth: the shader takes kinds, weave and rug from cloth_shared.h");
     Check(scene.find("cloth=ShadeCloth(pin,albedo,rough,N);") != std::string_view::npos &&
-          scene.find("rad+=ClothThroughLight(pin,s,cloth,V,i.pos.xy);") != std::string_view::npos,
-          "cloth: the scene pass shades cloth and adds the light through it");
+          scene.find("ClothThrough(pin,s,cloth);rad=ShadeLit(s,i.wpos,Ng,V,sunShadow,i.pos.xy);") != std::string_view::npos,
+          "cloth: the scene pass shades cloth and hands the light through it to ShadeLit");
+    Check(life.find("ShadeLit(") == std::string_view::npos, "cloth: no second ShadeLit for the far face");
+    Check(scene.find("MakeShadowCoord(i.wpos,i.material==MAT_CLOTH?LitFace(Ng,g.sunDir):Ng)") != std::string_view::npos,
+          "cloth: the sun lookup is for the face that looks at the sun");
 }
 
 int main(int argc, char** argv)
@@ -799,6 +823,7 @@ int main(int argc, char** argv)
     const fs::path cfgPath = FindSceneConfig(argv[0]);
     if (cfg.Load(cfgPath.string(), &error)) CheckClothScene(cfg);
     else Check(false, "cloth: data/scene.cfg loads");
+    CheckSceneShaderSize(argv[0], Compact(scene));
     std::printf("spectest: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }
