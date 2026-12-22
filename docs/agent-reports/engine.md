@@ -618,3 +618,18 @@ One paired run of the CI stand-in scene at 320 x 180 produced byte-identical WAR
 Build completed without warnings, and registered tests passed 26/26. Nine albedotest scan checks skipped because this isolated worktree has no scan cache. The policy checker selftest passed. Raw paired logs and PNGs are under build-warp-chunks/parity-fixture.
 
 Hardware parity on RTX 5070 was byte-identical at 1600 x 900 for street_overview and entrance_approach, using the same stand-ins and shaders for both exes. The planned third comparison, wall_2m, stopped in the baseline at startup because that named view is absent from the fixture config. The fourth comparison was consequently not run. The two validated views cover the wider street and the close approach with the puddle.
+
+## Hosted WARP over its 300 s limit: six copies of the snow glints (2026-12-22, claude-2)
+
+- **What happened:** the first shaded chunk of hosted CI took 195 s (#103), 285 s (#105) and over 300 s (#106, failed). Size was
+  not the cause: the shader had grown by 4 percent, and a larger one with the yard paint compiled fast.
+- **How it was found:** a 100-line WARP program draws one triangle with a given `scene.ps.cso` and reports the compile's
+  processor time (one thread), so versions with one part removed can be compared in a minute or two. At most three or four at
+  a time, and always with a control: with nine, every time doubled and a first set of conclusions was wrong.
+- **Cause:** `SnowGlints` was inlined in each of six snow paths (52 of the snow's 97 s when timed alone), and `SnowOnCar` was one more early exit of
+  `ApplySnow` (about 180 to 92 s in the full shader). Each exit and each copy merges the whole `Surface`. Branches in the noise,
+  loop unrolling, compiler options and the interior-mapped glass (a quarter of the bytes) made no difference.
+- **Fix:** snow paths set `Surface.glint`; `scene.hlsl` calls `SnowGlints` once. The car's snow is shaded with the other snow
+  kinds in `street_mat.hlsli`. Full shader 92 s here, against 98 s for the version that took 195 s hosted.
+- **Guard:** `spectest` counts `SnowGlints` calls. **Next, if it grows again:** one exit for `ApplySnow` (claude-3's plan: every path
+  fills one small layer struct, one blend at the end); without `SnowGround`'s exits the snow alone halves again.

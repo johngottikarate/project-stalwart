@@ -309,6 +309,11 @@ float4 PSMain(VSOut i) : SV_Target
         if (!s.indoor)
         {
             snow = i.material == MAT_BARK ? BarkSnow(pin, s, barkRelief) : ApplySnow(pin, s);
+            if (i.material == MAT_SNOW && (int)round(i.extra.y) == SNOW_KIND_CAR)
+            {
+                snow = 1.0;
+                s.glint = 0.4;
+            }
             SnowGlints(pin, s);
             ApplyWetness(pin, s, snow, 1.0 - texAO);
             if (i.material == MAT_CLOTH)

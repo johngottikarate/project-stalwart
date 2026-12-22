@@ -306,6 +306,7 @@ float3 StreetSubmergedAsphalt(float2 xz)
     return alb * STREET_SUBMERGED;
 }
 
+static const int SNOW_KIND_CAR = 4;
 void ShadeSnowKind(PixelIn pin, inout float3 albedo, inout float rough, inout float metal, inout float3 N)
 {
     float2 xz = pin.wpos.xz;
@@ -330,7 +331,15 @@ void ShadeSnowKind(PixelIn pin, inout float3 albedo, inout float rough, inout fl
         rough = 0.07;
         return;
     }
-    if (kind == 4) return;   // snow on a parked car: shaders/snow.hlsli SnowOnCar
+    if (kind == SNOW_KIND_CAR)
+    {   // snow on a parked car (car_model.cpp SnowFromField builds the sheet): settled snow from the scan, a little chimney
+        // soot. One scan, no noise. Its glints and its full cover for the wetness: scene.hlsl.
+        SnowScan a = SnowSample(TEXSET_SNOW_02, ScanUvFrame(pin.seed + 0.31, SCAN_ALL), pin.wpos.xz, SNOW_MEAN_02);
+        albedo = saturate(lerp(1.0, a.alb, 0.3) * SNOW_ALB_LEDGE * float3(0.96, 0.975, 0.995));
+        rough = a.rough;
+        N = SnowTangentNormal(pin, a.n, 0.6);
+        return;
+    }
     if (kind == 1)
     {   // trodden, compacted snow with grit
         float n = Fbm(xz * 3.0 + 9.0, 3);

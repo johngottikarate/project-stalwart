@@ -532,23 +532,9 @@ float SnowMaterialBias(uint mat)
     return 0.0;
 }
 
-// Snow on a parked car (street_mat.hlsli kind 4; car_model.cpp SnowFromField builds the sheet): settled snow from the scan,
-// a little chimney soot. One scan, no noise.
-float SnowOnCar(PixelIn pin, inout Surface s)
-{
-    SnowScan a = SnowSample(TEXSET_SNOW_02, ScanUvFrame(pin.seed + 0.31, SCAN_ALL), pin.wpos.xz, SNOW_MEAN_02);
-    s.albedo = saturate(lerp(1.0, a.alb, 0.3) * SNOW_ALB_LEDGE * float3(0.96, 0.975, 0.995));
-    s.rough = a.rough;
-    s.metal = 0.0;
-    s.N = SnowTangentNormal(pin, a.n, 0.6);
-    s.glint = max(s.glint, 0.4);
-    return 1.0;
-}
-
 // Returns snow coverage 0..1 and modifies the surface where it lies.
 float ApplySnow(PixelIn pin, inout Surface s)
 {
-    if (pin.material == MAT_SNOW && (int)round(pin.extra.y) == 4) return SnowOnCar(pin, s);   // its sheet is VF_NO_SNOW
     if ((pin.flags & VF_NO_SNOW) != 0u) return 0.0;
     if (pin.material == MAT_SNOW) return SnowBank(pin, s);   // only banks and piles reach here (the rest are VF_NO_SNOW)
     if ((pin.material == MAT_DIRT || pin.material == MAT_ASPHALT) && pin.extra.y > 0.0)

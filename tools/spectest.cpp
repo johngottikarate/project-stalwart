@@ -464,6 +464,15 @@ void CheckSceneShaderSize(const char* executable, std::string_view scene)
     size_t lit = 0;
     for (size_t at = scene.find("ShadeLit("); at != std::string_view::npos; at = scene.find("ShadeLit(", at + 1)) ++lit;
     Check(lit == 1, "scene.hlsl lights an opaque pixel with one ShadeLit");
+    // Six inlined copies of the glints, and one early exit more in the snow, took WARP from 98 s to over 300 s for the same
+    // size of shader (docs/agent-reports/engine.md, 2026-12-22): one call, in scene.hlsl, after all snow is laid.
+    size_t glints = 0;
+    for (const char* name : {"scene.hlsl", "snow.hlsli", "bark.hlsli", "street_mat.hlsli", "weathering.hlsli"})
+    {
+        const std::string text = Compact(ReadShader(executable, name));
+        for (size_t at = text.find("SnowGlints("); at != std::string::npos; at = text.find("SnowGlints(", at + 1)) ++glints;
+    }
+    Check(glints == 2, "the snow's glints are defined once and worked out once per pixel");
     Check(scene.find("#ifndefSW_TRANSPARENT_ONLYreturnfloat4(1.0,0.0,1.0,1.0);#elsefloat4tc=ShadeTransparent(") !=
               std::string_view::npos, "see-through shading is compiled into scene.transparent.ps alone");
     std::error_code ec;
