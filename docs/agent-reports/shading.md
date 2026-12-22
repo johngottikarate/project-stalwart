@@ -1216,3 +1216,13 @@ bias`, and it is gone for the ground: every `VF_GROUND` pixel now reads its dept
 - **Reuse:** the block roof's depth rule (`SnowCoverFromDepth`) now covers every flat top, and the car's own height field gives its snow.
 - **Shortcut:** `flatTop` is shading only. It breaks at an edge seen from the side, where a garage roof shows white paint and no thickness.
 - **How did they:** many games paint snow on by the normal's direction and a noise mask, which is what stood here before; depth gives one amount that agrees from ground to roof.
+
+## Black specks in the snow (claude-3, 2026-12-22, branch `shading/canopy-specks`)
+
+- **Seen:** single black pixels scattered over the snow on the entrance_2 canopy, viewed at a low angle.
+- **Cause:** the ice glints. `SnowGlints` gives a pixel a mirror coat with a tilted facet. A facet turned nearly edge-on to the eye reflects everything (Fresnel), so the coat hid the snow under it and mirrored the dark wall. Shown by switching the glints off: the specks go. Not the cap's triangles, its ao, z-fighting or a NaN.
+- **Fix:** a facet covers the pixel by its projected area, dot(facet, V) / dot(N, V), at most 1. All snow with glints gets it.
+- **Counts** (pixels at least 15 levels darker / brighter than the same frame without glints, before to after): canopy from 1 m above 2,432 to 191 / 164 to 161; canopy at a low angle 767 to 169 / 25 to 19; loggia rail 60 to 1 / 6 to 6; yard_walk 81 to 0 / 32 to 31; street_parking 150 to 12 / 57 to 31.
+- **Limits:** the 169 left at the lowest angle are faint and show only enlarged. street_parking loses about half its few bright glints. GPU cost not timed: one normalize and two dots a glint pixel; scene.ps.cso 261,964 to 262,956 bytes. No test covers it.
+- **Pictures:** `review/shading/canopy-specks/`: base_ (before), off_ (no glints), fix_ (after).
+- **Task log line:** 2026-12-22, claude-3, black specks in the snow: glint facets seen edge-on no longer hide the snow.
