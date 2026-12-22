@@ -533,6 +533,40 @@ The cost is the scene pass shading both sides of every triangle edge, so it is h
 
 **Found by the reference: every wall panel mixed two crops.** Beside the hero window the 64-frame picture showed two sets of cracks. `PanelScanFrame` chose a panel's mirror with `floor((base + 1.6) / 2.8)`, and panel feet are at 1.2 + 2.8 k m, exactly on the step; a pixel rebuilds `base` from interpolated values, so rounding gave alternate rows of the mirrored crop. All 792 checked panels of both blocks were on the edge. The step now lies mid-storey, with the same intended crop per panel, and `albedotest` moves every panel's corner by 5 mm either way and requires the same crop (it fails 792 times with the old constant).
 
+## Visible runs: the scene pass skips what the camera cannot see (2026-12-21, claude-2, branch `engine/visible-runs`)
+
+The scene pass submitted every triangle of the district in every view. `src/engine/visible_runs.h` now cuts the triangle list into short consecutive runs (128 triangles at most), each with a bounding sphere and a cone around its normals. Each frame draws only the runs that touch the frustum and do not all face away.
+
+- **The picture stays the same.** Triangle order decides which of two surfaces in one plane shows, so nothing is sorted and a skipped run cannot own a pixel.
+- **Runs follow the generators.** Triangles come out an object at a time. A run closes early when the next triangle would stretch it far beyond what it covers, so one far triangle never keeps a large sphere alive.
+- **Few draws.** Visible runs with fewer than 384 hidden triangles between them are drawn as one.
+- `--draw-all` turns it off, to compare pictures and time.
+
+### Verification
+
+`runstest` (`tools/tests.cfg`) checks 17 camera views of the real scene by brute force in double precision: every triangle of every skipped run is off screen or faces away. Two planted mistakes, a cone turned round and a frustum seen from elsewhere, are caught. On average 34 % of the triangles are drawn, in at most 133 draws, and choosing them takes 0.08 to 0.33 ms of processor time.
+
+35 of 36 captures at 1600x900 are byte-identical with and without skipping. The other, `street_overview`, differs in 12 pixels by one step; it varies the same way from run to run without skipping, with the same three checksums.
+
+GPU scene pass, RTX 5070, 1600x900, `steadyab.py`, 3 rounds, before the roofs landed:
+
+| view | difference (ms) | noise (ms) |
+|---|---|---|
+| hero_closeup | -0.343 | 0.097 |
+| interior_living | -0.310 | 0.058 |
+| street_entry | -0.138 | 0.163, not proven |
+| street_overview | none | the view shows 89 % of the scene |
+
+### Not solved
+
+`street_overview` stays over the 4 ms budget: it sees almost everything, so there is little to skip. Measured by size at 4x, about 1 ms of it is geometry and the rest is pixel cost. The next step, a compact position list for the depth-only draws, is on `engine/depth-mesh` and has no usable timing yet.
+
+### Ingenuity (visible runs)
+
+- **Reuse:** the generators' own order is the spatial structure. No tree and no second list are kept, and the same header drives the renderer and its test.
+- **Shortcut:** avoided sorting or re-batching, which would have changed which coplanar surface wins and could only have been checked by eye.
+- **How did they:** engines that split meshes into small clusters reject each one by a bounding sphere and a normal cone. Here the test runs on the processor with one draw per stretch, because a static scene needs only about a hundred.
+
 ## Hosted WARP device removal on PR #80
 
 The hosted startup log relayed by the coordinator for run 50776211715 attempt 1 records startup at 44.0 s, submission at 44.3 s, and DXGI_ERROR_DEVICE_REMOVED (0x887A0005) at capture Map at 91.2 s. The queue drain reported the same removal status. The 46.9 s interval is inside the 90 s application fence wait.

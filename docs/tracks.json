@@ -29,6 +29,7 @@
         "tools/bctest.cpp",
         "tools/pprframetest.cpp",
         "tools/aatest.cpp",
+        "tools/runstest.cpp",
         "tools/aa_error.py",
         "src/shared/aa_shared.h",
         "shaders/aa_resolve.hlsl",
@@ -47,6 +48,7 @@
         "tools/tests.cfg": [
           "test.padtest",
           "test.aatest",
+          "test.runstest",
           "test.bctest",
           "test.pprframetest"
         ]
