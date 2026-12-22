@@ -833,10 +833,17 @@ Lands after ground snow and laundry: rebase, tests, then balcony door 21, stairw
 Giveaways left:
 1. The loggias are so dark at this hour that the lower half can hardly be judged in light; the boards were judged in the albedo view.
 2. The handle is a square bow with no rosette, and no hinge or latch shows.
-3. The living-room **window** has the same fault the door had: its frame has no faces toward the room. Its look is signed off; not touched.
+
+### The modelled rooms' windows, seen from the room (after the look passed, asked for by the coordinator)
+The kitchen's and the living room's windows had no frame faces toward the room, so from inside one saw floating lines. The box and
+the inner sash now have them (`SIDE_IN`, `MarkRoomSide`: no weather, no snow), +80 triangles.
+- Before | after | difference: `review/windows/b5/sheet_*.png`. Channels changed by more than 8: win_room 8.13 %, bd_room 4.45,
+  qa_hero_inside 3.36, interior_living 0.74.
+- From outside the frame is unchanged, but the picture is not identical: hero_closeup 0.40 %, hero_left 0.45, qa_gothic_hero_pair 0.02,
+  bd_full 0.00. The change is on the curtains' edges behind the glass, which now take light from the frame's inner side in the bake.
 
 ### Restart point (balcony door)
-Waits for the coordinator's look verdict. Then stairwell windows 32, canopy tops.
+Door and undersides passed the look at round 4. Lands after trees, washing and panels. Next: stairwell windows 32, canopy tops.
 
 ## Ingenuity (balcony doors)
 - **Reuse:** `GlazedLeaf` builds windows, fortochkas and doors, so one bead profile serves all three. `JoinerySeed` and `ShadeFrame`

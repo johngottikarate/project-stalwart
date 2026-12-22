@@ -351,6 +351,17 @@ private:
         b_.flags = f;
     }
 
+    // Joinery faces toward the room carry no weather (ShadeFrame) and no snow.
+    void MarkRoomSide(const Wall& w, size_t first)
+    {
+        for (size_t i = first; i < b_.mesh().vertices.size(); ++i)
+        {
+            Vertex& v = b_.mesh().vertices[i];
+            if (v.material == MAT_FRAME && Dot(V3{v.normal.x, v.normal.y, v.normal.z}, w.N) < -0.9f)
+                v.flags |= VF_INNER_PANE | VF_NO_SNOW;
+        }
+    }
+
     // A sash ring of stiles inside [a0,a1]x[b0,b1] (front f0, back f1), its beads, and the glass at depth g.
     // Only the open edges are emitted; `proud` keeps the outer edges too (the fortochka stands 4 mm out). `foot` is
     // the height of the bottom rail when it is not a stile's width (a balcony door's middle rail).
@@ -388,19 +399,22 @@ private:
         const float sw = 0.048f, s0 = dF + 0.014f, s1 = s0 + 0.042f;  // sash stile face, sash front/back
         const float gz = s0 + 0.022f;                                  // glass plane
         const float inner = 0.045f;                                    // inner sash/pane behind the outer
-        Bar(w, o.u0, o.v0, o.u0 + bf, o.v1, dF, dF + bd, SIDE_R);
-        Bar(w, o.u1 - bf, o.v0, o.u1, o.v1, dF, dF + bd, SIDE_L);
-        Bar(w, o.u0 + bf, o.v0, o.u1 - bf, o.v0 + bf, dF, dF + bd, SIDE_T);
-        Bar(w, o.u0 + bf, o.v1 - bf, o.u1 - bf, o.v1, dF, dF + bd, SIDE_B);
+        const bool modelled = (fl.glassFlags & VF_REAL_INTERIOR) != 0u;
+        const uint32_t in = modelled ? SIDE_IN : 0u;                   // a modelled room sees the box and the inner sash
+        const size_t first = b_.mesh().vertices.size();
+        Bar(w, o.u0, o.v0, o.u0 + bf, o.v1, dF, dF + bd, SIDE_R | in);
+        Bar(w, o.u1 - bf, o.v0, o.u1, o.v1, dF, dF + bd, SIDE_L | in);
+        Bar(w, o.u0 + bf, o.v0, o.u1 - bf, o.v0 + bf, dF, dF + bd, SIDE_T | in);
+        Bar(w, o.u0 + bf, o.v1 - bf, o.u1 - bf, o.v1, dF, dF + bd, SIDE_B | in);
         float mid = 0.5f * (o.u0 + o.u1);
-        Bar(w, mid - mw, o.v0 + bf, mid + mw, o.v1 - bf, dF, dF + bd, SIDE_L | SIDE_R);
+        Bar(w, mid - mw, o.v0 + bf, mid + mw, o.v1 - bf, dF, dF + bd, SIDE_L | SIDE_R | in);
         const bool hasVent = (o.v1 - o.v0) > 1.0f;
         const int ventSide = H(key, 7) < 0.5f ? 0 : 1;
         uint32_t gf = fl.glassFlags | extraFlags;   // the inner layer adds VF_INNER_PANE
-        const bool modelled = (fl.glassFlags & VF_REAL_INTERIOR) != 0u;
         for (int layer = 0; layer < (modelled ? 2 : 1); ++layer)
         {
             const float dz = layer * inner;
+            const uint32_t back = layer ? in : 0u;
             gf = fl.glassFlags | extraFlags | (layer ? VF_INNER_PANE : 0u);
             for (int side = 0; side < 2; ++side)
             {
@@ -412,16 +426,17 @@ private:
                     // The sash is split by a transom rail (the lower ring's top stile); the fortochka is its own
                     // small sash above it, 4 mm proud of the sash.
                     const float ventH = 0.42f, tr = b1 - sw - ventH;
-                    GlazedLeaf(w, a0, b0, a1, tr, s0 + dz, s1 + dz, gz + dz, sw, false, gf);
-                    Bar(w, a0, tr, a0 + sw, b1, s0 + dz, s1 + dz, SIDE_R);
-                    Bar(w, a1 - sw, tr, a1, b1, s0 + dz, s1 + dz, SIDE_L);
-                    Bar(w, a0 + sw, b1 - sw, a1 - sw, b1, s0 + dz, s1 + dz, SIDE_B);
-                    GlazedLeaf(w, a0 + sw, tr, a1 - sw, b1 - sw, s0 - 0.004f + dz, s0 + 0.036f + dz, gz - 0.002f + dz, 0.036f, true, gf);
+                    GlazedLeaf(w, a0, b0, a1, tr, s0 + dz, s1 + dz, gz + dz, sw, false, gf, 0.0f, back);
+                    Bar(w, a0, tr, a0 + sw, b1, s0 + dz, s1 + dz, SIDE_R | back);
+                    Bar(w, a1 - sw, tr, a1, b1, s0 + dz, s1 + dz, SIDE_L | back);
+                    Bar(w, a0 + sw, b1 - sw, a1 - sw, b1, s0 + dz, s1 + dz, SIDE_B | back);
+                    GlazedLeaf(w, a0 + sw, tr, a1 - sw, b1 - sw, s0 - 0.004f + dz, s0 + 0.036f + dz, gz - 0.002f + dz, 0.036f, true, gf, 0.0f, back);
                 }
                 else
-                    GlazedLeaf(w, a0, b0, a1, b1, s0 + dz, s1 + dz, gz + dz, sw, false, gf);
+                    GlazedLeaf(w, a0, b0, a1, b1, s0 + dz, s1 + dz, gz + dz, sw, false, gf, 0.0f, back);
             }
         }
+        MarkRoomSide(w, first);
     }
 
     // Steel podyezd door at the back of the entrance recess (row 34; moscow_i-515_entrance_door.jpg, I-515/5,
@@ -612,11 +627,7 @@ private:
         Bar(w, hu - hs, hv - 0.055f, hu + hs, hv - 0.043f, s0 - 0.022f, s0, SIDE_ALL);
         Bar(w, hu - hs, hv + 0.043f, hu + hs, hv + 0.055f, s0 - 0.022f, s0, SIDE_ALL);
         Bar(w, hu - hs, hv - 0.055f, hu + hs, hv + 0.055f, s0 - 0.030f, s0 - 0.022f, SIDE_ALL);
-        for (size_t i = door0; i < b_.mesh().vertices.size(); ++i)
-        {   // the side toward the room: hands and shoes, no weather (ShadeFrame)
-            Vertex& v = b_.mesh().vertices[i];
-            if (v.material == MAT_FRAME && Dot(V3{v.normal.x, v.normal.y, v.normal.z}, w.N) < -0.9f) v.flags |= VF_INNER_PANE | VF_NO_SNOW;
-        }
+        MarkRoomSide(w, door0);
         barCell_ = cell;
         b_.panel = room;
     }

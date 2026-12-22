@@ -619,13 +619,13 @@ void ShadeFrame(PixelIn pin, float3 texAlbedo, float2 island, inout float3 albed
     float reveal = saturate((pin.extra.y - 0.13) / 0.07);           // deep in the reveal: sheltered
     float age = lerp(0.55, 1.25, HashF(pin.seed + 0.31));           // years since the last repaint
     // A balcony door is also worn by people: shoes on the bottom rail and the boards' feet, hands round the handle.
+    if ((pin.flags & VF_INNER_PANE) != 0u)
+        runoff = up = 0.0;                                          // the side toward the room (MarkRoomSide)
     float kick = 0.0, hand = 0.0, joint = 0.0;
     float px = fwidth(pin.panelPos.x);
     if (inWindow && w.w - w.y > BALCONY_DOOR_MIN_H)
     {
-        if ((pin.flags & VF_INNER_PANE) != 0u)
-            runoff = up = 0.0;                                      // the side toward the room (DoorJoinery)
-        else if (fromSill > BALCONY_DOOR_FOOT + 0.01 && fromSill < BALCONY_DOOR_RAIL - 0.01)   // inside the beads
+        if ((pin.flags & VF_INNER_PANE) == 0u && fromSill > BALCONY_DOOR_FOOT + 0.01 && fromSill < BALCONY_DOOR_RAIL - 0.01)   // inside the beads
         {   // dirt in the V joints of the boards: the pixel's exact share of joint (8 mm each), its mean once a pixel
             // spans a board, so the door keeps its albedo with distance
             float wide = (w.z - w.x - 2.0 * BALCONY_DOOR_BOARDS_IN) / BALCONY_DOOR_BOARDS;
