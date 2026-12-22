@@ -93,3 +93,5 @@ Newest last. One line per finished task: date (CT) · account · role or track �
 - 2026-12-21 9:18 PM CT · claude-2 · scenery · trees: scanned bark without a seam, round trunks with furrow relief and root flare, smooth shoots, snow from the wind; `treetest` with eleven planted mistakes · `docs/agent-reports/scenery.md`
 - 2026-12-21 9:30 PM CT · claude-2 · specular, geometry · washing, lines, pegs and rugs as real cloth; sun shadow shards on curved cloth traced and fixed; +29,952 triangles after a cut that does not show · `docs/agent-reports/specular.md`
 - 2026-12-21 9:40 PM CT · claude-3, claude-2 · shading · wall panels: four crops with wandering seams, foot wear on every storey · `docs/agent-reports/shading.md`
+- 2026-12-21 10:25 PM CT · claude-2 · specular, engine · scene shader 315 KB to 246 KB so hosted CI finishes: see-through shading in its own shader, light through cloth in one ShadeLit; size guard in `spectest` · `docs/agent-reports/specular.md`
+- 2026-12-21 10:30 PM CT · claude-1 · geometry, shading, specular · balcony doors as paired leaves, window frames toward the room, dry undersides · `docs/agent-reports/shading.md`
