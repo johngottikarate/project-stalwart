@@ -1884,6 +1884,8 @@ void SnowFromField(Ctx& c, const CarBuild& hf, float depth, bool heavy, const ch
         if (i < 0 || j < 0 || i >= nx || j >= nz) return -1.0f;
         return hf.hfTop[static_cast<size_t>(i) * static_cast<size_t>(nz) + static_cast<size_t>(j)];
     };
+    // The yard's fall is about 9 cm: a car that stood through it carries most of that, a slab with a steep edge, not a film.
+    if (!heavy) depth = 0.045f + 0.6f * depth;
     const float minTop = c.s.beltY - 0.25f;   // bonnet, boot, roof, screens (not bumpers, sills or ledges below)
     std::vector<float> t(static_cast<size_t>(nx) * static_cast<size_t>(nz), 0.0f);
     std::vector<float> dist(t.size(), 1e9f);
@@ -1963,6 +1965,16 @@ void SnowFromField(Ctx& c, const CarBuild& hf, float depth, bool heavy, const ch
             const float y = top[Id(i, j)] >= 0.0f ? top[Id(i, j)] : std::max(h, 0.0f) + 0.0015f;
             g.At(i, j) = {hf.hfX0 + cell * static_cast<float>(i), y, hf.hfZ0 + cell * static_cast<float>(j)};
         }
+    // Wind and settling leave the sheet a little uneven at the hand's scale.
+    const uint64_t lump = static_cast<uint64_t>(c.prm.seed * 1e6f) ^ 0x51abu;
+    auto Lump = [&](float x, float z) {
+        const float fx = std::floor(x), fz = std::floor(z), u = Smooth(0.0f, 1.0f, x - fx), w = Smooth(0.0f, 1.0f, z - fz);
+        auto h = [&](float a, float b) { return Hash01(lump, static_cast<uint64_t>(static_cast<int64_t>(a) + 4096), static_cast<uint64_t>(static_cast<int64_t>(b) + 4096)); };
+        return LerpF(LerpF(h(fx, fz), h(fx + 1, fz), u), LerpF(h(fx, fz + 1), h(fx + 1, fz + 1), u), w);
+    };
+    for (int i = 0; i < nx; ++i)
+        for (int j = 0; j < nz; ++j)
+            if (top[Id(i, j)] >= 0.0f) g.At(i, j).y += 0.45f * t[Id(i, j)] * (Lump(g.At(i, j).x / 0.28f, g.At(i, j).z / 0.28f) - 0.5f);
     int cells = 0;
     for (int i = 0; i < nx - 1; ++i)
         for (int j = 0; j < nz - 1; ++j)
@@ -1973,7 +1985,45 @@ void SnowFromField(Ctx& c, const CarBuild& hf, float depth, bool heavy, const ch
             g.Mat(i, j) = ok ? CM_SNOW : -1;
             cells += ok ? 1 : 0;
         }
-    if (!cells) return;
+    // Slivers between a pillar and the glass (a cell with one neighbour or none) stood up as spikes.
+    for (int pass = 0; pass < 4; ++pass)
+        for (int i = 0; i < nx - 1; ++i)
+            for (int j = 0; j < nz - 1; ++j)
+            {
+                if (g.Mat(i, j) < 0) continue;
+                const int n = (g.MatAt(i - 1, j) >= 0) + (g.MatAt(i + 1, j) >= 0) + (g.MatAt(i, j - 1) >= 0) + (g.MatAt(i, j + 1) >= 0);
+                if (n < 2) g.Mat(i, j) = -1, --cells;
+            }
+    if (cells <= 0) return;
+    // The sheet's rim followed the 6 cm grid in steps: pull it smooth along its own line and set it back on the body.
+    auto Rim = [&](int i, int j) {
+        const int n = (g.MatAt(i - 1, j - 1) >= 0) + (g.MatAt(i, j - 1) >= 0) + (g.MatAt(i - 1, j) >= 0) + (g.MatAt(i, j) >= 0);
+        return n > 0 && n < 4;
+    };
+    for (int pass = 0; pass < 3; ++pass)
+    {
+        const std::vector<V3> p0 = g.p;
+        for (int i = 1; i < nx - 1; ++i)
+            for (int j = 1; j < nz - 1; ++j)
+            {
+                if (!Rim(i, j)) continue;
+                V3 sum{0, 0, 0};
+                int n = 0;
+                const int di[4] = {-1, 1, 0, 0}, dj[4] = {0, 0, -1, 1};
+                for (int k = 0; k < 4; ++k)
+                    if (Rim(i + di[k], j + dj[k])) sum = sum + p0[Id(i + di[k], j + dj[k])], ++n;
+                if (n != 2) continue;
+                V3& q = g.At(i, j);
+                q.x = 0.5f * p0[Id(i, j)].x + 0.25f * sum.x;
+                q.z = 0.5f * p0[Id(i, j)].z + 0.25f * sum.z;
+                const float fi = Clamp((q.x - hf.hfX0) / cell, 0.0f, static_cast<float>(nx - 1) - 0.001f);
+                const float fj = Clamp((q.z - hf.hfZ0) / cell, 0.0f, static_cast<float>(nz - 1) - 0.001f);
+                const int a = static_cast<int>(fi), b = static_cast<int>(fj);
+                const float h00 = H(a, b), h10 = H(a + 1, b), h01 = H(a, b + 1), h11 = H(a + 1, b + 1);
+                if (std::min({h00, h10, h01, h11}) < minTop) q = p0[Id(i, j)];
+                else q.y = LerpF(LerpF(h00, h10, fi - static_cast<float>(a)), LerpF(h01, h11, fi - static_cast<float>(a)), fj - static_cast<float>(b)) + t[Id(i, j)] + 0.0015f;
+            }
+    }
     // grid u = x, v = z: cross(x, z) = -y, so flip to face up
     g.flip = true;
     c.BeginPart(name);

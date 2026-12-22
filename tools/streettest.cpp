@@ -1065,7 +1065,6 @@ int main(int argc, char** argv)
     {
         auto storeDist = [](const geo::StreetPlan::Pile& s, float x, float z) {   // street_plan.cpp SnowStoreDist
             const float R = 0.5f * s.width;
-            if (s.corner) return std::hypot(x - s.a.x, z - s.a.z) - R;
             const float abx = s.b.x - s.a.x, abz = s.b.z - s.a.z, l2 = std::max(abx * abx + abz * abz, 1e-8f);
             const float u = std::clamp(((x - s.a.x) * abx + (z - s.a.z) * abz) / l2, 0.0f, 1.0f);
             return std::hypot(x - (s.a.x + abx * u), z - (s.a.z + abz * u)) - R;
@@ -1098,7 +1097,6 @@ int main(int argc, char** argv)
             if (d > worstOut) worstOut = d, eOut = Fmt("(%.2f, %.2f, %.2f) %s", p.x, p.y, p.z, plan.snow[k].name.c_str());
             out += outside(p);
             const auto& s = plan.snow[k];
-            if (!s.corner)
             {
                 const float abx = s.b.x - s.a.x, abz = s.b.z - s.a.z, len = std::hypot(abx, abz);
                 crest[k].push_back({((p.x - s.a.x) * abx + (p.z - s.a.z) * abz) / std::max(len, 1e-6f), v.panelPos.y});
@@ -1109,13 +1107,10 @@ int main(int argc, char** argv)
         if (!plan.snow.empty())
         {
             const auto& s = plan.snow.front();
-            V3 probe{s.a.x + 0.5f * s.width + 0.3f, 0.0f, s.a.z};   // 30 cm outside a corner pile
-            if (!s.corner)
-            {   // 30 cm past the side of the bank's middle
-                const float abx = s.b.x - s.a.x, abz = s.b.z - s.a.z, len = std::hypot(abx, abz);
-                const float nx = -abz / len, nz = abx / len, R = 0.5f * s.width + 0.3f;
-                probe = {s.a.x + 0.5f * abx + nx * R, 0.0f, s.a.z + 0.5f * abz + nz * R};
-            }
+            // 30 cm past the side of the bank's middle
+            const float abx = s.b.x - s.a.x, abz = s.b.z - s.a.z, len = std::hypot(abx, abz);
+            const float nx = -abz / len, nz = abx / len, R = 0.5f * s.width + 0.3f;
+            const V3 probe{s.a.x + 0.5f * abx + nx * R, 0.0f, s.a.z + 0.5f * abz + nz * R};
             Check(outside(probe), "the footprint check catches a vertex 30 cm outside (mutation)");
         }
         // (b) the plough cut: banks have a steep face, but are not walls
@@ -1151,7 +1146,7 @@ int main(int argc, char** argv)
         {
             const auto& s = plan.snow[k];
             const float len = std::hypot(s.b.x - s.a.x, s.b.z - s.a.z);
-            if (s.corner || len < 3.0f) continue;
+            if (s.low || len < 3.0f) continue;
             const int nb = static_cast<int>((len - 1.4f) / 0.5f);
             if (nb < 3) continue;
             std::vector<float> top(static_cast<size_t>(nb), 0.0f);

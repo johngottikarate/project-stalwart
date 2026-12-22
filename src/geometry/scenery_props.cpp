@@ -382,6 +382,16 @@ void BuildPlayground(Ctx& cx, V3 c)
         Disc(b, cc + kUp * dy0, {0, -1, 0}, r, 18);
         b.flags = 0;
         b.Pole(cc + kUp * dy1, cc + kUp * 0.98f, 0.04f, 0.035f, 8, false, true);
+        {   // its snow has a thickness: a slab with a rounded rim, set back a little from the edge
+            const size_t v0 = b.mesh().vertices.size();
+            b.material = MAT_SNOW;
+            b.flags = VF_NO_SNOW;
+            b.Pole(cc + kUp * dy1, cc + kUp * (dy1 + 0.035f), r - 0.02f, r - 0.03f, 18, false, false);
+            b.Pole(cc + kUp * (dy1 + 0.035f), cc + kUp * (dy1 + 0.055f), r - 0.03f, r - 0.07f, 18, false, true);
+            for (size_t i = v0; i < b.mesh().vertices.size(); ++i) b.mesh().vertices[i].extra.y = 4.0f;   // snow.hlsli SnowOnCar
+            b.material = MAT_RUST_METAL;
+            b.flags = 0;
+        }
         Ring(b, cc + kUp * 0.88f, 0.6f, 0.02f, 16);
         float rot = cx.H(306) * 2.0f * kPi;
         for (int k = 0; k < 4; ++k)
