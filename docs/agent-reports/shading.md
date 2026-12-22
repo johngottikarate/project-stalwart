@@ -1092,3 +1092,12 @@ bias`, and it is gone for the ground: every `VF_GROUND` pixel now reads its dept
 - **Reuse:** `PanelSeam` and `PanelHalves` are compiled by the shader and by the test, so the test checks the layout that is drawn.
 - **Shortcut:** crops of one scan instead of a larger scan. It breaks on a blank panel, where 3.6 m2 repeats at a shifted place, and a sharp eye can find the same bolt hole twice.
 - **How did they:** texture bombing and hex tiling blend random crops everywhere and pay in every pixel. A panel has known edges and a known window, so the shifts can be searched once and most pixels read one crop.
+
+## Snow finish, group A in progress (claude-3, 2026-12-21, branch `shading/snow-finish`; spans shading and street files, lands in a coordinator PR)
+
+- **The faceted mound in yard_walk** was not a snow heap but an earth mound (`BuildMound`, 12 sectors, flat facets), and only what lay within 0.3 m of the ground took the baked snow. Mounds are smooth swells now, wholly under the one sheet; `IsGroundVertex` takes earth up to 0.56 m. Desire lines go round them (layoutcheck failed until they did).
+- **The black line round the playground** was the side of its 3 cm raised earth patch. Ground steps carry their height (`kGroundStepFace`), and snow deeper than the step buries them. A first guess, the skirts between ground classes, was wrong for this line; they carry the mark too.
+- **Trodden lines** showed bare soil because the map counts wear as snow removed. Feet compact it: 70-150 kg/m3 new, 370-560 compacted ([review of compressed snow mechanics](https://vtechworks.lib.vt.edu/bitstream/10919/113811/1/Manuscript_Review%20of%20Compressed%20Snow%20Mechanics_final-1.pdf), read through a search summary, not in full). On earth the shader keeps 0.4 of the depth, a figure picked between those densities, not measured. The trampled scan's relief breaks the edge. No photo of a trodden line in such a yard was found: the look is unreferenced so far.
+- **Checks:** streettest: no triangle of earth is only partly under the ground's snow (mutation: the 0.3 m limit). snowtest: the step mark is the same number in shader and scene; ApplySnow returns the ground's snow before its own noise.
+- **Pictures:** `review/shading/snow-finish/`, a1_old_ (main 248cfaf), a2_, a3_, b1_.
+- **Not done:** the pile at street_entry, the kerb strip, single prints, GPU and BuildScene timing.

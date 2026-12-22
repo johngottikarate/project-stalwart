@@ -359,7 +359,12 @@ float SnowGround(PixelIn pin, inout Surface s, float slope, float lift)
 {
     SnowGroundTexel t = SnowGroundAt(pin.wpos.xz);
     float fall = SNOW_FALL_DEPTH_M * g.snowAmount;
-    float depth = max(t.rel * fall * slope - lift, 0.0);
+    // Feet pack snow, they do not carry it off: 70-150 kg/m3 new, 370-560 compacted (shading.md, snow finish). The map's depth
+    // counts wear as removal, which is right for the plough and the shovel; on earth the snow is still there, about 0.4 of
+    // its depth, and hides the soil (a desire line read as a stroke of charcoal).
+    float packed = pin.material == MAT_DIRT ? t.wear : 0.0;
+    float left = lerp(1.0, 0.4, packed) / (1.0 - 0.9 * packed);
+    float depth = max(t.rel * left * fall * slope - lift, 0.0);
     // Thin snow lies first in the scan's hollows (low height), then hides it from ~5 cm (roof_shared.h).
     float hG = SnowSurfaceHeight(pin);
     // Over a heating main the ground is wet before it is bare: dark, with a sheen, whatever snow is left (r3: the
@@ -399,7 +404,9 @@ float SnowGround(PixelIn pin, inout Surface s, float slope, float lift)
     float snow = saturate(want + (a.h - hG * (1.0 - deep)) * want * (1.0 - want));
     if (snow <= 0.0) return 0.0;
     // Worked (trodden, shovelled, driven) snow is snow_03, packed and greyer; untouched snow is snow_02.
-    float worked = HeightBlend(a.h, b.h, t.wear, 3.0);
+    // Trodden: the line's edge is broken by the trampled scan's own relief, not by the map's 0.25 m texels.
+    float trod = saturate(t.wear + packed * (1.0 - packed) * 3.0 * (b.h - a.h));
+    float worked = HeightBlend(a.h, b.h, trod, 3.0);
     b.alb = lerp(1.0, b.alb, 0.5);   // snow_03 at half contrast: packed snow, not soil (as SnowBank)
     a.alb = lerp(1.0, a.alb, 0.75);  // snow_02's twigs and specks, as on a bank top
     float3 alb = lerp(a.alb, b.alb, worked);
@@ -418,7 +425,7 @@ float SnowGround(PixelIn pin, inout Surface s, float slope, float lift)
     s.metal = lerp(s.metal, 0.0, snow);
     // The drift's own slope, then the scan's grain on it.
     float3 Nd = normalize(pin.Ng - float3(t.gradRel.x, 0.0, t.gradRel.y) * fall);
-    float3 Ns = SnowTangentNormal(pin, nScan, lerp(1.0, 0.7, worked));
+    float3 Ns = SnowTangentNormal(pin, nScan, lerp(1.0, packed > 0.0 ? 1.3 : 0.7, worked));   // footprints keep their relief
     s.N = normalize(lerp(s.N, normalize(Ns + Nd - pin.Ng), snow));
     s.occl = lerp(s.occl, lerp(saturate(s.occl * 1.15), 1.0, deep), snow);
     SnowGlints(pin, s, s.N, snow * (1.0 - slush) * lerp(1.0, 1.4, scour) * (1.0 - 0.6 * worked));
