@@ -35,16 +35,46 @@ WALL_FN float PanelScanContrast(uint set)
     return set == TEXSET_PRECONCRETE ? 0.74f : 0.84f;
 }
 
-// The skin scan is 2.2 m wide and a panel 3.0 x 2.8 m, so one crop shows the same bolt holes twice in a panel. Two crops
-// lie in a 2 x 2 checkerboard over it: a step of one scan width or height always lands on the other crop. Returns the
-// second crop's share; u, v in metres from the panel's lower left corner, wobble (-1..1) keeps the seam off a ruler line.
+// The skin scan is 2.2 m square and a panel 3.0 x 2.8 m, so one crop shows the same bolt holes twice in a panel. Two
+// seams cut the panel into four quarters, each a different crop. A panel's bare wall is larger than one scan, so some of
+// it must repeat; the two shifts below were searched (10 cm grid, window and loggia openings cut out) for the least:
+// 1.34 m2 on a window panel, where 1.16 is the floor and one crop gives 3.12. No repeat sits level beside its twin.
 #define PANEL_SKIN_M 2.2f
 #define PANEL_SEAM_M 0.12f   // half the width over which the crops cross
-WALL_FN float PanelSecondCrop(float u, float v, float width, float height, float wobble)
+#define PANEL_SIDE_SHIFT float2(0.6364f, 0.5f)   // the right half's shift, in scan sizes, right and up
+#define PANEL_UP_SHIFT   float2(0.0f, 0.7273f)   // the upper half's; the upper right quarter gets both
+
+// Smooth noise (-1..1) on a ring of `knots`, one turn per scan size: at + PANEL_SKIN_M gives the same value.
+WALL_FN float PanelRing(float at, uint knots, uint key)
 {
-    float x = TexSat((u - 0.5f * width + 0.10f * wobble) / (2.0f * PANEL_SEAM_M) + 0.5f);
-    float y = TexSat((v - 0.5f * height - 0.10f * wobble) / (2.0f * PANEL_SEAM_M) + 0.5f);
-    return x + y - 2.0f * x * y;
+    float t = at / PANEL_SKIN_M;
+    t = (t - TexFloor(t)) * float(knots);
+    uint k = uint(t) % knots;
+    float f = t - TexFloor(t);
+    f = f * f * (3.0f - 2.0f * f);
+    float a = float(TexHash(key + k) & 1023u);
+    float b = float(TexHash(key + (k + 1u) % knots) & 1023u);
+    return (a + (b - a) * f) / 511.5f - 1.0f;
+}
+
+// Where a seam lies across an extent (the panel's width or height), `along` metres down its length. Each panel has its own
+// place for it and it wanders widely, so cracks do not all end on one level. Two rules bound it (albedotest checks both):
+// a scan size either way must cross it, and it repeats every scan size along itself, or a step sideways could change
+// both halves at once.
+WALL_FN float PanelSeam(float extent, float along, float seed, uint axis)
+{
+    float room = PANEL_SKIN_M - PANEL_SEAM_M - 0.5f * extent;
+    room = room < 0.0f ? 0.0f : (room > 0.68f ? 0.68f : room);
+    uint key = TexHash(TexAsUint(seed) ^ (0x5ea30000u + axis));
+    float own = float(key & 1023u) / 511.5f - 1.0f;
+    return 0.5f * extent + room * (0.36f * own + 0.50f * PanelRing(along, 5u, key) + 0.12f * PanelRing(along, 19u, key ^ 0x77u));
+}
+
+// Shares (0..1) of the right half (x) and the upper half (y) at u, v metres from the panel's lower left corner.
+WALL_FN float2 PanelHalves(float u, float v, float width, float height, float seed)
+{
+    return float2(TexSat((u - PanelSeam(width, v, seed, 0u)) / (2.0f * PANEL_SEAM_M) + 0.5f),
+                  TexSat((v - PanelSeam(height, u, seed, 1u)) / (2.0f * PANEL_SEAM_M) + 0.5f));
 }
 
 WALL_FN ScanFrame PanelScanFrame(float seed, float across, float base, float width, float height)
@@ -226,6 +256,12 @@ float2 FacadeScanDelta(ScanFrame frame, float2 delta)
     return ScanApply(frame, delta) - float2(frame.ox, frame.oy);
 }
 
+// A shift of the wall's picture (right, up; in scan sizes) in the frame's texture axes, whose v runs down.
+float2 ScanShift(ScanFrame frame, float2 shift)
+{
+    return ScanApply(frame, float2(shift.x, -shift.y)) - float2(frame.ox, frame.oy);
+}
+
 // The panel's two scans at one place: the cast skin (set 9) and the crushed-stone facing under it (set 3).
 struct PanelLayer { float3 skin, agg, skinN, aggN; float skinH, aggH; };
 PanelLayer SamplePanelLayer(ScanFrame frame, float2 skinUv, float2 sdx, float2 sdy, float2 aggUv, float2 adx, float2 ady)
@@ -238,6 +274,19 @@ PanelLayer SamplePanelLayer(ScanFrame frame, float2 skinUv, float2 sdx, float2 s
     l.aggH = TexSetMap(TEXSET_ASPHALT, TEXMAP_ARM).SampleGrad(sWrap, aggUv, adx, ady).r;   // no disp: AO as height
     l.aggN = ScanNormal(frame, TexSetNormalMapGrad(TEXSET_ASPHALT, aggUv, adx, ady));
     return l;
+}
+
+PanelLayer BlendPanelLayer(PanelLayer a, PanelLayer b, float share)
+{
+    // The higher skin wins a little, which roughens the seam; the rest is a fade, so a crack thins out instead of stopping.
+    float w = HeightBlend(a.skinH, b.skinH, share, 0.8);
+    a.skin = lerp(a.skin, b.skin, w);
+    a.agg = lerp(a.agg, b.agg, w);
+    a.skinH = lerp(a.skinH, b.skinH, w);
+    a.aggH = lerp(a.aggH, b.aggH, w);
+    a.skinN = lerp(a.skinN, b.skinN, w);
+    a.aggN = lerp(a.aggN, b.aggN, w);
+    return a;
 }
 
 void ShadePanelScan(inout PixelIn pin, uint set, float tileMeters, out float3 alb, out float3 normal, out float3 arm)
@@ -293,22 +342,22 @@ void ShadePanelScan(inout PixelIn pin, uint set, float tileMeters, out float3 al
         float2 aggUv = ScanApply(frame, surfaceUv * (2.71 / 1.4) + own.yx);
         float2 sdx = uvDx * (2.71 / PANEL_SKIN_M), sdy = uvDy * (2.71 / PANEL_SKIN_M);
         float2 adx = uvDx * (2.71 / 1.4), ady = uvDy * (2.71 / 1.4);
-        float second = PanelSecondCrop(pin.panelPos.x, pin.panelPos.y, pin.panelSize.x, pin.panelSize.y,
-                                       2.0 * VNoise(pin.panelPos * 3.1 + pin.seed * 61.0) - 1.0);
-        float2 step2 = float2(0.41, 0.37) + 0.2 * own / 7.0;   // the second crop's shift, in scan widths, per panel
-        PanelLayer lay = SamplePanelLayer(frame, skinUv + (second >= 1.0 ? step2 : 0.0), sdx, sdy,
-                                          aggUv + (second >= 1.0 ? step2.yx : 0.0), adx, ady);
-        [branch] if (second > 0.0 && second < 1.0)
+        // One fetch of each scan inside a quarter, two on a seam, four only where the seams cross (behind the window
+        // on most panels).
+        float2 halves = PanelHalves(pin.panelPos.x, pin.panelPos.y, pin.panelSize.x, pin.panelSize.y, pin.seed);
+        float2 side = ScanShift(frame, PANEL_SIDE_SHIFT), up = ScanShift(frame, PANEL_UP_SHIFT);
+        float2 at = (halves.x >= 1.0 ? side : 0.0) + (halves.y >= 1.0 ? up : 0.0);
+        bool crossX = halves.x > 0.0 && halves.x < 1.0, crossY = halves.y > 0.0 && halves.y < 1.0;
+        PanelLayer lay = SamplePanelLayer(frame, skinUv + at, sdx, sdy, aggUv + at.yx, adx, ady);
+        [branch] if (crossX)
+            lay = BlendPanelLayer(lay, SamplePanelLayer(frame, skinUv + at + side, sdx, sdy, aggUv + (at + side).yx, adx, ady), halves.x);
+        [branch] if (crossY)
         {
-            // Across the seam the higher skin wins, so a crack ends at a ridge and no two cracks show through each other.
-            PanelLayer other = SamplePanelLayer(frame, skinUv + step2, sdx, sdy, aggUv + step2.yx, adx, ady);
-            float w = HeightBlend(lay.skinH, other.skinH, second, 2.0);
-            lay.skin = lerp(lay.skin, other.skin, w);
-            lay.agg = lerp(lay.agg, other.agg, w);
-            lay.skinH = lerp(lay.skinH, other.skinH, w);
-            lay.aggH = lerp(lay.aggH, other.aggH, w);
-            lay.skinN = lerp(lay.skinN, other.skinN, w);
-            lay.aggN = lerp(lay.aggN, other.aggN, w);
+            at += up;
+            PanelLayer upper = SamplePanelLayer(frame, skinUv + at, sdx, sdy, aggUv + at.yx, adx, ady);
+            [branch] if (crossX)
+                upper = BlendPanelLayer(upper, SamplePanelLayer(frame, skinUv + at + side, sdx, sdy, aggUv + (at + side).yx, adx, ady), halves.x);
+            lay = BlendPanelLayer(lay, upper, halves.y);
         }
         float3 skin = lay.skin, agg = lay.agg, skinN = lay.skinN, aggN = lay.aggN;
         float skinH = lay.skinH, aggH = lay.aggH;
