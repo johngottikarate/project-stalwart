@@ -558,42 +558,107 @@ private:
         }
     }
 
-    // Lathe ring helper: walls between two horizontal rings (outward or inward facing).
-    void Ring(V3 c, float r0, float y0, float r1, float y1, int n, bool inward)
+    // One smooth band of a round casting: `profile` is (radius, height) from bottom to top on the outside and on down the
+    // inside, `shape` moves each point (dents, chips). Normals come from the moved surface, so a chip catches the light.
+    template <class Shape>
+    void Turned(V3 c, const std::vector<std::pair<float, float>>& profile, int n, const Shape& shape)
     {
-        for (int i = 0; i < n; ++i)
+        const size_t rows = profile.size(), cols = static_cast<size_t>(n) + 1;
+        std::vector<V3> pos(rows * cols);
+        std::vector<float> along(rows, 0.0f);
+        float rMean = 0.0f;
+        for (size_t k = 0; k < rows; ++k)
         {
-            const float a0 = 2.0f * kPi * static_cast<float>(i) / static_cast<float>(n), a1 = 2.0f * kPi * static_cast<float>(i + 1) / static_cast<float>(n);
-            const V3 d0{std::cos(a0), 0, std::sin(a0)}, d1{std::cos(a1), 0, std::sin(a1)};
-            const V3 p00 = c + d0 * r0 + V3{0, y0, 0}, p10 = c + d1 * r0 + V3{0, y0, 0};
-            const V3 p01 = c + d0 * r1 + V3{0, y1, 0}, p11 = c + d1 * r1 + V3{0, y1, 0};
-            const V3 mid = (d0 + d1) * 0.5f;
-            FlatQuad(p00, p10, p11, p01, inward ? -mid : mid);
+            rMean += profile[k].first / static_cast<float>(rows);
+            if (k) along[k] = along[k - 1] + std::hypot(profile[k].first - profile[k - 1].first, profile[k].second - profile[k - 1].second);
+            for (size_t i = 0; i < cols; ++i)
+            {
+                const float a = 2.0f * kPi * static_cast<float>(i % static_cast<size_t>(n)) / static_cast<float>(n);
+                pos[k * cols + i] = c + shape(V3{std::cos(a) * profile[k].first, profile[k].second, std::sin(a) * profile[k].first}, a);
+            }
         }
-    }
-    void Disc(V3 c, float r, int n, V3 hint)
-    {
-        for (int i = 0; i < n; ++i)
-        {
-            const float a0 = 2.0f * kPi * static_cast<float>(i) / static_cast<float>(n), a1 = 2.0f * kPi * static_cast<float>(i + 1) / static_cast<float>(n);
-            FlatTri(c, c + V3{std::cos(a0) * r, 0, std::sin(a0) * r}, c + V3{std::cos(a1) * r, 0, std::sin(a1) * r}, hint);
-        }
+        std::vector<uint32_t> id(rows * cols);
+        std::vector<V3> nrm(rows * cols);
+        for (size_t k = 0; k < rows; ++k)
+            for (size_t i = 0; i < cols; ++i)
+            {
+                const size_t w = i % static_cast<size_t>(n), next = (w + 1) % static_cast<size_t>(n), prev = (w + static_cast<size_t>(n) - 1) % static_cast<size_t>(n);
+                const V3 round = pos[k * cols + next] - pos[k * cols + prev];
+                const V3 up = pos[std::min(k + 1, rows - 1) * cols + w] - pos[(k ? k - 1 : 0) * cols + w];
+                const V3 N = Normalize(Cross(up, round)), T = Normalize(N * Dot(round, N) - round);
+                nrm[k * cols + i] = N;
+                id[k * cols + i] = b_.EmitUV(pos[k * cols + i], N, T, Cross(N, T),
+                                             -2.0f * kPi * rMean * static_cast<float>(i) / static_cast<float>(n), along[k]);
+            }
+        for (size_t k = 0; k + 1 < rows; ++k)
+            for (size_t i = 0; i + 1 < cols; ++i)
+            {
+                const size_t a = k * cols + i, d = a + cols;
+                b_.Tri(id[a], id[a + 1], id[d + 1], pos[a], pos[a + 1], pos[d + 1], nrm[a] + nrm[d + 1]);
+                b_.Tri(id[a], id[d + 1], id[d], pos[a], pos[d + 1], pos[d], nrm[a] + nrm[d + 1]);
+            }
     }
 
-    // Cast concrete litter urn: tapered, open, with rubbish inside.
+    // Cast concrete litter urn, 0.52 m across and 0.59 m above the ground (catalogue urns: 0.4 x 0.4 x 0.6 m): a stepped foot,
+    // a tapered body, a thick rounded lip knocked about by the caretaker's cart, and rubbish inside.
     void Urn(V3 c)
     {
         const float g = groundY_(c.x, c.z) - 0.03f;
         const V3 base{c.x, g, c.z};
+        const uint64_t key = static_cast<uint64_t>(rng_.Uniform() * 16777216.0f);
         b_.material = MAT_CONCRETE;
-        b_.seed = rng_.Uniform();
-        const int n = 16;
-        Ring(base, 0.2f, 0.0f, 0.26f, 0.62f, n, false);           // outer wall
-        Ring(base, 0.26f, 0.62f, 0.2f, 0.62f, n, false);          // rim (flat ring, faces up via hint below)
-        Ring(base, 0.2f, 0.62f, 0.16f, 0.2f, n, true);            // inner wall
+        b_.seed = Hash01(key, 1);
+        struct Chip { float a, y, r, d; };
+        std::vector<Chip> chips;
+        for (uint64_t k = 0; k < 7; ++k)   // five from the lip, two from the foot
+            chips.push_back({2.0f * kPi * Hash01(key, 10 + k), k < 5 ? 0.605f : 0.05f, 0.022f + 0.035f * Hash01(key, 20 + k),
+                             0.008f + 0.014f * Hash01(key, 30 + k)});
+        auto cast = [&](V3 q, float a) {
+            const float r = std::hypot(q.x, q.z);
+            float out = 0.0015f * std::sin(3.0f * a + 1.0f + 6.0f * q.y) + 0.001f * std::sin(7.0f * a - 11.0f * q.y);
+            float down = 0.0f;
+            for (const Chip& h : chips)
+            {
+                const float da = std::remainder(a - h.a, 2.0f * kPi) * r, dy = q.y - h.y;
+                const float t = std::max(0.0f, 1.0f - (da * da + dy * dy) / (h.r * h.r));
+                const float depth = h.d * std::sqrt(t) * (h.y > 0.5f ? Clamp((r - 0.21f) / 0.025f, 0.0f, 1.0f) : 1.0f);   // the lip's inside is out of the cart's way
+                out -= depth;
+                if (h.y > 0.5f) down += 0.7f * depth * Clamp((q.y - 0.56f) / 0.05f, 0.0f, 1.0f);
+            }
+            const float m = (r + out) / std::max(r, 1e-4f);
+            return V3{q.x * m, q.y - down, q.z * m};
+        };
+        constexpr int n = 56;
+        Turned(base, {{0.215f, 0.0f}, {0.215f, 0.055f}, {0.211f, 0.066f}, {0.2f, 0.07f}}, n, cast);   // foot
+        Turned(base, {{0.2f, 0.07f}, {0.196f, 0.078f}, {0.197f, 0.09f}, {0.206f, 0.2f}, {0.216f, 0.32f}, {0.226f, 0.44f}, {0.232f, 0.515f},
+                      {0.238f, 0.527f}, {0.25f, 0.534f}, {0.257f, 0.542f}, {0.26f, 0.555f}, {0.26f, 0.59f}, {0.258f, 0.602f}, {0.252f, 0.613f},
+                      {0.242f, 0.619f}, {0.23f, 0.62f}, {0.218f, 0.618f}, {0.209f, 0.611f}, {0.205f, 0.6f}, {0.2f, 0.5f}, {0.192f, 0.38f}}, n, cast);
+        // The refuse: a tied-off bag's bulge, packets and paper pressed down round it.
         b_.material = MAT_CLOTH;
         b_.seed = ClothSeed(CLOTH_REFUSE, 0.77f);
-        Disc({c.x, g + 0.47f, c.z}, 0.185f, n, kUp);              // rubbish level
+        std::vector<std::pair<float, float>> heap;
+        for (int k = 0; k <= 9; ++k) heap.push_back({0.199f * (1.0f - static_cast<float>(k) / 9.0f) + 0.0008f, 0.44f});
+        Turned(base, heap, 40, [&](V3 q, float) {
+            const float r = std::hypot(q.x, q.z) / 0.2f;
+            float y = 0.055f * (1.0f - r * r) + 0.018f * std::sin(23.0f * q.x + 5.0f) * std::cos(19.0f * q.z - 2.0f) +
+                      0.012f * std::sin(51.0f * q.x + 37.0f * q.z);
+            const V3 bag{0.06f, 0.0f, -0.04f};
+            const float d = std::hypot(q.x - bag.x, q.z - bag.z) / 0.1f;
+            y = std::max(y, 0.085f * std::sqrt(std::max(0.0f, 1.0f - d * d)) * (1.0f + 0.1f * std::sin(9.0f * std::atan2(q.z - bag.z, q.x - bag.x))));
+            return V3{q.x, q.y + y, q.z};
+        });
+        // A bottle and a carton stuck in it.
+        b_.material = MAT_PAINTED_METAL;
+        const size_t v0 = V0();
+        const V3 neck = base + V3{-0.09f, 0.46f, 0.05f}, lean = Normalize(V3{-0.35f, 1.0f, 0.2f});
+        b_.Pole(neck, neck + lean * 0.13f, 0.034f, 0.034f, 16, false, false);
+        b_.Pole(neck + lean * 0.13f, neck + lean * 0.17f, 0.034f, 0.014f, 16, false, false);
+        b_.Pole(neck + lean * 0.17f, neck + lean * 0.22f, 0.014f, 0.014f, 12, false, true);
+        Finish(v0, FINISH_PLASTIC, {0.035f, 0.07f, 0.03f}, 0.18f);
+        const size_t v1 = V0();
+        const V3 ay = Normalize(V3{0.5f, 0.8f, 0.45f}), ax = Normalize(Cross(ay, V3{0.2f, 0.1f, 1.0f})), az = Cross(ax, ay);
+        Box(base + V3{0.02f, 0.53f, 0.11f}, ax, ay, az, {0.035f, 0.07f, 0.022f});
+        Finish(v1, FINISH_PLASTIC, {0.42f, 0.4f, 0.36f}, 0.75f);
     }
 
     // ------------------------------------------------------------------ cast slabs on the lawn
