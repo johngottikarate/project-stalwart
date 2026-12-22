@@ -35,6 +35,7 @@ static const float3 GLASS_TRANSMIT    = float3(0.80, 0.86, 0.83);
 static const float  CURTAIN_Z         = 0.10;   // curtain plane behind the glass (m)
 static const float  INNER_PANE_Z      = 0.045;  // paired sashes: inner pane behind the outer (GOST 11214-86; block_gen WindowJoinery)
 static const float3 INNER_SASH_PAINT  = float3(0.56, 0.55, 0.50); // aged white alkyd enamel on the inner sash
+static const float3 INNER_SASH_STAIRS = float3(0.20, 0.12, 0.075); // the stairwells' brown (weathering.hlsli, ShadeFrame)
 static const float  GLASS_GRIME_TILE  = 0.9;    // [textures] set21 (SurfaceImperfections008) tile on the glass (m)
 
 float3 Fade(float3 c, float amount) { return lerp(c, Luma(c).xxx, amount); }
@@ -704,7 +705,7 @@ float3 ShadeGlass(PixelIn pin, float3 V, float sunShadow)
     // room, a dim painted frame by day, lit only by daylight through the outer pane), and the inner pane adds its
     // own reflection, which reaches the eye through the outer pane twice.
     float innerCov = GlassInnerSash(pin, dir, pixelM);
-    float3 sashRad = INNER_SASH_PAINT * skyAmb * 0.55 * GLASS_TRANSMIT;
+    float3 sashRad = ((pin.flags & VF_STAIRWELL) != 0u ? INNER_SASH_STAIRS : INNER_SASH_PAINT) * skyAmb * 0.55 * GLASS_TRANSMIT;
     // dust on the inner pane, carried to its plane like the sash, so it shifts against the outer pane's grime
     float2 iq = gq + dir.xy * (INNER_PANE_Z / dir.z);
     float innerDust = paired ? TexSetHeight(TEXSET_GLASS_GRIME, iq / GLASS_GRIME_TILE + pin.seed * 7.0 + 0.5) * cleaned : 0.0;
