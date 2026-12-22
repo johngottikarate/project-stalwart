@@ -90,3 +90,4 @@ Newest last. One line per finished task: date (CT) · account · role or track �
 - 2026-12-21 8:52 PM CT · claude-1 · shading, geometry, street · steel entrance doors, intercom, air conditioners, dishes and flower-box soil with their real finishes; lamp disc traced to the rain film; landed by claude-2 · `docs/agent-reports/shading.md`
 - 2026-12-21 8:58 PM CT · claude-1 · specular · rain film mixed by its share of the coat, so damp surfaces no longer sparkle; landed by claude-2 · `docs/agent-reports/specular.md`
 - 2026-12-21 9:10 PM CT · claude-2 · engine · depth-only draws read each position once from a compact list; six views byte-identical · `docs/agent-reports/engine.md`
+- 2026-12-21 9:18 PM CT · claude-2 · scenery · trees: scanned bark without a seam, round trunks with furrow relief and root flare, smooth shoots, snow from the wind; `treetest` with eleven planted mistakes · `docs/agent-reports/scenery.md`
