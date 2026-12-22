@@ -19,9 +19,11 @@ someone else's.
 
 The rule now: whoever takes the marker also puts its exact text in the environment variable STALWART_GPU_TOKEN.
 Child processes inherit it, and every GPU tool treats a marker whose text equals its STALWART_GPU_TOKEN as already
-its own: it neither waits for it nor deletes it. So nesting cannot deadlock, and a marker is still only ever deleted
+its own: it neither waits for it nor deletes it. So nesting cannot deadlock, and a marker is deleted
 by the process that wrote it. The token names the holder's pid, so `status` and a STALLED message can say when a
-marker was left by a process that no longer runs (it is never deleted for you: tell the owner or its writer).
+marker was left by a process that no longer runs. Since 2026-12-22 (owner's yes) the first in the queue clears such a
+marker itself, but only when Windows confirms twice, a poll apart, that its writer is gone and no scene still draws
+(`clear_dead`). A marker without a pid, or one that cannot be told, still waits for its writer or the owner.
 
 CPU work and timings keep out of each other's way (2026-12-21: two agents compiled into a third one's BuildScene timing
 within a minute, each having read the board just before). Start every build and test suite as
@@ -244,6 +246,42 @@ def board(marker: Path) -> str:
     return "\n".join(lines)
 
 
+def writer_gone(text: str | None) -> bool:
+    """True only when it is certain that the process that wrote this text has ended: Windows knows no such pid, or gave
+    it to a process that started later. Stricter than `not writer_alive`: anything unclear counts as still running."""
+    pid, t = holder_pid(text), field(text, "t")
+    if pid is None or not (t and t.isdigit()):
+        return False
+    if os.name != "nt":
+        return not pid_alive(pid)
+    import ctypes
+    start = process_start_epoch(pid)
+    if start is None:
+        return ctypes.get_last_error() == 87 and not pid_alive(pid)   # 87: no process has this id
+    return start != DENIED and start > float(t) + 5.0
+
+
+def scene_running() -> bool:
+    """A scene that outlived the lock that started it still uses the GPU. Unclear counts as running."""
+    if os.name != "nt":
+        return False
+    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq stalwart.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True)
+    return out.returncode != 0 or "stalwart.exe" in out.stdout.lower()
+
+
+def clear_dead(marker: Path, seen: str | None, scene=scene_running) -> str | None:
+    """Called by the first in the queue at every poll. Returns the text of a marker whose writer is gone, to be passed
+    in again at the next poll: found gone twice, unchanged, with no scene drawing, the marker is removed."""
+    text = read_marker(marker)
+    if not writer_gone(text) or scene():
+        return None
+    if text == seen and read_marker(marker) == text:
+        drop(marker)
+        print(f"{now_ct()} cleared a dead GPU marker, its program is gone: {text}", flush=True)
+        return None
+    return text
+
+
 def drop(p: Path, tries: int = 60, poll_s: float = 0.05, empty: bool = False) -> None:
     """Remove a file that others may be reading. Windows refuses to delete a file somebody has open, and one status
     board at the wrong moment ended a build before it began (2026-12-21). One that cannot go is left: its writer's
@@ -272,6 +310,7 @@ def acquire(marker: Path, who: str, max_wait_min: float | None = None, poll_s: f
         max_wait_min = float(os.environ.get("STALWART_GPU_MAX_WAIT_MIN", "30"))
     ticket = write_ticket(marker, who, estimate_min)
     since = time.time()
+    dead = None
     try:
         while True:
             live = [p for p, _, ok in tickets(marker) if ok]
@@ -287,6 +326,7 @@ def acquire(marker: Path, who: str, max_wait_min: float | None = None, poll_s: f
                     return token
                 except FileExistsError:
                     pass
+            dead = clear_dead(marker, dead) if first else None
             text = read_marker(marker)
             ahead = (remaining_min(text) if text else 0.0) + sum(
                 float(field(t, "est") or DEFAULT_ESTIMATE_MIN) for p, t, ok in tickets(marker) if ok and p.name < ticket.name)
@@ -464,7 +504,7 @@ def selftest() -> int:
         release(marker, token)
         check(read_marker(marker) is None and TOKEN_ENV not in os.environ, "release with our token removes it and the env")
 
-        # 5. a foreign marker from a dead pid: reported as stale, never deleted
+        # 5. a foreign marker from a dead pid without a time: reported as stale, never deleted
         marker.write_text("claude-9 test pid=999999 since 1:00 AM CT\n", encoding="utf-8")
         check("stale" in describe(marker), "status calls a marker from a dead pid stale")
         try:
@@ -473,6 +513,22 @@ def selftest() -> int:
         except SystemExit as e:
             check(e.code == 3, "acquire behind a foreign marker stalls with exit 3")
         check(read_marker(marker) is not None, "the foreign marker was not deleted")
+        # 5b. the same with a time: cleared at the second look, not the first; never while a scene draws or the writer lives
+        gone = "claude-9 test pid=999999 est=1 since 1:00 AM CT t=1000000000"
+        marker.write_text(gone + "\n", encoding="utf-8")
+        seen = clear_dead(marker, None, scene=lambda: False)
+        check(seen == gone and read_marker(marker) == gone, "a dead marker survives the first look")
+        check(clear_dead(marker, seen, scene=lambda: True) is None and read_marker(marker) == gone,
+              "a dead marker stays while a scene still draws")
+        clear_dead(marker, "another text", scene=lambda: False)
+        check(read_marker(marker) == gone, "a marker that changed between two looks stays")
+        clear_dead(marker, seen, scene=lambda: False)
+        check(read_marker(marker) is None, "a dead marker is cleared at the second look")
+        mine = f"claude-9 test pid={os.getpid()} est=1 since 1:00 AM CT t={time.time():.0f}"
+        marker.write_text(mine + "\n", encoding="utf-8")
+        clear_dead(marker, clear_dead(marker, None, scene=lambda: False), scene=lambda: False)
+        check(read_marker(marker) == mine, "a living writer's marker is never cleared")
+        marker.write_text("claude-9 test pid=999999 since 1:00 AM CT\n", encoding="utf-8")
         marker.unlink()
 
         listed = games_in('"Marvel-Win64-Shipping.exe","5"\n"cs2.exe","6"\n"stalwart.exe","7"\n"win64-shipping-notes.exe","8"\n')
