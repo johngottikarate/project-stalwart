@@ -727,3 +727,25 @@ half-edited. If more work is needed:
 - After the coordinator adds `porch_` to `[containment] exempt`, run `./build-street/layoutcheck.exe`. It should pass with no street rows failing.
 - Done (2026-12-18): the recess was opened in c0543fc and the tower-jamb slits closed in #32. `[street] route_door_out = -0.03`: the walk now ends 0.5 cm in front of the door handle. -0.05 runs into the handle (10 rust_metal triangles at (7.41, 1.07, 0.05)) and fails layoutcheck's `walk_street_to_entrance_2`.
 - Rebuild with `cmd //c "tools\\build.cmd build-street"` and verify with `python -I tools/run_tests.py build-street`.
+
+## Bin pad and tyre swans
+
+Round 1 rebuilds the existing bin pad models in `scenery_life.cpp`. The bins use stamped side profiles, dents, a welded rim, rear hinge barrels and folded lids on the same pivot. The original pad and bin arrangement set the scale. The gathered bag mesh serves both loose bags and visible loads inside open bins. One strip mesher provides smooth normals and metre coordinates for stamped panels, bags, tread rings, turned sidewalls and the cut swan neck. The bins and planters retain their stock materials. The swan uses the existing scanned white enamel finish along the whole tread strip. The swan strip tapers from 16 to 12 mm. Lighting and shaders retain the stock paths.
+
+### References
+
+- The 750 L Russian side-loader photos and dimensions show a tapered shell with welded corners, angle reinforcement and a separate lid. The modern supplier is a construction analogue for the existing courtyard bins. [Osservis steel container](https://osservis.ru/konteyner-dlya-musora-0-75-m3-metall-2-mm-s-kryshkoy/), [Tara-51 construction details](https://www.tara-51.ru/konteynery-dlya-musora/musornye-konteynery-i-baki/konteyner-dlya-musora-metallicheskiy-075-kuba-c-kryshkoy)
+- The filled bags have a rounded load, slack toward the supporting ground, and a cinched neck with gathered material above the tie. [Kerala State Suchitwa Mission bag photographs](https://haritham.kerala.gov.in/upload/publications/1723879520-ban-on-single-use-plastic-products-in-kerala.pdf#page=14)
+- The collection tyre swan has a curved strip cut from the tread, a turned sidewall and a worn white finish. The Anapa yard photographs show the same reading in context. The plain planter keeps a circular bead and leaves its tread exposed. [Powerhouse collection object 91/1207](https://collection.powerhouse.com.au/object/112070), [Modelist-Konstruktor Anapa yard photographs](https://modelist-konstruktor.org/country-house/swan-lake), [Tyre planter photographs](https://felderrushing.blog/2023/11/23/tire-planter-rolling-with-recycling/)
+
+### Ingenuity
+
+- The same sampled strip connects the bin's smooth metal ribs to the tyre, neck and bag meshes. The tyre and tread share the same strip sampler with different profiles. Stock material routing handles the finish.
+- The geometry carries the pressed edges, lid thickness, hinge positions and rolled tyre bead, so those features survive a change of viewpoint and outdoor lighting.
+- The fixture checks object-level geometry and material assignment, and the ordinary scene test checks triangle winding and vertex frames. Paired near and walk views check what remains legible at the normal approach.
+
+### Round 1 measurement and geometry handoff
+
+Round 1 stock versus candidate at 1600 × 900, 4× MSAA: 1,589,468 versus 1,615,076 triangles (+25,608 under the revised +26,000 budget), 4.618 versus 4.641 ms street_overview (+0.023 ms, noise 0.278 ms), and median BuildScene 9.677 versus 9.763 s (+0.086 s). Raw timings and the stock and round 1 captures are in review/street/bins-swans-r1. Round 1 showed a readable tyre strip and good bag silhouettes, with dark bin fronts and unnaturally rectangular paint chips. The coordinator kept the geometry and handed the finish to another session. The final geometry uses three 20 mm front ribs and a uniform swan material, and replaces overlapping lid boxes with a single folded shell. These timings describe the rendered first round; the geometry handoff did not start a new look round.
+
+The exact stock fixture passed geomtest at 1.706 m² coplanar area against the unchanged 1.75 m² limit. Round 1 added 0.132 m² of same-material bin overlap. The folded shell joins the lid faces at boundaries and removes the coplanar overlap from the earlier plate and folded-edge boxes. All 39 courtyard fixture positions and yaws match stock exactly. The final geometry passes the registered test suite and street ownership check. The paired GPU and BuildScene measurements above are from round 1. Nine optional albedo texture checks were skipped in the final test worktree because scan files were absent there.
