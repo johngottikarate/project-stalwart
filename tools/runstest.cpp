@@ -4,8 +4,10 @@
 //                double precision, winding taken from the projected triangle and not from the cone's own normals)
 //   3. ranges    the draws are in list order, do not overlap, and hold every visible run
 //   4. worth it  the share of triangles still drawn and the number of draws, printed per view and bounded overall
+//   5. depth     the compact position list leads every index to the same position bits, each position stored once
 // Planted mistakes (a cone facing the other way, a frustum seen from elsewhere) must be caught by check 2.
 #include "config.h"
+#include "engine/depth_mesh.h"
 #include "engine/visible_runs.h"
 #include "interfaces.h"
 
@@ -99,6 +101,20 @@ int main()
     bool whole = true;
     for (const TriRun& r : runs) { whole = whole && r.first == next && r.count > 0 && r.count <= kRunTriangles; next = r.first + r.count; }
     Check(whole && next == total, "the runs cover the triangle list once, in order");
+
+    t0 = Clock::now();
+    const DepthMesh depth = BuildDepthMesh(g.mesh.vertices, g.mesh.indices);
+    std::printf("depth mesh: %zu positions for %zu vertices (%.0f ms)\n", depth.positions.size(), g.mesh.vertices.size(), ms(t0));
+    auto wrong = [&](const DepthMesh& m) {
+        size_t n = m.indices.size() == g.mesh.indices.size() ? 0 : 1;
+        for (size_t i = 0; i < std::min(m.indices.size(), g.mesh.indices.size()); ++i)
+            n += std::memcmp(&m.positions[m.indices[i]], &g.mesh.vertices[g.mesh.indices[i]].pos, sizeof(float3)) ? 1 : 0;
+        return n;
+    };
+    Check(wrong(depth) == 0, "every depth index leads to the same position bits");
+    DepthMesh moved = depth;
+    moved.positions[moved.indices[0]].x = std::nextafter(moved.positions[moved.indices[0]].x, 1e9f);
+    Check(wrong(moved) > 0, "mutation: a position off by one bit is caught");
 
     double drawn = 0;
     size_t views = 0, mostDraws = 0;
