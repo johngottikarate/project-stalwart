@@ -71,6 +71,75 @@ The lamps come from the props agent: 4 lamps, colour (1, 0.5, 0.15), range 22, *
   - details: `sunken_patches`, `drains`, `playground_size`
   - camera corridors: `keep_clear`, as rectangles for the facade-climb, hero-window, stairwell, establishing and retreat shots
 
+## Trees: old bark, round trunks, snow with a cause (2026-12-21)
+
+`src/geometry/scenery_trees.cpp`, `src/geometry/bark_relief.h`, `src/shared/bark_shared.h`, `shaders/bark.hlsli`, `tools/treetest.cpp`.
+
+### References
+
+No photo or file was saved for this work on purpose; photos are links. Two PDF links (Juola 2022, EUFORGEN) were stored by the fetch tool in the session's own temporary folder; neither file was opened or used.
+
+| Source | What it told us | Confidence |
+|---|---|---|
+| Juola, Hovi, Rautiainen, "Multiangular spectra of tree bark", *Silva Fennica* 54(4), 2020: https://www.silvafennica.fi/article/10331 | Nadir reflectance factors: birch 0.22-0.55, pine 0.07-0.61, spruce 0.07-0.53. The ranges span all measured wavelengths, near infrared included, so they bound the visible albedo loosely. | High for the numbers, medium as visible albedo |
+| Juola et al., "A spectral analysis of stem bark for boreal and temperate tree species", *Ecology and Evolution*, 2022 (web text): https://pmc.ncbi.nlm.nih.gov/articles/PMC8928865/ | In the visible, linden is in the brighter group, aspen in the darker, birch between. Median DBH of its trees: linden 31 cm (18-48), aspen 29 cm (20-44), birch 25 cm (15-36). No visible values in the text. | High |
+| Woodland Trust, silver birch: https://www.woodlandtrust.org.uk/trees-woods-and-wildlife/british-trees/a-z-of-british-trees/silver-birch/ ; SAPS: https://www.saps.org.uk/trees/birchs.htm | White bark above, dark diamond-shaped fissures, black and rugged at the base. | High |
+| English Wikipedia, "Betula pendula" (search excerpt): https://en.wikipedia.org/wiki/Betula_pendula | Trunk usually under 40 cm. The build's birches are 22-30 cm. | Medium |
+| Great Russian Encyclopedia, small-leaved linden: https://bigenc.ru/c/lipa-melkolistnaia-650b2a | Lengthwise-furrowed bark. | Medium (search excerpt) |
+| Hilbert et al. 2020, trunk flare models, reported by the University of Florida: https://blogs.ifas.ufl.edu/news/2020/03/09/conflict-between-trees-and-streets-yes-but-uf-scientists-find-equation-to-ease-tension/ ; a Hong Kong study of 1,100 street trees: https://auf.isa-arbor.com/content/48/4/217 | A 50 inch live oak has an 85 inch flare (1.7 times). Earlier regressions have slopes of about 1.3 to 1.9. | Medium-high; other species than ours |
+| "Unwelcome, Dear": poplars in post-Soviet cities, Arcadia: https://www.environmentandsociety.org/arcadia/unwelcome-dear-poplar-trees-northern-kazakhstans-post-soviet-cityscapes | Mass planting from the 1930s; poplars line the streets, trunks half whitewashed in spring. | High for the practice (whitewash not built) |
+| Altapress, Barnaul: https://altapress.ru/story/pochemu-v-barnaule-postoyanno-obrezayut-topolya-134407 | City poplars date from the 1960s, as old as the khrushchyovkas; cut back hard, then shaped every three years. | Medium: local press |
+| NOAA photo, Germantown (USA) 2010: https://noaa.gov/media/56216 | Caption: snow on the tree shows the storm's wind direction. | Medium: caption read, photo not seen |
+| Photo links for the sheet (Wikimedia Commons; file names read, photos not viewed): https://commons.wikimedia.org/wiki/Category:Populus_nigra_(bark) , https://commons.wikimedia.org/wiki/Category:Tilia_cordata_(bark) , https://commons.wikimedia.org/wiki/Category:Betula_pendula_(bark) | Poplar, linden and birch trunks. | For the judge to open |
+
+**Not found:** a furrow depth in millimetres for linden, poplar or willow. The relief depth comes from the scan: its height gradients against its normal map give 48 mm per unit height at the 1 m tile (correlation 0.72), so about 28 mm between the 2nd and 98th percentile. Soviet courtyard trunk diameters were not found either; the sizes are main's (linden and poplar 0.5-0.76 m, pollards 0.5-0.6 m).
+
+### What was built
+
+- **Contract and grain rule** (`src/shared/bark_shared.h`, compiled by C++ and HLSL). MAT_BARK vertices carry the species, the stem's own and reference radius, a fork-shelter value and the scan's lattice vector in fields this material did not use. The scan was photographed with its furrows 32.5 degrees off vertical. A turned tile does not close round a trunk; a tile sheared onto one of its own lattice vectors does. So the bark has no seam and its furrows run along the stem. The price is a shear of up to 13 degrees.
+- **Species.** Linden, poplar and pollard use the scan at 0.07-0.20 albedo. Birch keeps white bark (0.22-0.55) with lenticels and black diamonds, and has a black furrowed foot 0.5-1.5 m high, blended by height and by the scan's own height map, so cracks appear before ridges do. On limbs the furrows open gradually with girth and are half open at 6-7 cm across; shoots are smooth.
+- **Stems** (`StemMesher`). Smooth centre lines; as many sides as keep the outline within one pixel at 2 m, or from eye height for higher parts; real furrow relief of about 3 cm below 3 m; root flare along the old root directions, flattening out as it goes under; collars where limbs leave the trunk; smooth bends in shoots lower than 4 m, on birches 7 m. A limb starts deep enough in its trunk that its open first ring stays hidden. Tree positions, kinds and collisions are unchanged.
+- **Snow.** Caps lie on limbs and in forks (`BarkSnowCap`). On standing stems wind-driven snow is a dusting (`BarkSnowBand`): full within 25 degrees of the south-westerly, gone by 50, broken off along the stem, different per tree. It is a fill level raised against the bark's height, so furrows hold it and ridges stay bare. The trees add no snow to the ground: a drift at a trunk belongs to the ground snow, which bakes it into the ground. One tree in fourteen is sheltered and nearly bare. The geometry and the shader read the same functions.
+- **Wetness.** Standing bark takes no water film (one line in `ApplyWetness`): cork soaks it up, and a film over the scan's ridges made bright single-pixel specks.
+
+### The hard grey and brown step across a trunk
+
+It is the sun's shadow of the garage row's roof edge, not snow or wetness. Rays traced to the sun from the trunks at (-16.5, -29.6) and (-5.3, -29.7) hit the garages 7 m away up to 1.4 m height and are clear from 1.6 m. The shadow filter has a fixed width, so the edge is as sharp at 7 m as at 7 cm. The penumbra is engine work (coordinator, 2026-12-21).
+
+### Tests
+
+`treetest` checks nine rules and catches eleven planted mistakes: species codes and closed seam (a lost species, an open seam), grain and slope (a scan left unturned), sides by radius (main's eight-sided trunk), roots (feet in the air, one spike), 270,000 triangles, windward snow (wind reversed), the dusting on stems: one arc, its angle, its cover, its breaks (round 2's splashes, round 3's whitewash), sheltered trees, albedo ranges (a white foot). Its winding check now tests all three vertex normals. `albedotest` measures the scan again: mean colour, furrow angle (32.3 degrees), mean height, and the 64 x 64 relief table (rms error 0.0011).
+
+### Measurements
+
+Base: `coordinator/land-ground-snow` at e3629c8, against this branch rebased on it. 2026-12-21, RTX 5070, 1600x900.
+
+| What | Base | Trees | Difference | Budget |
+|---|---|---|---|---|
+| GPU `street_entry` | 2.660 ms | 2.780 ms | +0.120 ms, noise 0.183 | +0.10: cannot tell, median over |
+| GPU `street_overview` | 4.306 ms | 4.405 ms | +0.099 ms, noise 0.374 | +0.10: cannot tell, median at the limit |
+| GPU `yard_walk` | 2.657 ms | 2.824 ms | +0.167 ms, noise 0.099 | +0.10: **over** (median; more than the noise) |
+| BuildScene (`geomtest`) | 9279 ms | 8838 ms | -0.44 s; 8 pairs, -0.48 to -0.28 | +0.3 s: met |
+| Triangles, all trees | 160,383 (9cc7712) | 259,978 | +99,595 | 270,000 in total: met |
+| Vertices, all trees | 320,467 (9cc7712) | 171,971 | -148,496 | none |
+
+GPU: `steadyab.py`, 5 rounds of 1.5 s. The first round was restless (spread up to 0.36 ms) and sets most of the noise. The trees were slower in all 15 paired rounds. Nearly all of the cost is in the scene pass (+0.114, +0.107 and +0.163 ms). `steadyab` itself answers "cannot tell" for +0.10 ms; it does not say the budget is met.
+
+Not separated: how much comes from pixels and how much from the extra triangles. Proposed cut, not built: skip what is smaller than a pixel. `ShadeBark` evaluates its mottling, paper and lenticel noises, and `BarkSnow` its snow scan and fine grain, at every distance; past the footprint where they average out, their means would do. If that is not enough, fewer triangles in the shoots above 7 m.
+
+### Guessed, and what still gives it away
+
+- **Furrow depth** (about 3 cm) comes from the scan, not from a cited measurement of linden, poplar or willow. The scan is one willow bark; linden and poplar differ only in level and mask, so a botanist would see one bark on three species.
+- **Flare, snow arc and cover** (25 and 50 degrees, about 62 % in the core, one sheltered tree in fourteen) were set with the coordinator by eye. The wind direction is the scene's; no source gives these numbers.
+- **Relief stops at 3 m.** Above it the outline of trunk and limbs is smooth.
+- **Bright specks** remain on wet roots (`linden_foot`, about 760,770). The coordinator traced them to the film's roughness; the fix is another track's.
+- **The shadow step** across the trunks stays hard until the engine has a penumbra.
+- **Photos** are links that the builder did not view; the comparison sheet therefore has base and render only.
+
+### Request to the shading track
+
+`ApplySnow` no longer runs on MAT_BARK, so its entry in `SnowMaterialBias` (`snow.hlsli`) can go. That file was not touched here.
+
 ## Issues
 - Tree branches enter the main block. The trees agent should repel or clip branches at footprints; the trunks themselves are clear.
 - The verge step (7 cm) is hidden by curbs only. A missing curb stone would expose it, so broken stones are tilted or cracked, never removed.
@@ -78,9 +147,9 @@ The lamps come from the props agent: 4 lamps, colour (1, 0.5, 0.15), range 22, *
 
 ## Ingenuity
 
-- **Reuse:** `ComputeSite` supplies the footprints, verges and street plan used for the ground grid and by the seam check. Trees and props reuse `SiteBlocked` for placement. The street builder consumes the same `ScenerySite` and street plan (`src/geometry/scenery.cpp:770–799`).
-- **Shortcut:** Ground lines follow rectilinear plan boundaries. Footprint AABBs fit blocks rotated by multiples of 90°. The grid has height splits at raised verges and where ground drops below slabs. Curbs, slab sides, and the curved fillets use separate meshes. The ground-grid check does not certify contact with every stone. The split grid breaks where a tipped or cracked curb stone leaves a verge height step open: `scenerytest`'s step-cover check (#27) found 12 such runs, 48 to 487 mm long (`docs/agent-reports/street.md` §8).
-- **How did they:** `scenerytest` compares indexed ground-edge chains on the requested verge and street borders, including straight curb runs on those lines. It found 113 requested seams and 3,448 measured spans at a 1 mm tolerance, with zero missing or off-line spans, T-junction intervals, or missing required corners. The ground is not watertight in height: 482 spans exceeded the tolerance, with a worst step of 81.33 mm on the rear verge at z = 15 m. Moving one incident edge sideways by 5 mm yielded one missing span, and raising it by 5 mm yielded one height mismatch.
+- **Reuse:** `ComputeSite` supplies the footprints, verges and street plan used for the ground grid and by the seam check. Trees and props reuse `SiteBlocked` for placement. The street builder consumes the same `ScenerySite` and street plan (`src/geometry/scenery.cpp:770–799`). **Trees:** `BarkPickLattice` and `BarkScanUv` (`src/shared/bark_shared.h`) wrap any tiling scan round any tube with its grain along the axis and no seam; logs, wooden poles, ropes and lagged pipes can use them. `BarkSnowBand` gives lamp posts and poles the same windward snow.
+- **Shortcut:** Ground lines follow rectilinear plan boundaries. Footprint AABBs fit blocks rotated by multiples of 90°. The grid has height splits at raised verges and where ground drops below slabs. Curbs, slab sides, and the curved fillets use separate meshes. The ground-grid check does not certify contact with every stone. The split grid breaks where a tipped or cracked curb stone leaves a verge height step open: `scenerytest`'s step-cover check (#27) found 12 such runs, 48 to 487 mm long (`docs/agent-reports/street.md` §8). **Trees:** avoided: hiding a texture seam behind the trunk. Taken on purpose: furrow relief is real only below 3 m and only on trunks. Above that it is shading, so a ladder or a balcony within 1 m of a crown would show a smooth outline.
+- **How did they:** `scenerytest` compares indexed ground-edge chains on the requested verge and street borders, including straight curb runs on those lines. It found 113 requested seams and 3,448 measured spans at a 1 mm tolerance, with zero missing or off-line spans, T-junction intervals, or missing required corners. The ground is not watertight in height: 482 spans exceeded the tolerance, with a worst step of 81.33 mm on the rear verge at z = 15 m. Moving one incident edge sideways by 5 mm yielded one missing span, and raising it by 5 mm yielded one height mismatch. **Trees:** one sheared lattice map drives furrow geometry, shading normal, colour and where snow catches, so they cannot disagree. `treetest` proves the seam closes on every vertex and that the shading slope is the relief's own derivative, for 36 girths.
 
 The 1 mm tolerance exceeds float round-off at courtyard scale and resolves both the generator's 50 mm grid-line merge and its 30 mm slab undercut. Spans can overlap where a curb run and a plan border share a line. Ordinary `scenerytest` rejects broken plan topology and failed mutation checks while reporting existing height steps. `build-sendbacks\scenerytest.exe --strict-seams` also fails on height discontinuities. Curved curb faces, their physical overlap with the ground, and the spaces between individual stones are outside this test.
 
