@@ -112,7 +112,6 @@ LaundryCloth HangPiece(MeshBuilder& b, const std::function<V3(float)>& lineAt, f
                 const float mid = std::fabs((cut.us[static_cast<size_t>(i)] + cut.us[static_cast<size_t>(i + 1)]) * 0.5f / w - 0.5f);
                 cut.open.push_back(sleeve ? j < rb : (j > rb + hole || (j == rb + hole && mid > 0.20f)));   // one row of collar
             }
-        const float collar = cut.vs[static_cast<size_t>(rb + hole + 1)];
         const float bendL = 0.035f * (roll(2) - 0.35f), bendR = 0.035f * (roll(3) - 0.35f), cuffL = roll(7) - 0.5f, cuffR = roll(8) - 0.5f;
         // Outer and inner edge of a sleeve, metres outside the body's edge.
         auto edges = [=](float v, float& outer, float& inner) {
@@ -128,7 +127,7 @@ LaundryCloth HangPiece(MeshBuilder& b, const std::function<V3(float)>& lineAt, f
                 return V3{u, v + 0.045f * ClSmooth(0.0f, 1.0f, (v - armTop) / arm) * ClSmooth(0.0f, 1.0f, 1.15f - mid), 0};
             if (out == 0 && mid < 0.62f)   // the collar hangs open from the neck
                 return V3{0.5f * w + (u - 0.5f * w) * 0.88f, body + 0.045f * ClSmooth(0.0f, 1.0f, 1.15f - mid) +
-                          std::min(0.055f, v - body) * (v > collar ? 1.0f : 1.0f - 0.35f * (1.0f - mid)), 0};
+                          std::min(0.055f, v - body) * (1.0f - 0.55f * std::pow(std::min(1.0f, mid / 0.5f), 3.0f)), 0};   // round corners
             // The sleeve hangs from the shoulder point: its outer edge leaves the body at the armpit and slopes out to
             // the shoulder, below that it falls straight, half of it under the body.
             const bool left = u <= 0;
@@ -142,7 +141,7 @@ LaundryCloth HangPiece(MeshBuilder& b, const std::function<V3(float)>& lineAt, f
         };
         depth = [=](float u, float v) {
             const float out = u < 0 ? -u : (u > w ? u - w : 0.0f), a = out / wide, below = Clamp((v - armTop) / (end - armTop), 0.0f, 1.0f);
-            if (out == 0) return v > body ? 0.012f : 0.0f;
+            if (out == 0) return v > body ? 0.012f + 0.016f * ClSmooth(0.1f, 1.0f, 1.0f - std::fabs(u / w - 0.5f) * 3.6f) : 0.0f;   // the collar stands off, most at the nape
             float outer = 0, inner = 0;
             edges(v, outer, inner);
             return 0.20f * (outer - inner) * std::sin(kPi * a) + (u < 0 ? bendL : bendR) * 1.6f * a * below - 0.03f * below * below * (u < 0 ? cuffL : cuffR);
