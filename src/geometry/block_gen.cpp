@@ -502,7 +502,7 @@ private:
         {
             const bool lock = i >= vLock;
             vs[i].flags |= VF_ALBEDO_OVERRIDE;
-            vs[i].windowRect = lock ? float4{0.42f, 0.42f, 0.40f, 0.45f} : float4{col.x, col.y, col.z, 0.55f};
+            vs[i].windowRect = lock ? float4{0.42f, 0.42f, 0.40f, 0.45f} : float4{col.x, col.y, col.z, 0.45f};
             vs[i].extra.x = vs[i].pos.y - ground;                                   // road splash height
             vs[i].panelSize = {0.0f, 0.0f};
             vs[i].panelPos = {handleQ, 1.0f};   // fully sheltered (recess under the canopy), the handle's position
