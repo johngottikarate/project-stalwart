@@ -217,6 +217,9 @@
       "references": true,
       "paths": [
         "src/geometry/scenery_trees.cpp",
+        "src/geometry/bark_relief.h",
+        "src/shared/bark_shared.h",
+        "shaders/bark.hlsli",
         "src/geometry/scenery_square.cpp",
         "src/geometry/scenery_statue.cpp",
         "tools/treetest.cpp",

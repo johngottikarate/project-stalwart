@@ -35,6 +35,10 @@ Added 2026-12-19 for the building inventory (`review/qa/building_inventory.md`, 
 - Weathered Pvc Tank (`weathered_pvc_tank`) by Amal Kumar - https://polyhaven.com/a/weathered_pvc_tank
 - Cotton Jersey (`cotton_jersey`) by colormass (Photography), Rico Cilliers (Processing) - https://polyhaven.com/a/cotton_jersey
 
+Added 2026-12-21 for the yard's old trees (owner approved), 2k PNG maps as above, CC0 1.0, 1.00 m tile:
+
+- Bark Willow (`bark_willow`) by Dimitrios Savva (Photography), Dario Barresi (Processing) - https://polyhaven.com/a/bark_willow
+
 Also the 4k maps of Preconcrete Wall 001 (`preconcrete_wall_001_*_4k.png`, same authors as above): the only whole-panel scan at 1 mm per texel.
 
 From ambientCG (CC0 1.0), unpacked from `SurfaceImperfections008_2K-PNG.zip` (colour, OpenGL normal, opacity only; the archive's scene files are not kept):

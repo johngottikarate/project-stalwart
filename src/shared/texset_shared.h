@@ -57,7 +57,8 @@
 #define TEXSET_DIRT        19  // dirt: loose soil (flower boxes, bare ground)
 #define TEXSET_CLOTH       20  // cotton_jersey: cotton knit (laundry, curtains)
 #define TEXSET_GLASS_GRIME 21  // SurfaceImperfections008: glass dust and smears; the mask is the height map (TexSetHeight)
-#define TEXSET_COUNT       22  // the sets every build ships with: [textures] set0..set21 are all required at load
+#define TEXSET_BARK        22  // bark_willow: furrowed old bark, 1.00 m tile. Its grain leans about 35 degrees: turn it upright
+#define TEXSET_COUNT       23  // the sets every build ships with: [textures] set0..set22 are all required at load
 
 // ScanUvFrame flags: which variations a surface may take.
 #define SCAN_ROTATE  1u   // quarter turns. Leave off for scans with a direction (rain streaks, formwork boards).
@@ -179,7 +180,7 @@ static_assert(TexSetSlot(0, 0) == SLOT_TEXSET_BASE, "set 0 starts at the base");
 static_assert(TexSetSlot(TEXSET_MAX - 1, TEXSET_MAPS - 1) + 1 == SLOT_TEXSET_END, "the last map ends the range");
 static_assert(SLOT_TEXSET_BASE >= SLOT_TEXSET_LEGACY_END, "the texture sets sit above the reserved legacy slots");
 static_assert(TEXSET_ASPHALT < TEXSET_COUNT && TEXSET_CORRUGATED < TEXSET_MAX, "set ids inside the table");
-static_assert(TEXSET_GLASS_GRIME + 1 == TEXSET_COUNT && TEXSET_COUNT <= TEXSET_MAX, "the building-part sets end the required list");
+static_assert(TEXSET_BARK + 1 == TEXSET_COUNT && TEXSET_COUNT <= TEXSET_MAX, "the bark set ends the required list");
 } // namespace sw
 #endif
 

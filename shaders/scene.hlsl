@@ -212,6 +212,11 @@ float4 PSMain(VSOut i) : SV_Target
     // Transparent surfaces (pass 6): premultiplied radiance and coverage.
     if (m.kind == KIND_TRANSPARENT || (m.kind == KIND_GLASS && (i.flags & VF_REAL_INTERIOR) != 0u))
     {
+#ifndef SW_TRANSPARENT_ONLY
+        // The opaque list never holds these (scene_build.cpp), so their shading lives in scene.transparent.ps alone: it
+        // brings four more copies of ShadeLit, which every compiler of this shader paid for. Magenta: a broken split.
+        return float4(1.0, 0.0, 1.0, 1.0);
+#else
         float4 tc = ShadeTransparent(pin, V, sunShadow, albedo, rough);
         if (DebugScene()) return float4(max(tc.rgb, 0.0), saturate(tc.a));
         // The surface's radiance is attenuated; the fog in front of it is added in proportion to its coverage.
@@ -219,6 +224,7 @@ float4 PSMain(VSOut i) : SV_Target
         float3 inscatter;
         FogSplit(i.wpos, trans, inscatter);
         return float4(max(tc.rgb * trans + inscatter * tc.a, 0.0), saturate(tc.a));
+#endif
     }
 
 #ifdef SW_TRANSPARENT_ONLY
@@ -243,8 +249,9 @@ float4 PSMain(VSOut i) : SV_Target
             ShadeFrame(pin, texAlb, arm.gb, albedo, rough, metal);
         if (i.material == MAT_PVC_FRAME)
             ShadePvc(pin, albedo, rough);
+        float2 barkRelief = 0.0;
         if (i.material == MAT_BARK)
-            ShadeBark(pin, albedo, rough, V);
+            ShadeBark(pin, albedo, rough, texAO, N, V, barkRelief);
         if (i.material == MAT_STATUE)
             ShadeStatue(pin, texAlb, albedo, rough, metal, N);
         if (i.material == MAT_CLOTH)
@@ -290,7 +297,7 @@ float4 PSMain(VSOut i) : SV_Target
         float snow = 0.0;
         if (!s.indoor)
         {
-            snow = ApplySnow(pin, s);
+            snow = i.material == MAT_BARK ? BarkSnow(pin, s, barkRelief) : ApplySnow(pin, s);
             ApplyWetness(pin, s, snow, 1.0 - texAO);
         }
         // Mirrored puddles: the active disc's water is still while PPR is on (weathering.hlsli).
