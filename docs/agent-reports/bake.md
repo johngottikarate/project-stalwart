@@ -201,3 +201,11 @@ luminance, 0.2126R + 0.7152G + 0.0722B, against the photopic reflectances above.
 - **Reuse:** `MeanMaterialAlbedo` is the one answer to "what colour is material M on average". The light bake bounces it, `tools/albedotest` checks the rendered texture × tint against it, and the physics sandbox can read the same value for dust and debris. `MeshRayCaster` already lets the AO bake and the light bake share one BVH traversal.
 - **Shortcut:** the bounce uses each material's mean albedo, not the texture under the ray hit. That is right in the mean, but it breaks where a scan has large-scale colour patches, such as a rust streak on a concrete wall, which would tint its bounce locally. Per-vertex samples also smear steep gradients on large exterior triangles.
 - **How did they:** `baketest` `TestMaterialAlbedo` proves a material with `albedo = 0.25` and tint 2.0 bounces byte-identical packed bytes to a 0.25 per-vertex override (mutation: 2 failures). Concrete bounce fell from 0.90 to 0.36, and `street_porch` indirect fell 13.5 %. Bake time was 2.096 s before and 2.100 s after, at 12.54 MB both times.
+
+## Every hardware thread (2026-12-22, claude-2, branch `engine/bake-threads`)
+
+The bake ran on half the hardware threads, at most 12, with no reason recorded; the ambient occlusion bake beside it uses all
+of them. It now does too. Each row depends on its own vertex only, so the thread count cannot change the result.
+Three alternating starts each on an i7-14700F (28 threads), entrance_approach: the bake 3.73 / 3.57 / 3.48 s to
+2.65 / 2.52 / 2.59 s (median -1.0 s), BuildScene 8.89 / 9.76 / 9.59 s to 8.65 / 8.77 / 8.80 s (median -0.8 s). All six pictures
+have the same hash. The instrumented profile of BuildScene (begun by codex) showed it was the largest single step.
