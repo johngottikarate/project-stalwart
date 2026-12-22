@@ -4,10 +4,15 @@
 //   birch    slender, slightly leaning, many thin limbs that arch out and then droop, hanging twigs
 //   linden   thicker trunk, upright rounded crown (poplar-like when `upright` is high)
 //   pollard  topped stump: short fat trunk, knobbly "fists" at the cut ends, bundles of straight shoots
-// A tree is first grown as a skeleton (polylines + radii), its triangle cost counted, and regrown with
-// fewer fine twigs if it exceeds its share of the budget; only then is it emitted as tapered Tubes.
+// A tree is first grown as a skeleton (polylines + radii), its cost counted, and regrown with fewer fine twigs if it
+// exceeds its share of the budget; only then does StemMesher skin it: round smooth stems whose sides follow their radius
+// and distance (BarkSides), one closed trunk whose foot swells into roots that run under the ground, collars where limbs
+// leave the stem, furrows raised from the bark scan's own height map, and a cushion of snow where it would lie. What a
+// vertex tells the shader is the contract in src/shared/bark_shared.h; the grain rule there turns scan, relief and snow.
 // Placement: mostly along site.verges (6-12 m spacing, jittered), a few in the open courtyard.
+#include "geometry/bark_relief.h"
 #include "geometry/scenery_parts.h"
+#include "shared/bark_shared.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -19,17 +24,25 @@ namespace {
 
 constexpr float kMinBranchRadius = 0.013f; // no branch starts thinner than this
 constexpr float kTipRadius = 0.005f;
-constexpr int kTriangleBudget = 240000;    // all trees together (hard limit is 250k)
+constexpr int kTriangleBudget = 240000;    // decides how many fine twigs the crowns grow
+constexpr int kMeshBudget = 270000;        // all trees as meshed: 240k, and 30k for smooth shoots within reach (treetest)
 
 enum class Kind { Birch, Linden, Pollard };
 
 struct Branch
 {
+    enum class Form { Stem, Trunk, Lump };   // Lump: pollard heads and burls, uneven and closed at both ends
     std::vector<V3> pts;
     std::vector<float> radii;
-    int sides = 4;
+    int sides = 4;                   // cost weight of the crown's budget (Triangles); the mesh takes BarkSides
     bool capStart = false, capEnd = false;
     float vStart = 0;
+    Form form = Form::Stem;
+    // Where it leaves its parent (parentR = 0: nowhere): the parent's axis there and its radius.
+    V3 parentAt, parentDir;
+    float parentR = 0, parentT = 0;  // ... and the place along it, 0..1
+    int parentLevel = -1;            // 0: a limb on the trunk, 1: a co-dominant leader, 2: anything on a limb
+    void Leaves(V3 at, V3 dir, float r, float t, int level) { parentAt = at; parentDir = dir; parentR = r; parentT = t; parentLevel = level; }
 };
 
 // Per-level growth rules (level 1 = limbs on the trunk, 2 = branches, 3 = twigs, 4 = fine twigs).
@@ -50,6 +63,7 @@ struct LevelRule
 struct Species
 {
     Kind kind = Kind::Birch;
+    int bark = BARK_BIRCH;        // species code for the shader (bark_shared.h)
     float height = 12;
     float trunkR = 0.2f;
     float lean = 0.05f;           // radians
@@ -70,6 +84,8 @@ struct TreeGen
     Species sp;
     float density = 1;            // global scale on the finest levels (budget control)
     std::vector<Branch> out;
+    struct Root { float az, reach; };   // direction round the trunk, length in trunk radii
+    std::vector<Root> roots;
 
     const ScenerySite* site = nullptr;
     int bent = 0, clipped = 0;    // branches turned away from / stopped at a wall
@@ -212,28 +228,23 @@ struct TreeGen
             GrowLine(base, dir, len, R.segLen, R.gnarl, R.up, R.sagLen, br.pts);
             Taper(br, rr, level >= sp.levels ? kTipRadius * 1.4f : std::max(0.010f, rr * 0.3f), 0.8f);
             br.vStart = rng.Range(0, 3);
+            br.Leaves(base, pdir, pr, t, level == 1 ? 0 : 2);
             out.push_back(br);
             Branch copy = out.back();
             Spawn(copy, len, level + 1, 1.0f);
         }
     }
 
-    // Root flare: a few short buttress roots that dive into the ground.
-    void Roots(V3 base, float r0)
+    // Root flare: the directions and lengths of a few buttress roots; StemMesher swells the trunk's own foot along them.
+    void Roots()
     {
+        roots.clear();
         int n = rng.IRange(3, 5);
         float az = rng.Range(0, 2 * kPi);
         for (int i = 0; i < n; ++i)
         {
             az += 2 * kPi / static_cast<float>(n) + rng.Range(-0.4f, 0.4f);
-            V3 d{std::cos(az), 0, std::sin(az)};
-            float len = r0 * rng.Range(2.5f, 4.0f);
-            Branch br;
-            br.sides = 5;
-            V3 p0 = base + V3{0, r0 * 0.9f, 0};
-            br.pts = {p0, p0 + d * (len * 0.4f) + V3{0, -r0 * 0.45f, 0}, p0 + d * len + V3{0, -r0 * 1.3f, 0}};
-            br.radii = {r0 * 0.55f, r0 * 0.35f, r0 * 0.12f};
-            out.push_back(br);
+            roots.push_back({az, rng.Range(2.5f, 4.0f)});
         }
     }
 
@@ -242,6 +253,7 @@ struct TreeGen
         float leanAz = rng.Range(0, 2 * kPi);
         V3 dir = Normalize(V3{std::cos(leanAz) * std::sin(sp.lean), std::cos(sp.lean), std::sin(leanAz) * std::sin(sp.lean)});
         trunk.sides = 8;
+        trunk.form = Branch::Form::Trunk;
         trunk.capEnd = capTop;
         // Short dense rings at the base for the flare, then normal segments.
         std::vector<V3> pts;
@@ -261,9 +273,7 @@ struct TreeGen
         {
             float h = trunk.pts[i].y - base.y;
             float t = Clamp(h / height, 0.0f, 1.0f);
-            float r = LerpF(r0, topR, std::pow(t, 0.85f));
-            r *= 1.0f + 0.7f * std::exp(-std::max(0.0f, h + 0.15f) / 0.28f); // flare
-            trunk.radii[i] = std::max(kTipRadius, r);
+            trunk.radii[i] = std::max(kTipRadius, LerpF(r0, topR, std::pow(t, 0.85f)));   // the foot: StemMesher
         }
         trunk.vStart = rng.Range(0, 5);
     }
@@ -273,6 +283,7 @@ struct TreeGen
     {
         Branch k;
         k.sides = 7;
+        k.form = Branch::Form::Lump;
         k.capStart = true;
         k.capEnd = true;
         V3 d = RandomBend(dir, 0.4f);
@@ -286,6 +297,7 @@ struct TreeGen
             V3 bp = p + d * (r * rng.Range(0.3f, 1.2f));
             Branch b2;
             b2.sides = 6;
+            b2.form = Branch::Form::Lump;
             b2.capEnd = true;
             b2.pts = {bp, bp + bd * (r * 0.9f), bp + bd * (r * 1.4f)};
             b2.radii = {r * 0.6f, r * 0.7f, r * 0.45f};
@@ -322,7 +334,7 @@ struct TreeGen
             float h = sp.height;
             Trunk(base, h, sp.trunkR, sp.trunkR * 0.72f, true, trunk);
             out.push_back(trunk);
-            Roots(base, sp.trunkR);
+            Roots();
             V3 tdir;
             V3 top = PointAt(trunk, 1.0f, &tdir);
             // Knob on the cut top itself.
@@ -346,6 +358,7 @@ struct TreeGen
                 GrowLine(p, dir, len, 0.3f, 0.25f, 0.2f, 0.0f, limb.pts);
                 Taper(limb, rr, rr * 0.8f, 1.0f);
                 limb.capEnd = true;
+                limb.Leaves(p, pd, RadiusAt(trunk, t), t, 0);
                 if (limb.pts.size() < 2) continue;
                 V3 end = limb.pts.back();
                 V3 ed = Normalize(limb.pts.back() - limb.pts[limb.pts.size() - 2]);
@@ -364,6 +377,7 @@ struct TreeGen
                 V3 kp = p + side * (rr * 0.75f);
                 Branch k;
                 k.sides = 6;
+                k.form = Branch::Form::Lump;
                 k.capStart = k.capEnd = true;
                 k.pts = {kp - side * (rr * 0.3f), kp + side * (rr * 0.2f), kp + side * (rr * 0.5f)};
                 k.radii = {rr * 0.35f, rr * 0.42f, rr * 0.3f};
@@ -387,7 +401,7 @@ struct TreeGen
         float trunkLen = sp.forks > 0 ? sp.height * (sp.forkT + 0.16f) : sp.height;
         Trunk(base, trunkLen, sp.trunkR, std::max(0.02f, sp.trunkR * sp.topR), false, trunk);
         out.push_back(trunk);
-        Roots(base, sp.trunkR);
+        Roots();
         // Co-dominant leaders: the vase-shaped split typical of mature urban lindens and poplars.
         float az = rng.Range(0, 2 * kPi);
         for (int f = 0; f < sp.forks; ++f)
@@ -407,17 +421,48 @@ struct TreeGen
             GrowLine(p, dir, len, 0.45f, sp.trunkGnarl * 1.8f, sp.forkUp, 0.0f, lead.pts);
             Taper(lead, rr, std::max(0.015f, rr * 0.3f), 0.9f);
             lead.vStart = rng.Range(0, 3);
+            lead.Leaves(p, pd, RadiusAt(trunk, t), t, 1);
             out.push_back(lead);
             Branch lc = lead;
             Spawn(lc, len, 2, 1.0f);
         }
         Branch copy = trunk;
+        const size_t limbs = out.size();
         Spawn(copy, trunkLen, 1, 1.0f);
+        if (sp.forks > 0) TaperLeader(limbs);
     }
 
+    // Above the fork the trunk of a forking tree is only its weakest leader: it thins to a shoot instead of ending as a
+    // stump between the others. After Spawn, so the limbs (from index `limbs` on) keep the sizes they were grown with.
+    void TaperLeader(size_t limbs)
+    {
+        Branch& trunk = out.front();
+        float fork = 0;
+        for (const Branch& b : out)
+            if (b.parentR > 0 && b.parentLevel == 1) fork = std::max(fork, b.parentT);
+        const Branch was = trunk;
+        const float last = static_cast<float>(trunk.pts.size() - 1);
+        for (size_t i = 0; i < trunk.pts.size(); ++i)
+        {
+            const float t = static_cast<float>(i) / last;
+            const float r = RadiusAt(was, fork);
+            if (t > fork) trunk.radii[i] = LerpF(0.62f * r, 0.10f * r, (t - fork) / std::max(1e-3f, 1.0f - fork));
+        }
+        for (size_t i = limbs; i < out.size(); ++i)
+            if (out[i].parentLevel == 0 && out[i].parentR > 0)
+            {
+                const float r = RadiusAt(trunk, out[i].parentT), cap = 0.75f * r;
+                const float k = std::min(1.0f, cap / out[i].radii.front());
+                for (float& x : out[i].radii) x = std::max(std::min(x, kTipRadius), x * k);
+                out[i].parentR = r;
+            }
+    }
+
+    // The crown's cost in the budget: what the skeleton cost as the flat tubes it was tuned with. It only decides how many
+    // fine twigs a tree may grow, so the crowns keep their shape whatever the mesher spends on them.
     size_t Triangles() const
     {
-        size_t t = 0;
+        size_t t = roots.size() * 20;
         for (const Branch& b : out)
         {
             if (b.pts.size() < 2) continue;
@@ -427,6 +472,436 @@ struct TreeGen
         }
         return t;
     }
+};
+
+// Skins one tree's branches. Every stem is a chain of rings round a smoothed centre line; each ring has as many sides as
+// its radius needs at the distance it can be seen from, and rings of different counts are zipped together.
+class StemMesher
+{
+public:
+    StemMesher(MeshBuilder& b, const TreeGen& g, float ground, float snow) : b_(b), g_(g), ground_(ground), snow_(snow) {}
+
+    void Emit(const Branch& br)
+    {
+        if (br.pts.size() < 2) return;
+        br_ = &br;
+        Centre();
+        Rings();
+        if (rings_.size() < 2) return;
+        Frames();
+        while (Unfold()) Frames();
+        lattice_ = BarkPickLattice(2.0f * kPi * refR_);
+        const size_t firstIndex = b_.mesh().indices.size();
+        std::vector<uint32_t> prev, cur;
+        std::vector<V3> prevP, curP, prevN, curN;
+        for (size_t j = 0; j < rings_.size(); ++j)
+        {
+            Skin(j, cur, curP, curN);
+            if (j > 0) Zip(prev, prevP, prevN, cur, curP, curN);
+            prev.swap(cur);
+            prevP.swap(curP);
+            prevN.swap(curN);
+        }
+        FaceNormals(firstIndex);
+    }
+
+private:
+    struct Node { V3 p; float r, d; };
+    struct Ring
+    {
+        V3 c, dir, ref, side;   // centre, axis, two unit vectors across it (angle a: ref cos a - side sin a)
+        float r = 0, d = 0;     // radius without foot, collar and furrows; distance along the centre line
+        int n = 3;
+    };
+    static constexpr float kFurrowTop = 3.0f;      // furrows are geometry below this height, faded out from 2.2 m
+    static constexpr float kFurrowCell = 0.041f;   // vertex spacing round and along the furrowed foot (m)
+    static constexpr float kFootZone = 1.2f;       // the root flare is spent by this height
+    static constexpr float kRootDepth = 0.26f;     // the trunk's skin ends this far under the ground
+
+    bool Is(Branch::Form f) const { return br_->form == f; }
+    float Height(V3 p) const { return p.y - ground_; }
+    bool Furrows() const { return refR_ > 0.09f; }
+    float FurrowEnd() const { return g_.sp.bark == BARK_BIRCH ? 1.15f * BarkBirchFootHeight(b_.seed) : kFurrowTop; }
+
+    // Shoots bend in straight pieces only above this height. Birch shoots hang where people pass, and their arcs show it most.
+    float SmoothTop() const { return g_.sp.bark == BARK_BIRCH ? 7.0f : 4.0f; }
+
+    // Smooth centre line: Hermite through the skeleton's points with chord-weighted tangents, sampled finely where the
+    // stem is thick enough for a bend to show as a corner.
+    void Centre()
+    {
+        std::vector<V3> p = br_->pts;
+        const size_t n = p.size();
+        c_.clear();
+        // A branch the wall turned back has a corner sharper than its own thickness; rings would fold there. Ease it.
+        for (int pass = 0; pass < 12; ++pass)
+        {
+            bool sharp = false;
+            const std::vector<V3> was = p;
+            for (size_t i = 1; i + 1 < n; ++i)
+                if (Dot(Normalize(was[i] - was[i - 1]), Normalize(was[i + 1] - was[i])) < 0.87f)
+                {
+                    p[i] = was[i] * 0.4f + (was[i - 1] + was[i + 1]) * 0.3f;
+                    sharp = true;
+                }
+            if (!sharp) break;
+        }
+        std::vector<V3> tan(n);
+        for (size_t i = 0; i < n; ++i)
+        {
+            const V3 a = i > 0 ? p[i] - p[i - 1] : p[1] - p[0], b = i + 1 < n ? p[i + 1] - p[i] : a;
+            const float la = std::max(Length(a), 1e-5f), lb = std::max(Length(b), 1e-5f);
+            tan[i] = Normalize(a * (lb / la) + b * (la / lb));
+        }
+        float d = 0;
+        if (Is(Branch::Form::Trunk))
+        {   // down to the roots' depth, straight on
+            const float under = std::max(0.0f, Height(p[0]) + kRootDepth);
+            if (under > 0.01f) c_.push_back({p[0] - tan[0] * (under / std::max(0.5f, tan[0].y)), br_->radii[0], 0});
+        }
+        for (size_t i = 0; i + 1 < n; ++i)
+        {
+            const float len = Length(p[i + 1] - p[i]);
+            int k = br_->radii[i] > 0.03f ? 8 : 1;
+            if (k == 1 && Height(p[i]) < SmoothTop())
+            {   // as many pieces as keep each corner under about 7 degrees
+                const float turn = std::acos(Clamp(Dot(tan[i], tan[i + 1]), -1.0f, 1.0f));
+                k = std::clamp(static_cast<int>(std::ceil(turn / 0.12f)), 1, 6);
+            }
+            for (int s = 0; s <= k; ++s)
+            {
+                if (s == k && i + 2 < n) break;
+                const float t = static_cast<float>(s) / static_cast<float>(k), t2 = t * t, t3 = t2 * t;
+                const V3 q = p[i] * (2 * t3 - 3 * t2 + 1) + tan[i] * (len * (t3 - 2 * t2 + t)) +
+                             p[i + 1] * (-2 * t3 + 3 * t2) + tan[i + 1] * (len * (t3 - t2));
+                if (!c_.empty()) d += Length(q - c_.back().p);
+                c_.push_back({q, LerpF(br_->radii[i], br_->radii[i + 1], t), d});
+            }
+        }
+        length_ = d;
+    }
+    void At(float d, V3& p, float& r) const
+    {
+        size_t i = 0;
+        while (i + 2 < c_.size() && c_[i + 1].d < d) ++i;
+        const float w = std::max(1e-6f, c_[i + 1].d - c_[i].d), t = Clamp((d - c_[i].d) / w, 0.0f, 1.0f);
+        p = Lerp(c_[i].p, c_[i + 1].p, t);
+        r = LerpF(c_[i].r, c_[i + 1].r, t);
+    }
+
+    void Rings()
+    {
+        rings_.clear();
+        const bool trunk = Is(Branch::Form::Trunk), lump = Is(Branch::Form::Lump);
+        refR_ = c_.front().r;
+        if (trunk)
+            for (const Node& q : c_)
+                if (Height(q.p) >= 1.3f) { refR_ = q.r; break; }
+        if (lump)
+            for (const Node& q : c_) refR_ = std::max(refR_, q.r);
+        // The collar: where the limb comes out of its parent's bark, and how far down it can start unseen.
+        surface_ = collar_ = neck_ = 0;
+        float start = 0;
+        const float baseR = c_.front().r;
+        if (br_->parentR > 0 && !lump)
+        {
+            const float sn = std::max(0.3f, Length(Cross(Normalize(br_->pts[1] - br_->pts[0]), br_->parentDir)));
+            surface_ = std::min(br_->parentR / sn, 0.6f * length_);
+            collar_ = 0.42f * RfSmooth(0.45f, 0.75f, sn);   // a co-dominant leader parts from the trunk without a collar
+            // The first ring is open: it must lie wholly inside the parent, its outer rim too (a pollard's limb is nearly as
+            // thick as its trunk, and a ring just under the bark would stand out at both sides as a plank).
+            const float rim = std::min(0.78f * br_->parentR, (1.0f + collar_) * baseR) * std::sqrt(std::max(0.0f, 1.0f - sn * sn));
+            const float inside = std::max(0.0f, 0.88f * br_->parentR - rim);
+            if (baseR > 0.03f) start = std::min(std::max(0.0f, surface_ - 0.8f * baseR - 0.25f * br_->parentR), inside / sn);
+            neck_ = 0.6f * br_->parentR / sn;
+        }
+        std::vector<float> at;
+        if (baseR <= 0.03f && !trunk && !lump)
+            for (const Node& q : c_) at.push_back(q.d);
+        else
+        {
+            float d = start;
+            while (d < length_ - 0.02f)
+            {
+                at.push_back(d);
+                V3 p;
+                float r;
+                At(d, p, r);
+                const float h = Height(p);
+                float step = Clamp(9.0f * r, 0.18f, 0.45f);
+                if (lump) step = 0.35f * refR_;
+                else if (trunk && Furrows() && h < kFurrowTop) step = h < FurrowEnd() ? 1.3f * kFurrowCell : 0.16f;
+                // Closer rings through a bend, so it reads as a curve and not as a mitre.
+                const bool fine = g_.sp.bark == BARK_BIRCH && h < SmoothTop();
+                for (int half = 0; half < (fine ? 3 : 2) && !lump; ++half)
+                {
+                    V3 q1, q2, q3;
+                    float unused;
+                    At(d + 0.05f * step, q1, unused);
+                    At(d + step, q2, unused);
+                    At(d + 1.05f * step, q3, unused);
+                    if (Dot(Normalize(q1 - p), Normalize(q3 - q2)) < (fine ? 0.98f : 0.90f)) step *= 0.5f;
+                }
+                if (trunk && h < kFootZone) step = std::min(step, h < 0.22f ? 0.032f : 0.06f);
+                if (surface_ > 0 && baseR > 0.04f && d < surface_ + 2.2f * baseR) step = 0.75f * baseR;
+                d += step;
+            }
+            at.push_back(length_);
+        }
+        for (float d : at)
+        {
+            Ring q;
+            At(d, q.c, q.r);
+            q.d = d;
+            // Grows out of its parent: never wider than it where the two start, so no open end shows beside it.
+            if (br_->parentR > 0 && !lump) q.r = std::min(q.r, (0.78f * br_->parentR + 0.35f * std::max(0.0f, d - neck_)) / Collar(d));
+            rings_.push_back(q);
+        }
+        if (rings_.size() < 2) return;
+        // Closed ends: a dome instead of a flat cut (what is cut flat sits inside a pollard's head).
+        auto dome = [&](bool end) {
+            const Ring e = end ? rings_.back() : rings_.front();
+            const V3 out = end ? Normalize(rings_.back().c - rings_[rings_.size() - 2].c) : Normalize(rings_[0].c - rings_[1].c);
+            const float kD[3] = {0.40f, 0.68f, 0.80f}, kR[3] = {0.84f, 0.45f, 0.03f};
+            for (int i = 0; i < 3; ++i)
+            {
+                Ring q = e;
+                q.c = e.c + out * (e.r * kD[i]);
+                q.r = e.r * kR[i];
+                q.d = e.d + (end ? 1.0f : -1.0f) * e.r * kD[i];
+                if (end) rings_.push_back(q);
+                else rings_.insert(rings_.begin(), q);
+            }
+        };
+        if (br_->capStart) dome(false);
+        if (br_->capEnd) dome(true);
+        else if (!trunk || rings_.back().r < 0.05f) rings_.back().r *= 0.5f;   // a shoot ends in a blunt bud, 2-3 mm wide
+        // Sides: what the radius needs at this height, kept while it is not a quarter too many.
+        int n = 0;
+        for (Ring& q : rings_)
+        {
+            const float h = Height(q.c);
+            int need = BarkSides((refR_ > 0.05f ? 1.08f : 1.0f) * q.r * Collar(q.d), h);   // 1.08: the stem is out of round
+            if (lump) need = std::max(BarkSides(1.3f * refR_, h), 9);
+            if (trunk && Furrows() && h < FurrowEnd()) need = std::max(need, static_cast<int>(2.0f * kPi * refR_ / kFurrowCell));
+            if (trunk && h < kFootZone) need = std::max(need, 30);
+            if (trunk && h < 0.35f) need = std::max(need, static_cast<int>(2.0f * kPi * 1.6f * refR_ / 0.05f));   // the roots' tips
+            if (need > n || need * 4 < n * 3) n = need;
+            q.n = n;
+        }
+    }
+
+    void Frames()
+    {
+        const size_t n = rings_.size();
+        for (size_t i = 0; i < n; ++i)
+        {
+            const V3 a = rings_[i > 0 ? i - 1 : 0].c, c = rings_[std::min(i + 1, n - 1)].c;
+            V3 dir = Normalize(c - a);
+            // The foot stands level whatever the trunk's lean, so its roots enter the ground together.
+            if (Is(Branch::Form::Trunk)) dir = Normalize(Lerp({0, 1, 0}, dir, RfSmooth(0.1f, 1.0f, Height(rings_[i].c))));
+            rings_[i].dir = dir;
+            V3 ref = i == 0 ? AnyPerp(dir) : rings_[i - 1].ref;
+            ref = ref - dir * Dot(ref, dir);
+            rings_[i].ref = Length(ref) > 1e-4f ? Normalize(ref) : AnyPerp(dir);
+            rings_[i].side = Cross(dir, rings_[i].ref);
+        }
+    }
+
+    // Two neighbouring rings cross on the inside of a bend tighter than the stem is thick: drop the later one (the last ring
+    // stays and takes the one before it). True if a ring went.
+    bool Unfold()
+    {
+        for (size_t i = 1; i < rings_.size() && rings_.size() > 2; ++i)
+        {
+            const Ring &a = rings_[i - 1], &q = rings_[i];
+            const float gap = std::min(Dot(q.c - a.c, a.dir), Dot(q.c - a.c, q.dir));
+            if (gap > 1.6f * std::max(a.r, q.r) * Length(q.dir - a.dir)) continue;
+            rings_.erase(rings_.begin() + static_cast<ptrdiff_t>(i + 1 < rings_.size() ? i : i - 1));
+            return true;
+        }
+        return false;
+    }
+
+    // In a tight bend or a crotch a few smooth normals point behind one of their triangles: lean those toward it.
+    void FaceNormals(size_t firstIndex)
+    {
+        Mesh& m = b_.mesh();
+        auto v3 = [](float3 v) { return V3{v.x, v.y, v.z}; };
+        for (int pass = 0; pass < 4; ++pass)
+            for (size_t t = firstIndex; t + 2 < m.indices.size(); t += 3)
+            {
+                Vertex* v[3] = {&m.vertices[m.indices[t]], &m.vertices[m.indices[t + 1]], &m.vertices[m.indices[t + 2]]};
+                const V3 face = Normalize(Cross(v3(v[1]->pos) - v3(v[0]->pos), v3(v[2]->pos) - v3(v[0]->pos)));
+                for (Vertex* q : v)
+                {
+                    const V3 n = v3(q->normal);
+                    const float d = Dot(n, face);
+                    if (d >= 0.03f) continue;
+                    const V3 k = Normalize(n + face * (0.08f - d));
+                    const V3 T = Normalize(v3(q->tangent) - k * Dot(v3(q->tangent), k));
+                    V3 B = Cross(k, T);
+                    if (Dot(B, v3(q->bitangent)) < 0) B = -B;
+                    q->normal = {k.x, k.y, k.z};
+                    q->tangent = {T.x, T.y, T.z};
+                    q->bitangent = {B.x, B.y, B.z};
+                }
+            }
+    }
+
+    // Swelling of a limb where it leaves the stem (branch collar), 1 away from it.
+    float Collar(float d) const
+    {
+        if (surface_ <= 0 || c_.front().r <= 0.02f) return 1.0f;
+        return 1.0f + collar_ * std::exp(-std::max(0.0f, d - surface_) / (1.1f * c_.front().r));
+    }
+    // Radius of ring q at angle a (radians) without furrows and snow: out-of-round stems, the root flare, lumps.
+    float Radius(const Ring& q, float a) const
+    {
+        float r = q.r * Collar(q.d);
+        if (Is(Branch::Form::Lump))
+        {
+            const V3 p = (q.c + (q.ref * std::cos(a) - q.side * std::sin(a)) * q.r) * (0.9f / refR_);
+            return r * (0.80f + 0.40f * BarkNoise(p.x, p.y, p.z));
+        }
+        if (refR_ > 0.05f)
+        {
+            const float amp = g_.sp.bark == BARK_BIRCH ? 0.018f : (g_.sp.bark == BARK_POLLARD ? 0.06f : 0.035f);
+            const float ph = 2.0f * kPi * b_.seed + 3.0f * br_->vStart;
+            r *= 1.0f + amp * (std::sin(2 * a + ph + 0.35f * q.d) + 0.7f * std::sin(3 * a - 1.7f * ph + 0.5f * q.d) +
+                               0.4f * std::sin(5 * a + 2.3f * ph - 0.4f * q.d));
+        }
+        const float h = Height(q.c), r0 = g_.sp.trunkR;
+        if (Is(Branch::Form::Trunk) && h < kFootZone)
+        {
+            float swell = 0.20f * std::exp(-std::max(h, -0.12f) / (0.95f * r0));
+            const float width = LerpF(0.30f, 0.55f, RfSmooth(0.0f, 2.6f * r0, h));   // narrower as the root leaves the trunk
+            const float low = std::max(h, -0.05f);
+            for (const TreeGen::Root& root : g_.roots)
+            {
+                const float da = std::remainder(a - root.az, 2.0f * kPi) / width;
+                const float reach = 0.42f + 0.30f * (root.reach - 2.5f);
+                // A buttress up the trunk, and a root that flattens out as it goes under, so the ground cuts it at a slant.
+                swell += reach * (0.50f * std::exp(-low / (0.80f * r0)) + 0.75f * std::exp(-low / (0.13f * r0))) * std::exp(-da * da);
+            }
+            r *= 1.0f + std::min(swell, 2.0f) * (1.0f - RfSmooth(0.8f * kFootZone, kFootZone, h));
+        }
+        return r;
+    }
+    V3 Point(const Ring& q, float a) const { return q.c + (q.ref * std::cos(a) - q.side * std::sin(a)) * Radius(q, a); }
+
+    void Skin(size_t j, std::vector<uint32_t>& ids, std::vector<V3>& pos, std::vector<V3>& nrm)
+    {
+        const Ring& q = rings_[j];
+        const Ring& lo = rings_[j > 0 ? j - 1 : 0];
+        const Ring& hi = rings_[std::min(j + 1, rings_.size() - 1)];
+        const int bark = g_.sp.bark;
+        ids.clear();
+        pos.clear();
+        nrm.clear();
+        // A polygon in its circle is too narrow: grown to the circle's mean width it is off by half the sagitta, each way
+        // (BarkSides counts on this).
+        const float fn = static_cast<float>(q.n);
+        const float widen = kPi / (fn * std::sin(kPi / fn));
+        for (int k = 0; k <= q.n; ++k)
+        {
+            const float turn = static_cast<float>(k) / fn;
+            const float a = 2.0f * kPi * static_cast<float>(k % q.n) / fn;
+            const V3 radial = q.ref * std::cos(a) - q.side * std::sin(a);
+            const float rad = Radius(q, a);
+            V3 p = q.c + radial * (rad * widen);
+            // The smooth surface's own normal from its two tangents.
+            const V3 around = Normalize(Point(q, a + 0.04f) - Point(q, a - 0.04f));
+            const V3 along = Point(hi, a) - Point(lo, a);
+            V3 n = Length(along) > 1e-5f ? Normalize(Cross(along, around)) : radial;
+            if (Dot(n, radial) < 0) n = -n;
+            float pocket = 0;
+            if (surface_ > 0 && c_.front().r > 0.02f)
+            {   // the collar melts into the stem it grows from; the crotch above it shelters snow
+                const float past = std::max(0.0f, q.d - surface_) / c_.front().r;
+                V3 out = p - br_->parentAt;
+                out = out - br_->parentDir * Dot(out, br_->parentDir);
+                if (Length(out) > 1e-4f)
+                {
+                    out = Normalize(out);   // less in the crotch, where the two surfaces face each other
+                    n = Normalize(Lerp(n, out, 0.55f * std::exp(-past / 0.5f) * Clamp(Dot(n, out) + 0.25f, 0.0f, 1.0f)));
+                }
+                pocket = std::exp(-past / 2.0f) * RfSmooth(0.02f, 0.05f, c_.front().r);
+            }
+            const float h = Height(p);
+            const float t = br_->vStart + q.d - Slack(j, a);
+            float lift = 0;
+            if (Is(Branch::Form::Trunk) && Furrows() && h < kFurrowTop)
+            {
+                const float mask = BarkFurrowMask(bark, b_.seed, h, q.r, {p.x, p.y, p.z}) * (1.0f - RfSmooth(2.2f, kFurrowTop, h));
+                const float2 uv = BarkScanUv(turn, t, lattice_, b_.seed);
+                lift = mask * lattice_.w * BARK_SCAN_HEIGHT * (BarkRelief(uv.x, uv.y) - BARK_SCAN_HMEAN);
+            }
+            if (q.r > 0.04f)
+            {   // no cushion on the part of a limb that is still inside its parent
+                const float out = surface_ > 0 ? RfSmooth(surface_, surface_ + 1.2f * c_.front().r, q.d) : 1.0f;
+                lift += out * BarkSnowDepth({n.x, n.y, n.z}, pocket, rad, h, {p.x, p.y, p.z}, snow_);
+            }
+            p = p + n * lift;
+            const V3 T = Normalize(around - n * Dot(around, n));
+            V3 B = Cross(n, T);
+            if (Dot(B, q.dir) < 0) B = -B;
+            const uint32_t id = b_.EmitUV(p, n, T, B, turn * 2.0f * kPi * refR_, t);
+            Vertex& v = b_.mesh().vertices[id];
+            // A burl is as old as the stem it swells from, whatever its own size.
+            v.panelPos = {Is(Branch::Form::Lump) ? std::max(rad, 0.16f) : rad, pocket};
+            v.panelSize = {static_cast<float>(bark), refR_};
+            v.windowRect = lattice_;
+            ids.push_back(id);
+            pos.push_back(p);
+            nrm.push_back(n);
+        }
+    }
+    // On a root the skin runs outward as well as down: the bark's length along it is longer than the drop in height.
+    // Metres to take off t so the scan is not stretched there.
+    float Slack(size_t j, float a) const
+    {
+        if (!Is(Branch::Form::Trunk) || Height(rings_[j].c) > kFootZone) return 0;
+        float extra = 0;
+        V3 p = Point(rings_[j], a);
+        for (size_t i = j; i + 1 < rings_.size() && Height(rings_[i].c) <= kFootZone; ++i)
+        {
+            const V3 up = Point(rings_[i + 1], a);
+            extra += Length(up - p) - (rings_[i + 1].d - rings_[i].d);
+            p = up;
+        }
+        return extra;
+    }
+
+    // Triangles between two rings with any number of sides: always advance the ring that lags behind.
+    void Zip(const std::vector<uint32_t>& A, const std::vector<V3>& pa, const std::vector<V3>& na,
+             const std::vector<uint32_t>& B, const std::vector<V3>& pb, const std::vector<V3>& nb)
+    {
+        const size_t n = A.size() - 1, m = B.size() - 1;
+        size_t i = 0, k = 0;
+        while (i < n || k < m)
+        {
+            if (k == m || (i < n && (i + 1) * m <= (k + 1) * n))
+            {
+                b_.Tri(A[i], A[i + 1], B[k], pa[i], pa[i + 1], pb[k], na[i] + na[i + 1] + nb[k]);
+                ++i;
+            }
+            else
+            {
+                b_.Tri(A[i], B[k + 1], B[k], pa[i], pb[k + 1], pb[k], na[i] + nb[k + 1] + nb[k]);
+                ++k;
+            }
+        }
+    }
+
+    MeshBuilder& b_;
+    const TreeGen& g_;
+    float ground_ = 0, snow_ = 0;
+    const Branch* br_ = nullptr;
+    std::vector<Node> c_;
+    std::vector<Ring> rings_;
+    float length_ = 0, refR_ = 0, surface_ = 0, collar_ = 0, neck_ = 0;
+    float4 lattice_{};
 };
 
 Species MakeSpecies(Kind kind, Rng& r, float hMin, float hMax)
@@ -465,6 +940,7 @@ Species MakeSpecies(Kind kind, Rng& r, float hMin, float hMax)
         s.forkAngMin = LerpF(26, 12, upright);
         s.forkAngMax = LerpF(42, 24, upright);
         s.forkUp = LerpF(0.12f, 0.3f, upright);
+        s.bark = upright > 0.5f ? BARK_POPLAR : BARK_LINDEN;
         s.levels = 4;
         s.crownRound = 1.0f - upright * 0.7f;
         float amin = LerpF(38, 24, upright), amax = LerpF(60, 40, upright);
@@ -476,6 +952,7 @@ Species MakeSpecies(Kind kind, Rng& r, float hMin, float hMax)
         break;
     }
     case Kind::Pollard:
+        s.bark = BARK_POLLARD;
         s.height = r.Range(3.6f, 5.4f);
         s.trunkR = r.Range(0.24f, 0.34f);
         s.lean = r.Range(0.02f, 0.09f);
@@ -685,7 +1162,7 @@ void BuildTrees(const Config& cfg, const ScenerySite& site, MeshBuilder& b, Scen
     for (int p = 0; p < pollards; ++p)
         kinds[static_cast<size_t>(p) * 3 % kinds.size()] = Kind::Pollard;
 
-    size_t totalTris = 0;
+    const float snow = cfg.Num("weather", "snow", 0.0f);
     int bent = 0, clipped = 0;
     const size_t tri0 = b.mesh().indices.size() / 3;
     for (size_t i = 0; i < spots.size(); ++i)
@@ -706,16 +1183,15 @@ void BuildTrees(const Config& cfg, const ScenerySite& site, MeshBuilder& b, Scen
             g.Grow(spots[i]);
         }
         b.seed = Hash01(seed, 0x5EED, i);
-        for (const Branch& br : g.out)
-            b.Tube(br.pts, br.radii, br.sides, br.capStart, br.capEnd, br.vStart);
-        totalTris += g.Triangles();
+        const float ground = site.groundAt ? site.groundAt(spots[i].x, spots[i].z) : spots[i].y;
+        StemMesher mesher(b, g, ground, snow);
+        for (const Branch& br : g.out) mesher.Emit(br);
         bent += g.bent;
         clipped += g.clipped;
     }
     const size_t emitted = b.mesh().indices.size() / 3 - tri0;
     std::printf("[trees] %zu trees (%d pollarded), %zu triangles (budget %d); %d branch steps bent away from walls, %d stopped\n",
-                spots.size(), pollards, emitted, kTriangleBudget, bent, clipped);
-    (void)totalTris;
+                spots.size(), pollards, emitted, kMeshBudget, bent, clipped);
 }
 
 } // namespace sw::geo
