@@ -238,6 +238,32 @@ void SnowGlints(PixelIn pin, inout Surface s, float3 N, float weight)
     }
 }
 
+// ---- The ground's snow from its causes (src/geometry/street_snow.*: wind shelter and scour, plinth and heating-main melt,
+// paths, ploughing, parked cars, canopies). SLOT_SNOW_GROUND: r = depth / 3 (x the open fall), g = wear, b = melt,
+// a = wind (0.5 calm). No noise: the map's causes and the ground scan's relief are the only variation.
+struct SnowGroundTexel { float rel; float wear; float melt; float wind; float2 gradRel; };
+bool SnowGroundMapOn() { return g.snowMapCellsPerM > 0.0; }
+SnowGroundTexel SnowGroundAt(float2 xz)
+{
+    Texture2D<float4> map = ResourceDescriptorHeap[SLOT_SNOW_GROUND];
+    uint w, h, levels;
+    map.GetDimensions(0, w, h, levels);
+    float2 size = float2(w, h);
+    float2 uv = (xz - float2(g.snowMapX0, g.snowMapZ0)) * g.snowMapCellsPerM / size;
+    float4 c = map.Sample(sClamp, uv);
+    SnowGroundTexel o;
+    o.rel = c.r * 3.0;
+    o.wear = c.g;
+    o.melt = c.b;
+    o.wind = c.a;
+    // Depth slope (relative depth per metre) for the drift's own surface normal; one texel each way, finest mip.
+    float2 du = float2(1.0 / size.x, 0.0), dv = float2(0.0, 1.0 / size.y);
+    float rx = map.SampleLevel(sClamp, uv + du, 0).r - map.SampleLevel(sClamp, uv - du, 0).r;
+    float rz = map.SampleLevel(sClamp, uv + dv, 0).r - map.SampleLevel(sClamp, uv - dv, 0).r;
+    o.gradRel = float2(rx, rz) * 3.0 * g.snowMapCellsPerM * 0.5;
+    return o;
+}
+
 // Plough bank or corner pile.
 float SnowBank(PixelIn pin, inout Surface s)
 {
@@ -249,6 +275,11 @@ float SnowBank(PixelIn pin, inout Surface s)
     float up = saturate(pin.Ng.y);
     float face = 1.0 - smoothstep(0.35, 0.65, up);                   // the plough-cut face and shovel ends
     float foot = 1.0 - smoothstep(0.03, 0.18, hAbove);               // in its own slush
+    if (SnowGroundMapOn())                                           // ... unless the ground round it lies deep
+    {
+        SnowGroundTexel t = SnowGroundAt(pin.wpos.xz);
+        foot *= 1.0 - smoothstep(0.03, 0.08, t.rel * SNOW_FALL_DEPTH_M * g.snowAmount * (1.0 - t.wear));
+    }
     float n = SnowNoise(pin.wpos.x * 1.3, pin.wpos.z * 1.3 + pin.wpos.y, 0x51u);
     // Worked snow (snow_03) on the face and toward the road, undisturbed snow (snow_02) on the back and the top.
     // snow_03 is a trampled field with mud showing through: at half its contrast it is packed snow, not soil.
@@ -313,6 +344,85 @@ void SnowGroundSkirt(PixelIn pin, inout Surface s)
     SnowGlints(pin, s, s.N, crumbs);
 }
 
+// SnowScanDropTile for the height: its grain about the scan's own mean height (the 1x1 mip).
+float SnowHeightDropTile(float h, uint set, ScanFrame f, float2 uvMetres)
+{
+    float2 tuv = ScanApply(f, float2(uvMetres.x, -uvMetres.y) / SNOW_TILE);
+    Texture2D<float> map = TexSetHeightMap(set);
+    float mip = max(map.CalculateLevelOfDetail(sWrap, tuv), 5.0);
+    return saturate(h - map.SampleLevel(sWrap, tuv, mip) + map.SampleLevel(sWrap, tuv, 16.0));
+}
+
+float SnowGround(PixelIn pin, inout Surface s, float slope)
+{
+    SnowGroundTexel t = SnowGroundAt(pin.wpos.xz);
+    float fall = SNOW_FALL_DEPTH_M * g.snowAmount;
+    float depth = t.rel * fall * slope;
+    // Thin snow lies first in the scan's hollows (low height), then hides it from ~5 cm (roof_shared.h).
+    float hG = SnowSurfaceHeight(pin);
+    // Over a heating main the ground is wet before it is bare: dark, with a sheen, whatever snow is left (r3: the
+    // melted line returned before this and stayed dry, a paved strip).
+    float wet = smoothstep(0.45, 0.9, t.melt);
+    // Meltwater stands in the asphalt's hollows as a flat film and only darkens the bumps between them.
+    float film = wet * (1.0 - smoothstep(0.35, 0.65, hG));
+    s.albedo *= lerp(1.0, 0.55, wet);
+    s.rough = lerp(s.rough, lerp(0.3, 0.06, film), wet);
+    s.N = normalize(lerp(s.N, pin.Ng, 0.85 * film));
+    // The sheet melts from its own relief: where the snow scan lies low the thawing rim goes through first and islands
+    // stay where it lies high (r4: a smooth ramp read as an even painted band). None on the bare line or in cold snow.
+    if (t.melt > 0.02)
+    {
+        float hRim = SnowSample(TEXSET_SNOW_03, ScanUvFrame(1.31, SCAN_ALL), pin.wpos.xz + 0.37, SNOW_MEAN_03).h;
+        depth = max(depth + 0.12 * (hRim - 0.5) * 4.0 * t.melt * (1.0 - t.melt) * slope, 0.0);
+    }
+    float want = SnowCoverFromDepth(depth, 1.0 - hG);
+    if (want <= 0.0) return 0.0;
+    // Snow fills the substrate's cracks and hollows first, so its relief is the first thing to vanish: past ~4 cm
+    // the ground's own height and occlusion stop reaching the colour, the normal and the shadowing (r3: asphalt
+    // cracks printed through 10 cm).
+    float deep = smoothstep(0.01, 0.04, depth);
+    // One world-space frame for the whole ground: the snow is one sheet across the ground grid's triangles, so no
+    // per-object crop (a seam at every triangle edge, round 1).
+    ScanFrame f = ScanUvFrame(1.31, SCAN_ALL);
+    SnowScan a = SnowSample(TEXSET_SNOW_02, f, pin.wpos.xz, SNOW_MEAN_02);
+    SnowScan b = SnowSample(TEXSET_SNOW_03, f, pin.wpos.xz + 0.37, SNOW_MEAN_03);
+    // The yard shows a 2 m tile some 35 times across: keep each scan's grain, drop what repeats with the tile (r5: a grid
+    // of specks from above, the same twigs again and again from walking height). The metre scale is the causes'.
+    SnowScanDropTile(a, TEXSET_SNOW_02, SNOW_MEAN_02, f, pin.wpos.xz);
+    SnowScanDropTile(b, TEXSET_SNOW_03, SNOW_MEAN_03, f, pin.wpos.xz + 0.37);
+    a.h = SnowHeightDropTile(a.h, TEXSET_SNOW_02, f, pin.wpos.xz);
+    b.h = SnowHeightDropTile(b.h, TEXSET_SNOW_03, f, pin.wpos.xz + 0.37);
+    // The grain is already in `want` (hollows first). The heights only break up the transition band, so a flat-topped
+    // scan (paving: height near 1 everywhere) cannot win over the snow everywhere (r3: HeightBlend left slabs bare).
+    float snow = saturate(want + (a.h - hG * (1.0 - deep)) * want * (1.0 - want));
+    if (snow <= 0.0) return 0.0;
+    // Worked (trodden, shovelled, driven) snow is snow_03, packed and greyer; untouched snow is snow_02.
+    float worked = HeightBlend(a.h, b.h, t.wear, 3.0);
+    b.alb = lerp(1.0, b.alb, 0.5);   // snow_03 at half contrast: packed snow, not soil (as SnowBank)
+    a.alb = lerp(1.0, a.alb, 0.75);  // snow_02's twigs and specks, as on a bank top
+    float3 alb = lerp(a.alb, b.alb, worked);
+    float3 nScan = lerp(a.n, b.n, worked);
+    float rough = lerp(a.rough, b.rough, worked);
+    // Drifted snow is fresh; scoured snow is an old, sintered crust; worn snow is packed.
+    float drift = saturate(2.0 * (t.wind - 0.5)), scour = saturate(2.0 * (0.5 - t.wind));
+    float lum = lerp(SNOW_ALB_LEDGE, SNOW_ALB_WORN, worked) * lerp(1.0, 1.08, drift) * lerp(1.0, 0.93, scour);
+    // Where the cover is thin it is grey wet slush (a melting rim, never a cut edge); over heat it is wet throughout.
+    float thin = 1.0 - smoothstep(0.25, 0.8, SnowCoverFromDepth(depth, 0.5));
+    // Thin trodden or shovelled snow is packed, not slush: only an unworn thin rim melts grey.
+    float slush = saturate(max(thin * (1.0 - 0.8 * t.wear), 0.9 * smoothstep(0.1, 0.6, t.melt)));   // a wet rim over the main's warm soil
+    float3 snowCol = alb * lum * float3(0.97, 0.99, 1.02) * lerp(1.0, 0.5, slush);
+    s.albedo = lerp(s.albedo, saturate(snowCol), snow);
+    s.rough = lerp(s.rough, lerp(rough * lerp(1.0, 0.8, scour), 0.4, slush), snow);
+    s.metal = lerp(s.metal, 0.0, snow);
+    // The drift's own slope, then the scan's grain on it.
+    float3 Nd = normalize(pin.Ng - float3(t.gradRel.x, 0.0, t.gradRel.y) * fall);
+    float3 Ns = SnowTangentNormal(pin, nScan, lerp(1.0, 0.7, worked));
+    s.N = normalize(lerp(s.N, normalize(Ns + Nd - pin.Ng), snow));
+    s.occl = lerp(s.occl, lerp(saturate(s.occl * 1.15), 1.0, deep), snow);
+    SnowGlints(pin, s, s.N, snow * (1.0 - slush) * lerp(1.0, 1.4, scour) * (1.0 - 0.6 * worked));
+    return snow;
+}
+
 float SnowMaterialBias(uint mat)
 {
     if (mat == MAT_ASPHALT) return -0.32;  // cleared, piled at edges
@@ -334,6 +444,7 @@ float ApplySnow(PixelIn pin, inout Surface s)
     if (g.snowAmount <= 0.0) return 0.0;
     float slope = smoothstep(0.55, 0.92, pin.Ng.y);
     if (slope <= 0.0) return 0.0;
+    if ((pin.flags & VF_GROUND) != 0u && SnowGroundMapOn()) return SnowGround(pin, s, slope);
     float2 xz = pin.wpos.xz;
     float want;
     float thinGrey = 0.0;   // roofs-floors hook: a scoured crust under ~4 cm is grey, the bitumen showing through

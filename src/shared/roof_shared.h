@@ -174,6 +174,14 @@ RF_FN float SnowScanSoftFloor(float lum)
     return 0.5f * (lum + 0.85f + RfSqrt(d * d + 0.01f));
 }
 
+// Relative depth left under cover that catches part of the fall before it lands (0..1: a canopy slab or a balcony 1,
+// bare birch crowns about 0.2-0.3). It is not a fifth cause in SnowDepthFromCauses: shelter, exposure, melt and wear
+// move snow that has landed, cover stops it landing. The ground bake (street_snow.cpp) and the roof's canopies call it.
+RF_FN float SnowDepthUnderCover(float relDepth, float cover)
+{
+    return relDepth * (1.0f - RfSat(cover));
+}
+
 #ifdef __cplusplus
 } // namespace sw
 #endif

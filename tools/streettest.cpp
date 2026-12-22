@@ -26,7 +26,11 @@
 //      meshed ground (no floating edge, no drain), and the meshed shoreline follows the bowl's contour within 2 mm;
 //  12. snow stores: bank vertices on their store's footprint, a steep plough-cut face (5-50 % of the area), a crest that
 //      varies along every bank over 3 m, and the slush ramp on the ground only within kSnowSkirtReach (mutations for
-//      the footprint and crest checks).
+//      the footprint and crest checks);
+//  13. ground snow (street_snow.h): the map exists within 16 MB; every block's lee holds more snow and calmer air than
+//      its windward side; a scoured strip runs along the windward foot; every heating main's line is melted bare;
+//      ground under a car that has not moved since the fall is bare and a moved car left packed snow; VF_GROUND only on
+//      upward, snow-taking ground; two builds bake identical maps (in 10). Each rule with a mutation it must catch.
 // References for the limits: docs/agent-reports/street.md.
 #include "geometry/block_gen.h"
 #include "shared/light_desc.h"
@@ -34,6 +38,9 @@
 #include "geometry/scenery.h"
 #include "geometry/scenery_parts.h"
 #include "geometry/street.h"
+#include "geometry/street_snow.h"
+#include "shared/roof_shared.h"
+#include "geometry/car_model.h"
 #include "interfaces.h"
 #include <algorithm>
 #include <array>
@@ -316,8 +323,10 @@ geo::Area RectOfBox(const SceneGeometry::LayoutBox& lb)
 
 } // namespace
 
-int main(int, char** argv)
+int main(int argc, char** argv)
 {
+    // --dump-snow <file.ppm>: the ground snow map from above (r = melt, g = depth, b = wear) for review sheets.
+    const std::string snowDump = argc >= 3 && std::string(argv[1]) == "--dump-snow" ? argv[2] : "";
     const fs::path root = FindRoot(argv[0]);
     if (root.empty())
     {
@@ -343,7 +352,35 @@ int main(int, char** argv)
         return 2;
     }
     const size_t v0 = sc.mesh.vertices.size(), i0 = sc.mesh.indices.size();
-    geo::BuildScenery(cfg, blocks, b, sc);
+    std::vector<geo::CarBuild> carsBuilt;
+    geo::BuildScenery(cfg, blocks, b, sc, &carsBuilt);
+    if (!snowDump.empty())
+    {
+        const SceneGeometry::SnowGround& m = sc.snowGround;
+        FILE* f = nullptr;
+        if (fopen_s(&f, snowDump.c_str(), "wb") == 0 && f)
+        {
+            std::fprintf(f, "P6 %u %u 255\n", m.width, m.height);
+            for (uint32_t j = m.height; j-- > 0;)   // north up
+                for (uint32_t i = 0; i < m.width; ++i)
+                {
+                    const uint32_t p = m.mips[0][static_cast<size_t>(j) * m.width + i];
+                    const unsigned char rgb[3] = {static_cast<unsigned char>(p >> 16), static_cast<unsigned char>(p), static_cast<unsigned char>(p >> 8)};
+                    std::fwrite(rgb, 1, 3, f);
+                }
+            std::fclose(f);
+        }
+        std::printf("snow map %ux%u at (%.2f, %.2f), %.0f texels/m\n", m.width, m.height, m.x0, m.z0, m.cellsPerM);
+        for (const auto& lp : sc.layoutPaths)
+            if (lp.kind == "heating_main")
+                std::printf("  %s (%.1f, %.1f) - (%.1f, %.1f)\n", lp.name.c_str(), lp.points.front().x, lp.points.front().z,
+                            lp.points.back().x, lp.points.back().z);
+        for (const geo::CarBuild& c : carsBuilt)
+            std::printf("  car at (%.1f, %.1f) forward (%.2f, %.2f) %s\n", c.origin.x, c.origin.z, c.ax.x, c.ax.z,
+                        geo::CarMovedSinceSnow(c) ? "moved since the fall" : "not moved");
+        for (const auto& bl : blocks)
+            std::printf("  block at (%.1f, %.1f) c %.2f s %.2f, %.1f x %.1f\n", bl.xf.t.x, bl.xf.t.z, bl.xf.c, bl.xf.s, bl.length, bl.depth);
+    }
     {
         const auto& V = sc.mesh.vertices;
         const auto& I = sc.mesh.indices;
@@ -402,6 +439,7 @@ int main(int, char** argv)
         const uint64_t h0 = HashScene(full), h1 = HashScene(again);
         std::printf("    hash %016llx / %016llx\n", static_cast<unsigned long long>(h0), static_cast<unsigned long long>(h1));
         Check(h0 == h1, "two builds differ");
+        Check(!full.snowGround.mips.empty() && full.snowGround.mips == again.snowGround.mips, "two builds bake the same ground snow map");
     }
 
     // ---- 2. records
@@ -1145,6 +1183,138 @@ int main(int, char** argv)
         std::printf("    %zu ground vertices in the slush ramp\n", ring);
         Check(ring > 100, "the ground around the stores carries the slush ramp", Fmt("%zu", ring));
         Check(far == 0, "no slush ramp past kSnowSkirtReach", Fmt("%zu, e.g. %s", far, eFar.c_str()));
+    }
+
+    // ---- 13. ground snow
+    std::printf("[13] ground snow (street_snow.h)\n");
+    {
+        using Map = SceneGeometry::SnowGround;
+        const Map& map = sc.snowGround;
+        size_t bytes = 0;
+        for (const auto& m : map.mips) bytes += m.size() * 4;
+        std::printf("    map %ux%u, %zu mips, %.2f MB\n", map.width, map.height, map.mips.size(), static_cast<double>(bytes) / 1048576.0);
+        Check(map.width > 0 && map.mips.size() > 1 && map.mips.back().size() == 1 && bytes <= (16u << 20), "ground snow map present, full mip chain, <= 16 MB");
+        auto mutate = [&](int channel, uint32_t value) {
+            Map m = map;
+            for (auto& mip : m.mips)
+                for (uint32_t& p : mip) p = (p & ~(255u << (8 * channel))) | (value << (8 * channel));
+            return m;
+        };
+        // A face's outward side: mean of a channel over its middle 60 % at `out` metres from it.
+        struct Face { const geo::BlockInfo* bl; float zLocal, outSign; };
+        auto faceMean = [&](const Map& m, const Face& f, float out, float SampleFn(const geo::SnowGroundSample&)) {
+            float s = 0;
+            int n = 0;
+            for (float t = -0.3f; t <= 0.3f; t += 0.02f)
+            {
+                const V3 p = f.bl->xf.Point({t * f.bl->length, 0.0f, f.zLocal + f.outSign * out});
+                s += SampleFn(geo::SampleSnowGround(m, p.x, p.z));
+                ++n;
+            }
+            return s / static_cast<float>(n);
+        };
+        auto wind = [](const geo::SnowGroundSample& q) { return q.wind; };
+        auto depth = [](const geo::SnowGroundSample& q) { return q.relDepth; };
+        auto faces = [&](const geo::BlockInfo& bl, Face& windward, Face& lee) {
+            const V3 front = bl.xf.Dir({0, 0, -1});   // the courtyard face's outward normal (local z = 0)
+            const bool frontWindward = front.x * SCENE_WIND_TO_X + front.z * SCENE_WIND_TO_Z < 0.0f;
+            const Face f{&bl, 0.0f, -1.0f}, k{&bl, bl.depth, 1.0f};
+            windward = frontWindward ? f : k;
+            lee = frontWindward ? k : f;
+        };
+        auto leeRule = [&](const Map& m, std::string* e) {
+            int bad = 0;
+            for (const geo::BlockInfo& bl : blocks)
+            {
+                Face w, l;
+                faces(bl, w, l);
+                const float aw = faceMean(m, w, 4.0f, wind), al = faceMean(m, l, 4.0f, wind);
+                const float dw = faceMean(m, w, 4.0f, depth), dl = faceMean(m, l, 4.0f, depth);
+                if (e) *e += Fmt(" [wind %.2f/%.2f depth %.2f/%.2f]", al, aw, dl, dw);
+                if (!(al > aw + 0.1f && dl > dw)) ++bad;
+            }
+            return bad;
+        };
+        std::string eLee;
+        Check(leeRule(map, &eLee) == 0, "every block's lee is calmer and deeper than its windward side (lee/windward)", eLee);
+        std::printf("    lee/windward per block:%s\n", eLee.c_str());
+        Check(leeRule(mutate(3, 128), nullptr) > 0, "the lee check catches a map without wind (mutation)");
+        auto scourRule = [&](const Map& m) {
+            Face w, l;
+            faces(blocks[0], w, l);
+            return faceMean(m, w, 0.6f, wind);
+        };
+        Check(scourRule(map) < 0.5f, "a scoured strip runs along the main block's windward foot (wind < 0.5 at 0.6 m)", Fmt("%.2f", scourRule(map)));
+        Check(scourRule(mutate(3, 128)) >= 0.5f, "the scour check catches a calm map (mutation)");
+        auto mainsRule = [&](const Map& m, std::string* e) {
+            int mains = 0, bad = 0;
+            for (const auto& lp : sc.layoutPaths)
+            {
+                if (lp.kind != "heating_main") continue;
+                ++mains;
+                const auto a = lp.points.front(), z = lp.points.back();
+                for (float t = 0.2f; t <= 0.81f; t += 0.3f)
+                {
+                    const geo::SnowGroundSample q = geo::SampleSnowGround(m, a.x + (z.x - a.x) * t, a.z + (z.z - a.z) * t);
+                    if (q.melt < 0.85f || q.relDepth > 0.2f)
+                    {
+                        if (!bad++ && e) *e = Fmt("%s at %.0f %%: melt %.2f, depth %.2f", lp.name.c_str(), 100.0f * t, q.melt, q.relDepth);
+                    }
+                }
+            }
+            return mains == 0 ? -1 : bad;
+        };
+        std::string eMain;
+        Check(mainsRule(map, &eMain) == 0, "every heating main melts its line bare", eMain.empty() ? "no heating main" : eMain);
+        Check(mainsRule(mutate(2, 0), nullptr) != 0, "the heating-main check catches a map without melt (mutation)");
+        // The drivers' line to the garages: worn along its whole length, with untrodden snow 1.5 m to each side.
+        auto lineRule = [&](const Map& m, std::string* e) {
+            int lines = 0, bad = 0;
+            for (const auto& lp : sc.layoutPaths)
+            {
+                if (lp.kind != "desire_line") continue;
+                ++lines;
+                for (size_t q = 2; q + 2 < lp.points.size(); ++q)
+                {
+                    const auto a = lp.points[q - 1], c = lp.points[q], z = lp.points[q + 1];
+                    const float dx = z.x - a.x, dz = z.z - a.z, l = std::hypot(dx, dz);
+                    const float on = geo::SampleSnowGround(m, c.x, c.z).wear;
+                    const float off = std::min(geo::SampleSnowGround(m, c.x - 1.5f * dz / l, c.z + 1.5f * dx / l).wear,
+                                               geo::SampleSnowGround(m, c.x + 1.5f * dz / l, c.z - 1.5f * dx / l).wear);
+                    if ((on < 0.5f || off > 0.2f) && !bad++ && e) *e = Fmt("%s at (%.1f, %.1f): wear %.2f on, %.2f beside", lp.name.c_str(), c.x, c.z, on, off);
+                }
+            }
+            return lines == 0 ? -1 : bad;
+        };
+        std::string eLine;
+        Check(lineRule(map, &eLine) == 0, "the desire line to the garages is trodden, the lawn beside it is not", eLine.empty() ? "no line" : eLine);
+        Check(lineRule(mutate(1, 0), nullptr) > 0 && lineRule(mutate(1, 217), nullptr) > 0, "the desire-line check catches a lawn worn nowhere or everywhere (mutation)");
+        auto carRule = [&](const Map& m, std::string* e) {
+            int bad = 0, bare = 0, moved = 0;
+            for (const geo::CarBuild& c : carsBuilt)
+            {
+                const V3 mid = c.origin + c.ax * (0.5f * (c.footMinX + c.footMaxX));
+                const geo::SnowGroundSample q = geo::SampleSnowGround(m, mid.x, mid.z);
+                const bool mv = geo::CarMovedSinceSnow(c);
+                ++(mv ? moved : bare);
+                const bool ok = mv ? q.wear >= 0.8f : q.relDepth < 0.02f;
+                if (!ok && !bad++ && e) *e = Fmt("car at (%.1f, %.1f) %s: depth %.2f wear %.2f", mid.x, mid.z, mv ? "moved" : "bare", q.relDepth, q.wear);
+            }
+            if (e && bad == 0) *e = Fmt("%d bare, %d moved", bare, moved);
+            return bare == 0 || moved == 0 ? -1 : bad;
+        };
+        std::string eCar;
+        Check(carRule(map, &eCar) == 0, "bare ground under cars that have not moved, packed under those that have", eCar);
+        std::printf("    cars: %s; scour %.2f\n", eCar.c_str(), scourRule(map));
+        Check(carRule(mutate(0, 128), nullptr) != 0, "the car check catches snow under a parked car (mutation)");
+        size_t ground = 0, wrong = 0;
+        for (const Vertex& v : sc.mesh.vertices)
+            if ((v.flags & VF_GROUND) != 0u)
+            {
+                ++ground;
+                if (v.normal.y < 0.7f || (v.flags & (VF_NO_SNOW | VF_INDOOR | VF_VEHICLE)) != 0u) ++wrong;
+            }
+        Check(ground > 10000 && wrong == 0, "VF_GROUND marks upward ground that takes snow, and only that", Fmt("%zu ground, %zu wrong", ground, wrong));
     }
 
     std::printf("\n%d checks, %d failed\n", g_checks, g_fail);

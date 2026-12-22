@@ -974,6 +974,64 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
     reversedStart_ = static_cast<uint32_t>(opaque.size() + scene.transparentIndices.size());
     Log("uploaded %zu vertices, %zu indices, %zu materials, %zu lights (%.1f MB staging) in %.0f ms", verts.size(),
         inds.size(), materials.size(), scene.lights.size(), static_cast<double>(total) / 1048576.0, (NowSeconds() - t0) * 1000.0);
+    UploadSnowGround(scene.snowGround);
+}
+
+// The ground snow map: one RGBA8 texture with its CPU mips (street_snow.cpp). No map: the slot keeps its null SRV and
+// snowMapCellsPerM stays 0, which the shader reads as "no map".
+void Renderer::UploadSnowGround(const SceneGeometry::SnowGround& map)
+{
+    if (map.mips.empty() || map.width == 0 || map.height == 0 || map.cellsPerM <= 0.0f) return;
+    const UINT n = static_cast<UINT>(map.mips.size());
+    for (UINT m = 0; m < n; ++m)
+        if (map.mips[m].size() != static_cast<size_t>(std::max(1u, map.width >> m)) * std::max(1u, map.height >> m))
+            Fail("snow ground map: mip " + std::to_string(m) + " has the wrong size");
+    D3D12_HEAP_PROPERTIES def = HeapProps(D3D12_HEAP_TYPE_DEFAULT);
+    D3D12_RESOURCE_DESC td = Tex2DDesc(DXGI_FORMAT_R8G8B8A8_UNORM, map.width, map.height, static_cast<uint16_t>(n), D3D12_RESOURCE_FLAG_NONE);
+    SW_CHECK(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&snowGround_)));
+    snowGround_->SetName(L"SnowGround");
+    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> fp(n);
+    std::vector<UINT> rows(n);
+    std::vector<UINT64> rowBytes(n);
+    UINT64 bytes = 0;
+    device_->GetCopyableFootprints(&td, 0, n, 0, fp.data(), rows.data(), rowBytes.data(), &bytes);
+    ComPtr<ID3D12Resource> upload;
+    D3D12_HEAP_PROPERTIES up = HeapProps(D3D12_HEAP_TYPE_UPLOAD);
+    D3D12_RESOURCE_DESC ud = BufferDesc(bytes);
+    SW_CHECK(device_->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &ud, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&upload)));
+    uint8_t* mapped = nullptr;
+    D3D12_RANGE noRead = {0, 0};
+    SW_CHECK(upload->Map(0, &noRead, reinterpret_cast<void**>(&mapped)));
+    SW_CHECK(allocators_[0]->Reset());
+    SW_CHECK(list_->Reset(allocators_[0].Get(), nullptr));
+    for (UINT m = 0; m < n; ++m)
+    {
+        for (UINT r = 0; r < rows[m]; ++r)
+            memcpy(mapped + fp[m].Offset + static_cast<size_t>(r) * fp[m].Footprint.RowPitch,
+                   map.mips[m].data() + static_cast<size_t>(r) * fp[m].Footprint.Width, rowBytes[m]);
+        D3D12_TEXTURE_COPY_LOCATION from = {};
+        from.pResource = upload.Get();
+        from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        from.PlacedFootprint = fp[m];
+        D3D12_TEXTURE_COPY_LOCATION to = {};
+        to.pResource = snowGround_.Get();
+        to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        to.SubresourceIndex = m;
+        list_->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    }
+    Transition(snowGround_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kSrvState);
+    FlushBarriers();
+    upload->Unmap(0, nullptr);
+    SW_CHECK(list_->Close());
+    ID3D12CommandList* lists[] = {list_.Get()};
+    queue_->ExecuteCommandLists(1, lists);
+    WaitIdle();
+    device_->CreateShaderResourceView(snowGround_.Get(), nullptr, SrvCpu(SLOT_SNOW_GROUND));
+    snowMapX0_ = map.x0;
+    snowMapZ0_ = map.z0;
+    snowMapCellsPerM_ = map.cellsPerM;
+    Log("snow ground map: %ux%u, %u mips, %.1f MB VRAM", map.width, map.height, n,
+        static_cast<double>(device_->GetResourceAllocationInfo(0, 1, &td).SizeInBytes) / 1048576.0);
 }
 
 // --------------------------------------------------------------------------- frame
@@ -1107,7 +1165,11 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
     CollectTimings(slot);
 
     static_assert(sizeof(FrameConstants) <= kConstantStride, "FrameConstants outgrew its constant buffer slot");
-    memcpy(constantsPtr_ + static_cast<size_t>(slot) * kConstantStride, &frame, sizeof(FrameConstants));
+    FrameConstants fc = frame;   // the ground snow map's placement belongs to the scene, not to the caller
+    fc.snowMapX0 = snowMapX0_;
+    fc.snowMapZ0 = snowMapZ0_;
+    fc.snowMapCellsPerM = snowMapCellsPerM_;
+    memcpy(constantsPtr_ + static_cast<size_t>(slot) * kConstantStride, &fc, sizeof(FrameConstants));
     const D3D12_GPU_VIRTUAL_ADDRESS cb = constants_->GetGPUVirtualAddress() + static_cast<uint64_t>(slot) * kConstantStride;
 
     SW_CHECK(allocators_[slot]->Reset());
@@ -1209,7 +1271,10 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
             const auto pages = memory.CommitLimit > memory.CommitTotal ? memory.CommitLimit - memory.CommitTotal : 0;
             return std::to_string(static_cast<unsigned long long>(pages) * memory.PageSize) + " bytes";
         };
-        auto drawChunks = [&](const char* pass, ID3D12PipelineState* pso, uint32_t firstIndex) {
+        // WARP compiles a pixel shader for the processor when it is first drawn with. For the scene shader that took over
+        // 90 s on a hosted 4-core machine (run 50945224936), which is no hang: the first shaded chunk gets its own limit.
+        constexpr uint32_t kFirstUseLimitS = 300, kChunkLimitS = 90;
+        auto drawChunks = [&](const char* pass, ID3D12PipelineState* pso, uint32_t firstIndex, uint32_t firstLimitS) {
             for (uint32_t offset = 0; offset < indexCount_;)
             {
                 const uint32_t count = std::min(chunkIndices, indexCount_ - offset);
@@ -1223,7 +1288,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
                 ID3D12CommandList* lists[] = {list_.Get()};
                 queue_->ExecuteCommandLists(1, lists);
                 Signal(slot);
-                WaitForFence(frameFence_[slot]);
+                WaitForFence(frameFence_[slot], offset == 0 ? firstLimitS : kChunkLimitS);
 
                 Log("WARP %s chunk complete: %.3f s, fence %llu, system commit headroom %s.", pass,
                     NowSeconds() - start, static_cast<unsigned long long>(warpLastCompletedFence_), commitHeadroom().c_str());
@@ -1238,8 +1303,8 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
                 setPass(1);
             }
         };
-        drawChunks("opaque depth", psoScenePrepass_.Get(), 0);
-        drawChunks("opaque shaded", psoScene_.Get(), reversedStart_);
+        drawChunks("opaque depth", psoScenePrepass_.Get(), 0, kChunkLimitS);
+        drawChunks("opaque shaded", psoScene_.Get(), reversedStart_, kFirstUseLimitS);
     }
     else if (indexCount_)
     {
@@ -1479,7 +1544,7 @@ void Renderer::Signal(uint32_t slot)
     frameFence_[slot] = fenceCounter_;
 }
 
-void Renderer::WaitForFence(uint64_t value)
+void Renderer::WaitForFence(uint64_t value, uint32_t warpLimitS)
 {
     if (desc_.warp && value != 0)
     {
@@ -1492,17 +1557,17 @@ void Renderer::WaitForFence(uint64_t value)
         };
         if (completed() >= value) return;
         CheckDeviceRemoved(fence_->SetEventOnCompletion(value, fenceEvent_), "WARP fence SetEventOnCompletion");
-        const DWORD result = WaitForSingleObject(fenceEvent_, 90000);
+        const DWORD result = WaitForSingleObject(fenceEvent_, warpLimitS * 1000u);
         const uint64_t observed = completed();
         if (result != WAIT_OBJECT_0 || observed < value)
-            CheckDeviceRemoved(E_FAIL, result == WAIT_TIMEOUT ? "WARP fence wait (90 s timeout)" : "WARP fence wait");
+            CheckDeviceRemoved(E_FAIL, result == WAIT_TIMEOUT ? ("WARP fence wait (" + std::to_string(warpLimitS) + " s timeout)").c_str()
+                                                              : "WARP fence wait");
         return;
     }
     if (value == 0 || fence_->GetCompletedValue() >= value) return;
     SW_CHECK(fence_->SetEventOnCompletion(value, fenceEvent_));
-    const DWORD timeout = desc_.warp ? 90000 : 10000;
-    if (WaitForSingleObject(fenceEvent_, timeout) != WAIT_OBJECT_0)
-        CheckDeviceRemoved(E_FAIL, desc_.warp ? "WARP fence wait (90 s timeout)" : "GPU fence wait (10 s timeout)");
+    if (WaitForSingleObject(fenceEvent_, 10000) != WAIT_OBJECT_0)
+        CheckDeviceRemoved(E_FAIL, "GPU fence wait (10 s timeout)");
 }
 
 void Renderer::DrainBeforeRelease() noexcept

@@ -10,8 +10,16 @@
 //   4. glints: the expected mirror area per square metre is SNOW_GLINT_P0 at every level (within 3 % over 400k
 //      cells), the same cell gives the same facet every call (a still camera sees still glints), and neighbouring cells
 //      are unrelated (no two adjacent cells share a facet more often than chance);
-//   5. where the asset cache exists: the scans' linear luminance means match SNOW_MEAN_* within 2 %.
+//   5. where the asset cache exists: the scans' linear luminance means match SNOW_MEAN_* within 2 %;
+//   6. the ground's cover from its causes (roof_shared.h, as SnowGround in part 2 calls it): cover never falls as the
+//      depth rises; thin snow lies in the scan's hollows before its tops; the edge is a ramp at least 1.5 cm of depth wide,
+//      never a cut; a heating main's line is bare at the open fall, a trodden line on a lawn is not; full cover keeps
+//      none of the fall. Each with a mutation the check must catch;
+//   7. no large-scale noise in the ground's cover (grep on shaders/snow.hlsli): SnowGround calls no SnowNoise /
+//      SnowSimplex and no vertex AO, and ApplySnow sends VF_GROUND there before its noise term. Mutations: the
+//      same scan on a copy with a noise call or the branch moved after the noise must fail.
 #include "shared/texset_shared.h"
+#include "shared/roof_shared.h"
 namespace sw {
 #include "../shaders/snow.hlsli"
 }
@@ -23,6 +31,9 @@ namespace sw {
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <functional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -34,7 +45,7 @@ namespace fs = std::filesystem;
 using namespace sw;
 
 int failures = 0, checks = 0;
-void Check(bool ok, const char* what, const std::string& detail)
+void Check(bool ok, const char* what, const std::string& detail = "")
 {
     ++checks;
     if (!ok) ++failures;
@@ -240,6 +251,113 @@ int main()
             }
             Check(std::fabs(lum / s.declared - 1.0) < 0.02, (std::string("SNOW_MEAN of ") + s.name).c_str(),
                   Fmt("measured %.4f, declared %.4f", lum, s.declared));
+        }
+    }
+
+    // 6. the ground's cover from its causes
+    {
+        std::printf("[6] ground cover from its causes (roof_shared.h)\n");
+        using CoverFn = std::function<float(float, float)>;
+        const CoverFn real = [](float d, float gr) { return SnowCoverFromDepth(d, gr); };
+        const CoverFn cut = [](float d, float gr) { return d * (0.55f + 0.9f * gr) > 0.03f ? 1.0f : 0.0f; };   // mutation: a hard edge
+        const CoverFn tops = [](float d, float gr) { return SnowCoverFromDepth(d, 1.0f - gr); };              // mutation: tops first
+        auto monotone = [](const CoverFn& f) {
+            int bad = 0;
+            for (int g = 0; g <= 10; ++g)
+            {
+                float prev = -1.0f;
+                for (int i = 0; i <= 400; ++i)
+                {
+                    const float c = f(0.0005f * static_cast<float>(i), 0.1f * static_cast<float>(g));
+                    if (c < prev - 1e-6f) ++bad;
+                    prev = c;
+                }
+            }
+            return bad;
+        };
+        auto rampWidth = [](const CoverFn& f, float gr) {   // depth from 5 % to 95 % cover (m)
+            float d5 = -1, d95 = -1;
+            for (int i = 0; i <= 4000; ++i)
+            {
+                const float d = 0.00005f * static_cast<float>(i), c = f(d, gr);
+                if (d5 < 0 && c >= 0.05f) d5 = d;
+                if (d95 < 0 && c >= 0.95f) d95 = d;
+            }
+            return d95 - d5;
+        };
+        // Hollows first: thin snow covers more where the scan is low (grain = 1 - height, as SnowGround passes it).
+        auto hollowsFirst = [](const CoverFn& f) {
+            int wrong = 0;
+            for (int i = 1; i <= 30; ++i)
+            {
+                const float d = 0.001f * static_cast<float>(i);
+                if (f(d, 1.0f - 0.1f) < f(d, 1.0f - 0.9f)) ++wrong;
+            }
+            return wrong;
+        };
+        Check(monotone(real) == 0, "ground cover never falls as the depth rises", Fmt("%d steps", monotone(real)));
+        float narrow = 1.0f;
+        for (int g = 0; g <= 10; ++g) narrow = std::min(narrow, rampWidth(real, 0.1f * static_cast<float>(g)));
+        Check(narrow >= 0.015f, "the snow edge is a ramp >= 1.5 cm of depth wide, not a cut", Fmt("narrowest %.1f cm", narrow * 100.0f));
+        Check(rampWidth(cut, 0.5f) < 0.015f, "the ramp check catches a hard threshold (mutation)", Fmt("%.2f cm", rampWidth(cut, 0.5f) * 100.0f));
+        Check(hollowsFirst(real) == 0, "thin snow lies in the scan's hollows before its tops", Fmt("%d depths wrong", hollowsFirst(real)));
+        Check(hollowsFirst(tops) > 0, "the hollows check catches tops-first grain (mutation)");
+        // The default scene: [weather] snow 0.35 on the open fall, open ground's thin wind crust (exposure 0.3).
+        const float fall = SNOW_FALL_DEPTH_M * 0.35f;
+        auto mainBare = [&](float meltFactor) { return real(SnowDepthFromCauses(0.0f, 0.3f, meltFactor * 0.95f, 0.0f) * fall, 1.0f) == 0.0f; };
+        Check(mainBare(1.0f), "a heating main's line (melt 0.95) is bare at the default fall, even in the hollows");
+        Check(!mainBare(0.0f), "the bare-line check catches a melt that does nothing (mutation)");
+        auto lawnLine = [&](float wear) { return real(SnowDepthFromCauses(0.0f, 0.3f, 0.0f, wear) * fall, 1.0f); };
+        Check(lawnLine(0.85f) > 0.0f && lawnLine(0.85f) < real(fall * 0.724f, 1.0f), "a trodden lawn line keeps packed snow in its hollows, less than the lawn",
+              Fmt("%.2f vs %.2f", lawnLine(0.85f), real(fall * 0.724f, 1.0f)));
+        Check(SnowDepthUnderCover(1.0f, 1.0f) == 0.0f && SnowDepthUnderCover(2.0f, 0.0f) == 2.0f && SnowDepthUnderCover(1.0f, 0.25f) == 0.75f,
+              "cover keeps none of the fall under a slab, all of it in the open, the rest in between");
+    }
+
+    // 7. no large-scale noise in the ground's cover (grep)
+    {
+        std::printf("[7] the ground's cover has no noise term (shaders/snow.hlsli)\n");
+        const fs::path root = FindRoot();
+        std::string src;
+        if (!root.empty())
+        {
+            std::ifstream in(root / "shaders" / "snow.hlsli", std::ios::binary);
+            std::stringstream ss;
+            ss << in.rdbuf();
+            src = ss.str();
+        }
+        auto body = [](const std::string& t, const std::string& head) {
+            const size_t a = t.find(head);
+            if (a == std::string::npos) return std::string();
+            const size_t b = t.find("\n}\n", a);
+            return t.substr(a, b == std::string::npos ? std::string::npos : b - a);
+        };
+        auto clean = [&](const std::string& t) {
+            const std::string g = body(t, "float SnowGround(PixelIn");
+            const std::string a = body(t, "float ApplySnow(PixelIn");
+            if (g.empty() || a.empty()) return false;
+            for (const char* bad : {"SnowNoise(", "SnowSimplex(", "pin.ao"})
+                if (g.find(bad) != std::string::npos) return false;
+            const size_t branch = a.find("VF_GROUND"), noise = a.find("SnowNoise(");
+            return branch != std::string::npos && (noise == std::string::npos || branch < noise);
+        };
+        if (src.empty())
+            Check(false, "shaders/snow.hlsli readable", "not found");
+        else
+        {
+            Check(clean(src), "SnowGround has no noise or AO term, and VF_GROUND reaches it before ApplySnow's noise");
+            std::string m1 = src;
+            const size_t at = m1.find("float SnowGround(PixelIn");
+            m1.insert(m1.find("{", at) + 1, "\n    float n = SnowNoise(pin.wpos.x, pin.wpos.z, 1u);");
+            Check(!clean(m1), "the grep catches a noise call in SnowGround (mutation)");
+            std::string m2 = src;
+            const size_t ap = m2.find("float ApplySnow(PixelIn");
+            const size_t br = m2.find("    if ((pin.flags & VF_GROUND)", ap);
+            const size_t eol = m2.find('\n', br);
+            const std::string line = m2.substr(br, eol - br + 1);
+            m2.erase(br, line.size());
+            m2.insert(m2.find('\n', m2.find("SnowNoise(xz.x * 0.8", ap)) + 1, line);
+            Check(!clean(m2), "the grep catches the ground branch after the noise term (mutation)");
         }
     }
 

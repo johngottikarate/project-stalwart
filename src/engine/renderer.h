@@ -99,7 +99,7 @@ private:
     void Transition(ID3D12Resource* res, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after);
     void FlushBarriers();
     void Signal(uint32_t slot);
-    void WaitForFence(uint64_t value);
+    void WaitForFence(uint64_t value, uint32_t warpLimitS = 90);   // the limit on hardware is 10 s
     void DrainBeforeRelease() noexcept;
     void CollectTimings(uint32_t slot);
     std::vector<uint8_t> LoadShader(const std::wstring& name) const;
@@ -156,6 +156,11 @@ private:
     uint32_t BloomH(uint32_t l) const { return std::max(1u, height_ >> (2 * (l + 1))); }
     ComPtr<ID3D12Resource> vertexBuffer_, indexBuffer_, materialBuffer_, lightBuffer_;
     ComPtr<ID3D12Resource> bakeBuffer_;   // SLOT_BAKE (SceneGeometry::bake)
+    // Ground snow map (SceneGeometry::snowGround) at SLOT_SNOW_GROUND, and where it lies: RenderFrame writes
+    // snowMapX0/Z0/CellsPerM into every frame's constants, so callers never need to know about it.
+    ComPtr<ID3D12Resource> snowGround_;
+    float snowMapX0_ = 0, snowMapZ0_ = 0, snowMapCellsPerM_ = 0;
+    void UploadSnowGround(const SceneGeometry::SnowGround& map);
     std::vector<ComPtr<ID3D12Resource>> textures_;
     ComPtr<ID3D12Resource> sky_;
     D3D12_INDEX_BUFFER_VIEW ibv_ = {};

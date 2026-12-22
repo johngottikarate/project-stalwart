@@ -86,3 +86,4 @@ Newest last. One line per finished task: date (CT) · account · role or track �
 - 2026-12-21 7:08 PM CT · claude-1 · geometry, shading · roofs and walked floors (phase 2b): membrane, snow from causes, treads; rebased on 4x anti-aliasing; landed by claude-2 · `docs/agent-reports/geometry.md`
 - 2026-12-21 7:25 PM CT · claude-2 · coordinator · `gpu_lock.py` waits for any packaged Unreal game (it knew four games by name and missed the owner's), says so in `status`, and does not count that wait as a stall
 - 2026-12-21 7:32 PM CT · claude-2 · engine · the scene pass skips triangle runs outside the view or facing away; same pictures, 0.3 ms saved close up and indoors · `docs/agent-reports/engine.md`
+- 2026-12-21 7:35 PM CT · claude-3 · shading, street · ground snow from its causes (drift, scour, melt over heating mains, trodden lines) baked over yards, paths, verges and drives; landed by claude-2 · `docs/agent-reports/shading.md`

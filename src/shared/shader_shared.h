@@ -48,7 +48,10 @@ using uint4 = DirectX::XMUINT4;
 #define SLOT_PPR_INDEX_UAV 24  // RWTexture2D<uint>  winner map, R32_UINT, ceil(w/2) x ceil(h/2) (ppr_shared.h keys)
 #define SLOT_PPR_INDEX_SRV 25  // Texture2D<uint>    the same map, read by the resolve after the projection's UAV barrier
 #define SLOT_SCENE_HDR_UAV 26  // RWTexture2D<float4> SceneHDR as a typed UAV (RGBA16_FLOAT) for the in-place resolve
-// 27: ground snow map (reserved); 28, 29: reflection probes (reserved).
+#define SLOT_SNOW_GROUND   27  // Texture2D<float4> RGBA8_UNORM ground snow map (src/geometry/street_snow.*, read by shaders/snow.hlsli):
+                               // r = depth / 3 (x the open-ground fall), g = wear, b = melt, a = wind (0.5 calm, < scoured,
+                               // > drifted). Texel (i, j) covers x0 + i / cellsPerM, z0 + j / cellsPerM (FrameConstants.snowMap*).
+// 28, 29: reflection probes (reserved).
 #define SLOT_SCENE_HDR_MS   30 // Texture2DMS<float4> the scene passes' multisampled target ([render] msaa > 1; aa_resolve.hlsl)
 #define SLOT_SCENE_DEPTH_MS 31 // Texture2DMS<float>  its depth
 #define SLOT_COUNT         SLOT_TEXSET_END   // 160: the fixed slots, then TEXSET_MAX sets x TEXSET_MAPS maps
@@ -120,6 +123,7 @@ using uint4 = DirectX::XMUINT4;
 #define VF_ALBEDO_OVERRIDE 512u // windowRect.rgb = linear albedo replacing the material tint; windowRect.a = roughness (0 = material's)
 #define VF_INDOOR       1024u // surface inside a modelled interior: no sky ambient, no sun, no snow or wetness
 #define VF_INNER_PANE   4096u // inner pane of a paired-sash window, seen through the outer one: reduced glass path
+#define VF_GROUND       8192u // the ground itself (lawn, verge, drive, sidewalk, path slab): its snow comes from SLOT_SNOW_GROUND
                               // (no sun glint or lamp mirrors; the outer pane already carries both panes' transmission)
 #define VF_VEHICLE      2048u // part of a vehicle (car glass, lamp lenses): MAT_GLASS with this flag is not a building
                               // window, so window rules (pane +Y bitangent, window-to-bay distances, hero, lit, curtain)
@@ -223,11 +227,11 @@ struct FrameConstants
     float  heroWindowOn;  uint lightCount;     float snowAmount; float grainStrength;
     float  frameIndex;    float vignette;      float wetness;    float skyRotation;  // radians around world up
     float4 lightSwitch;                        // levels 0..1 of channels 4..7 (x = hero, mirrors heroWindowOn)
-    uint   debugView;     int debugLight;      float bloomBlend; float debugPad1;   // DEBUG_*; debugLight >= 0 keeps only that light; bloomBlend: [post] bloom_blend (post_bloom.h)
+    uint   debugView;     int debugLight;      float bloomBlend; float snowMapCellsPerM;   // DEBUG_*; debugLight >= 0 keeps only that light; bloomBlend: [post] bloom_blend (post_bloom.h); snowMapCellsPerM: 0 = no ground snow map
     // Every light with indoor >= 0.5 lies in [indoorLightBegin, indoorLightEnd) (CountLights, frame_setup.cpp;
     // begin == end: none). Loops that can only use indoor lights walk this span and keep their own indoor test, so
     // the result does not depend on the light order: only iterations over outdoor lights are saved (perf.md).
-    uint   indoorLightBegin; uint indoorLightEnd; uint lightPad0; uint lightPad1;
+    uint   indoorLightBegin; uint indoorLightEnd; float snowMapX0; float snowMapZ0;   // snowMap*: world x, z of texel (0, 0)'s corner (SLOT_SNOW_GROUND)
     PprFrame ppr;                              // mirrored puddles; keep it last (offset checked below, C++ and HLSL)
 };
 

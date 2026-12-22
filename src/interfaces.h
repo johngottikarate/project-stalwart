@@ -40,6 +40,12 @@ struct SceneGeometry
     struct PuddlePlane { std::string id; float3 center; float radius = 0; };
     std::vector<PuddlePlane> puddles;
 
+    // The ground's snow from its causes (src/geometry/street_snow.*), uploaded to SLOT_SNOW_GROUND as RGBA8_UNORM with
+    // these mips (mip 0 first, width x height texels, row-major, x fastest). Texel (i, j) covers world
+    // x0 + [i, i + 1) / cellsPerM, z0 + [j, j + 1) / cellsPerM. Empty mips: no map (the shader keeps its old ground path).
+    struct SnowGround { float x0 = 0, z0 = 0, cellsPerM = 0; uint32_t width = 0, height = 0; std::vector<std::vector<uint32_t>> mips; };
+    SnowGround snowGround;
+
     // Semantic layout for validation tools (world metres). The engine ignores it.
     // Box kinds: "room", "furniture", "appliance", "fixture", "clearance" (must stay empty: walking space,
     // door and drawer swings, chair pull-out), "parking_bay", "bin_area", "snow_store", "play_area".
