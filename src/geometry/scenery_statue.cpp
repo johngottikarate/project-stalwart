@@ -17,9 +17,11 @@
 #include "geometry/scenery_parts.h"
 #include "shared/light_desc.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 namespace sw::geo {
@@ -391,6 +393,23 @@ void EmitNetTriangles(Mesh& mesh, const NetMesh& net, uint32_t base)
     }
 }
 
+// Runs fn(i) for every i in [0, n) on the hardware threads, `chunk` at a time. The distance field is a pure function and
+// each i writes only its own slots, so the mesh is the same to the byte for any thread count.
+template <class Fn>
+void ParallelFor(size_t n, size_t chunk, const Fn& fn)
+{
+    std::atomic<size_t> next{0};
+    auto work = [&] {
+        for (size_t a = next.fetch_add(chunk); a < n; a = next.fetch_add(chunk))
+            for (size_t i = a, e = std::min(n, a + chunk); i < e; ++i) fn(i);
+    };
+    const size_t threads = std::min<size_t>(std::clamp(std::thread::hardware_concurrency(), 1u, 16u), (n + chunk - 1) / chunk);
+    std::vector<std::thread> pool;
+    for (size_t t = 1; t < threads; ++t) pool.emplace_back(work);
+    work();
+    for (std::thread& t : pool) t.join();
+}
+
 template <class F>
 V3 Gradient(const F& sdf, V3 p, float e)
 {
@@ -413,20 +432,24 @@ NetMesh SurfaceNet(const F& sdf, V3 lo, V3 hi, float h, Grid& g)
     // Fill, skipping blocks whose centre is far from the surface.
     const int B = 6;
     const float blockR = h * B * 0.8661f + h * 2.0f;
-    for (int bk = 0; bk < g.nz; bk += B)
-        for (int bj = 0; bj < g.ny; bj += B)
-            for (int bi = 0; bi < g.nx; bi += B)
-            {
-                int ei = std::min(bi + B, g.nx), ej = std::min(bj + B, g.ny), ek = std::min(bk + B, g.nz);
-                V3 c = lo + V3{(bi + ei - 1) * 0.5f, (bj + ej - 1) * 0.5f, (bk + ek - 1) * 0.5f} * h;
-                float dc = sdf(c, nullptr);
-                bool far = std::fabs(dc) > blockR * 1.25f;
-                for (int k = bk; k < ek; ++k)
-                    for (int j = bj; j < ej; ++j)
-                        for (int i = bi; i < ei; ++i)
-                            g.f[g.Idx(i, j, k)] = far ? dc : sdf(lo + V3{float(i), float(j), float(k)} * h, nullptr);
-            }
+    const int rowsY = (g.ny + B - 1) / B, rowsZ = (g.nz + B - 1) / B;
+    ParallelFor(static_cast<size_t>(rowsY) * rowsZ, 1, [&](size_t row) {
+        const int bj = static_cast<int>(row % rowsY) * B, bk = static_cast<int>(row / rowsY) * B;
+        for (int bi = 0; bi < g.nx; bi += B)
+        {
+            int ei = std::min(bi + B, g.nx), ej = std::min(bj + B, g.ny), ek = std::min(bk + B, g.nz);
+            V3 c = lo + V3{(bi + ei - 1) * 0.5f, (bj + ej - 1) * 0.5f, (bk + ek - 1) * 0.5f} * h;
+            float dc = sdf(c, nullptr);
+            bool far = std::fabs(dc) > blockR * 1.25f;
+            for (int k = bk; k < ek; ++k)
+                for (int j = bj; j < ej; ++j)
+                    for (int i = bi; i < ei; ++i)
+                        g.f[g.Idx(i, j, k)] = far ? dc : sdf(lo + V3{float(i), float(j), float(k)} * h, nullptr);
+        }
+    });
 
+    // The cells the surface crosses, in grid order; their vertices are then solved independently.
+    std::vector<V3> cells;   // each one's first guess
     NetMesh m;
     std::vector<int> cellV(static_cast<size_t>(g.nx) * g.ny * g.nz, -1);
     static const int kEdge[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
@@ -455,23 +478,28 @@ NetMesh SurfaceNet(const F& sdf, V3 lo, V3 hi, float h, Grid& g)
                     ++cnt;
                 }
                 V3 p = lo + (V3{float(i), float(j), float(k)} + acc * (1.0f / cnt)) * h;
-                // Two Newton steps onto the surface, never leaving the cell's neighbourhood.
-                V3 start = p;
-                for (int it = 0; it < 2; ++it)
-                {
-                    V3 gr = Gradient(sdf, p, h * 0.25f);
-                    float g2 = Dot(gr, gr);
-                    if (g2 < 1e-8f) break;
-                    p = p - gr * (sdf(p, nullptr) / g2);
-                }
-                if (Length(p - start) > h) p = start;
-                int part = 0;
-                sdf(p, &part);
-                cellV[g.Idx(i, j, k)] = static_cast<int>(m.p.size());
-                m.p.push_back(p);
-                m.n.push_back(Normalize(Gradient(sdf, p, h * 0.35f)));
-                m.part.push_back(part);
+                cellV[g.Idx(i, j, k)] = static_cast<int>(cells.size());
+                cells.push_back(p);
             }
+    m.p.resize(cells.size());
+    m.n.resize(cells.size());
+    m.part.resize(cells.size());
+    ParallelFor(cells.size(), 128, [&](size_t c) {
+        // Two Newton steps onto the surface, never leaving the cell's neighbourhood.
+        const V3 start = cells[c];
+        V3 p = start;
+        for (int it = 0; it < 2; ++it)
+        {
+            V3 gr = Gradient(sdf, p, h * 0.25f);
+            float g2 = Dot(gr, gr);
+            if (g2 < 1e-8f) break;
+            p = p - gr * (sdf(p, nullptr) / g2);
+        }
+        if (Length(p - start) > h) p = start;
+        sdf(p, &m.part[c]);
+        m.p[c] = p;
+        m.n[c] = Normalize(Gradient(sdf, p, h * 0.35f));
+    });
 
     auto cell = [&](int i, int j, int k) -> int {
         if (i < 0 || j < 0 || k < 0 || i + 1 >= g.nx || j + 1 >= g.ny || k + 1 >= g.nz) return -1;
@@ -543,8 +571,7 @@ std::vector<float> Exposure(const NetMesh& m, const Grid& g)
         dirs[i + 1] = Normalize(V3{std::cos(a) * 0.75f, 1.0f, std::sin(a) * 0.75f});
     }
     std::vector<float> e(m.p.size());
-    for (size_t v = 0; v < m.p.size(); ++v)
-    {
+    ParallelFor(m.p.size(), 256, [&](size_t v) {
         float open = 0, total = 0;
         for (int r = 0; r < 7; ++r)
         {
@@ -561,7 +588,7 @@ std::vector<float> Exposure(const NetMesh& m, const Grid& g)
             if (!hit) open += w;
         }
         e[v] = open / total;
-    }
+    });
     return e;
 }
 
