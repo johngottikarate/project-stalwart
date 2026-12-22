@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <queue>
+#include <utility>
 #include <thread>
 
 namespace sw::geo {
@@ -118,6 +120,104 @@ bool IsGroundVertex(const Vertex& v, float groundY)
     return v.normal.y > 0.7f && std::fabs(v.pos.y - groundY) < (v.material == MAT_DIRT ? 0.56f : 0.3f);
 }
 
+// The way people take from a to b over cells they can stand on: the shortest grid path that keeps `clear` metres from what
+// is `blocked`, pulled straight where the view is free, its corners rounded by habit. Within kDoor of either end only the
+// blocked cells themselves are avoided (a door, a bin). Empty when there is no way.
+constexpr float kDoor = 1.5f;
+std::vector<V3> WalkRoute(const Grid& G, const std::vector<uint8_t>& blocked, V3 a, V3 b, float clear)
+{
+    const int pad = static_cast<int>(6.0f * G.inv);
+    const int i0 = std::max(0, G.I(std::min(a.x, b.x)) - pad), i1 = std::min(G.w - 1, G.I(std::max(a.x, b.x)) + pad);
+    const int j0 = std::max(0, G.J(std::min(a.z, b.z)) - pad), j1 = std::min(G.h - 1, G.J(std::max(a.z, b.z)) + pad);
+    const int w = i1 - i0 + 1, h = j1 - j0 + 1, reach = static_cast<int>(std::ceil(clear * G.inv));
+    if (w < 2 || h < 2) return {};
+    std::vector<uint8_t> shut(static_cast<size_t>(w) * static_cast<size_t>(h), 0);
+    auto At = [&](int i, int j) { return static_cast<size_t>(j - j0) * static_cast<size_t>(w) + static_cast<size_t>(i - i0); };
+    auto nearEnd = [&](float x, float z) { return std::min(std::hypot(x - a.x, z - a.z), std::hypot(x - b.x, z - b.z)) < kDoor; };
+    for (int j = j0; j <= j1; ++j)
+        for (int i = i0; i <= i1; ++i)
+        {
+            const bool end = nearEnd(G.Cx(i), G.Cz(j));
+            for (int dj = -reach; dj <= reach && !shut[At(i, j)]; ++dj)
+                for (int di = -reach; di <= reach; ++di)
+                    if (G.In(i + di, j + dj) && blocked[G.Idx(i + di, j + dj)] != 0 &&
+                        (end ? di == 0 && dj == 0 : std::hypot(static_cast<float>(di), static_cast<float>(dj)) <= clear * G.inv))
+                    {
+                        shut[At(i, j)] = 1;
+                        break;
+                    }
+        }
+    const int ai = std::clamp(G.I(a.x), i0, i1), aj = std::clamp(G.J(a.z), j0, j1), bi = std::clamp(G.I(b.x), i0, i1), bj = std::clamp(G.J(b.z), j0, j1);
+    shut[At(ai, aj)] = shut[At(bi, bj)] = 0;
+    std::vector<float> cost(shut.size(), 1e30f);
+    std::vector<int> from(shut.size(), -1);
+    using Node = std::pair<float, int>;
+    std::priority_queue<Node, std::vector<Node>, std::greater<Node>> open;
+    const int start = static_cast<int>(At(ai, aj)), goal = static_cast<int>(At(bi, bj));
+    cost[static_cast<size_t>(start)] = 0.0f;
+    open.push({0.0f, start});
+    while (!open.empty())
+    {
+        const auto [c, n] = open.top();
+        open.pop();
+        if (n == goal) break;
+        if (c > cost[static_cast<size_t>(n)]) continue;
+        const int ni = n % w, nj = n / w;
+        for (int dj = -1; dj <= 1; ++dj)
+            for (int di = -1; di <= 1; ++di)
+            {
+                const int qi = ni + di, qj = nj + dj;
+                if ((di == 0 && dj == 0) || qi < 0 || qj < 0 || qi >= w || qj >= h) continue;
+                const int q = qj * w + qi;
+                const float nc = c + (di != 0 && dj != 0 ? 1.41421f : 1.0f);
+                if (shut[static_cast<size_t>(q)] != 0 || nc >= cost[static_cast<size_t>(q)]) continue;
+                cost[static_cast<size_t>(q)] = nc;
+                from[static_cast<size_t>(q)] = n;
+                open.push({nc, q});
+            }
+    }
+    if (goal != start && from[static_cast<size_t>(goal)] < 0) return {};
+    std::vector<V3> cells;
+    for (int n = goal; n >= 0; n = from[static_cast<size_t>(n)]) cells.push_back({G.Cx(i0 + n % w), 0.0f, G.Cz(j0 + n / w)});
+    std::reverse(cells.begin(), cells.end());
+    cells.front() = {a.x, 0.0f, a.z};
+    cells.back() = {b.x, 0.0f, b.z};
+    auto freeView = [&](const V3& p, const V3& q) {
+        const int n = std::max(1, static_cast<int>(std::ceil(std::hypot(q.x - p.x, q.z - p.z) * G.inv * 2.0f)));
+        for (int k = 0; k <= n; ++k)
+        {
+            const float t = static_cast<float>(k) / static_cast<float>(n);
+            const int i = G.I(p.x + (q.x - p.x) * t), j = G.J(p.z + (q.z - p.z) * t);
+            if (i < i0 || i > i1 || j < j0 || j > j1 || shut[At(i, j)] != 0) return false;
+        }
+        return true;
+    };
+    std::vector<V3> bends{cells.front()};
+    for (size_t k = 0; k + 1 < cells.size();)
+    {
+        size_t far = k + 1;
+        for (size_t q = k + 2; q < cells.size(); ++q)
+            if (freeView(cells[k], cells[q])) far = q;
+        bends.push_back(cells[far]);
+        k = far;
+    }
+    std::vector<V3> line{bends.front()};
+    for (size_t k = 0; k + 1 < bends.size(); ++k)
+    {
+        const V3 d = bends[k + 1] - bends[k];
+        const int n = std::max(1, static_cast<int>(std::lround(std::hypot(d.x, d.z) / 0.5f)));
+        for (int q = 1; q <= n; ++q) line.push_back(bends[k] + d * (static_cast<float>(q) / static_cast<float>(n)));
+    }
+    for (int pass = 0; pass < 6; ++pass)   // round the corners where there is room for it
+    {
+        std::vector<V3> soft = line;
+        for (size_t k = 1; k + 1 < line.size(); ++k) soft[k] = line[k] * 0.5f + (line[k - 1] + line[k + 1]) * 0.25f;
+        for (size_t k = 1; k + 1 < line.size(); ++k)
+            if (freeView(soft[k], line[k - 1]) && freeView(soft[k], line[k + 1])) line[k] = soft[k];
+    }
+    return line;
+}
+
 SnowGroundStats BakeGroundSnow(const ScenerySite& site, const std::vector<BlockInfo>& blocks, const std::vector<CarBuild>& cars,
                                size_t firstVertex, SceneGeometry& scene)
 {
@@ -158,6 +258,7 @@ SnowGroundStats BakeGroundSnow(const ScenerySite& site, const std::vector<BlockI
 
     // ---- raster from above: what stands on the ground (height), what covers it (fall interception), what it is made of
     std::vector<float> top(N, 0.0f), low(N, 1e9f), coverRaw(N, 0.0f), coverH(N, 0.0f);   // low: lowest geometry above the ground
+    std::vector<float> humpH(N, 0.0f);    // and how high it is
     std::vector<uint8_t> hump(N, 0);      // earth more than 8 cm over the ground (a mound): nobody walks over it
     std::vector<uint8_t> surface(N, 0);   // 0 unknown, 1 soft (earth, lawn), 2 shovelled (paving, cast slabs, curbs), 3 driven (asphalt)
     const auto tr0 = Clock::now();
@@ -217,7 +318,8 @@ SnowGroundStats BakeGroundSnow(const ScenerySite& site, const std::vector<BlockI
                     if (!inside) continue;
                     const uint8_t s = a.material == MAT_ASPHALT ? 3 : a.material == MAT_DIRT ? 1 : 2;
                     surface[G.Idx(i, j)] = std::max(surface[G.Idx(i, j)], s);
-                    if (s == 1 && a.pos.y + u * (b.pos.y - a.pos.y) + w * (c.pos.y - a.pos.y) - gnd[G.Idx(i, j)] > 0.08f) hump[G.Idx(i, j)] = 1;
+                    const float rise = a.pos.y + u * (b.pos.y - a.pos.y) + w * (c.pos.y - a.pos.y) - gnd[G.Idx(i, j)];
+                    if (s == 1 && rise > 0.08f) hump[G.Idx(i, j)] = 1, humpH[G.Idx(i, j)] = std::max(humpH[G.Idx(i, j)], rise);
                     continue;
                 }
                 if (!inside)
@@ -389,6 +491,11 @@ SnowGroundStats BakeGroundSnow(const ScenerySite& site, const std::vector<BlockI
     }
 
     // ---- wear: trodden lines across soft ground (layout walk paths, worn walkways, desire lines), cars
+    auto forBox = [&](float x0, float z0, float x1, float z1, const std::function<void(size_t, float, float)>& fn) {
+        const int i0 = std::max(0, G.I(x0)), i1 = std::min(G.w - 1, G.I(x1)), j0 = std::max(0, G.J(z0)), j1 = std::min(G.h - 1, G.J(z1));
+        for (int j = j0; j <= j1; ++j)
+            for (int i = i0; i <= i1; ++i) fn(G.Idx(i, j), G.Cx(i), G.Cz(j));
+    };
     std::vector<Seg> trodden;
     for (const SceneGeometry::LayoutPath& p : scene.layoutPaths)
         if (p.kind == "walk")
@@ -404,6 +511,18 @@ SnowGroundStats BakeGroundSnow(const ScenerySite& site, const std::vector<BlockI
         if (site.binPad.valid) goals.push_back(site.binPad.centre);
         goals.push_back(site.playground);
         if (site.square.x1 > site.square.x0) goals.push_back(site.squareCentre);
+        std::vector<uint8_t> blocked(N, 0);   // what a walker goes round: anything over 0.25 m he cannot pass under, and mounds
+        for (size_t k = 0; k < N; ++k) blocked[k] = (top[k] >= 0.25f && low[k] <= 1.9f) || hump[k] != 0 ? 1 : 0;
+        for (const auto& lb : scene.layoutBoxes)   // a ploughed bank is no way either, not even over its low end
+        {
+            if (lb.kind != "snow_store") continue;
+            const float yaw = lb.yawDegrees * (3.14159265f / 180.0f), c = std::cos(yaw), s = std::sin(yaw);
+            const float hx = lb.halfExtent.x, hz = lb.halfExtent.z, r = std::hypot(hx, hz);
+            forBox(lb.center.x - r, lb.center.z - r, lb.center.x + r, lb.center.z + r, [&](size_t k, float px, float pz) {
+                const float dx = px - lb.center.x, dz = pz - lb.center.z;
+                if (std::fabs(c * dx - s * dz) <= hx && std::fabs(s * dx + c * dz) <= hz) blocked[k] = 1;
+            });
+        }
         for (const V3& e : site.entrances)
         {
             // One line per entrance, to its nearest goal: people from one door share one trodden line.
@@ -422,8 +541,40 @@ SnowGroundStats BakeGroundSnow(const ScenerySite& site, const std::vector<BlockI
                 best = g;
             }
             if (bestLen > 1e29f) continue;
-            trodden.push_back({e.x, e.z, best.x, best.z, 0.3f});
+            // The line begins where the porch, its steps and rails end, and stops short of what stands at the goal.
+            auto openFrom = [&](V3 p, V3 q) {
+                const V3 d = (q - p) * (1.0f / std::max(0.01f, std::hypot(q.x - p.x, q.z - p.z)));
+                for (float s = 0.0f; s < 8.0f; s += 0.25f)
+                {
+                    const V3 at = p + d * s;
+                    bool open = true;
+                    for (int dj = -2; dj <= 2 && open; ++dj)
+                        for (int di = -2; di <= 2 && open; ++di)
+                            open = G.In(G.I(at.x) + di, G.J(at.z) + dj) && blocked[G.Idx(G.I(at.x) + di, G.J(at.z) + dj)] == 0;
+                    if (open) return at;
+                }
+                return p;
+            };
+            const V3 start = openFrom(e, best), end = openFrom(best, e);
+            const std::vector<V3> way = WalkRoute(G, blocked, start, end, 0.55f);
+            if (way.size() < 2)
+            {
+                std::printf("[ground snow] no way on foot from the entrance at (%.1f, %.1f) to (%.1f, %.1f)\n", e.x, e.z, best.x, best.z);
+                continue;
+            }
             ++st.desireLines;
+            SceneGeometry::LayoutPath p;   // registered without its ends (steps, bins), so layoutcheck proves it clear
+            p.name = "desire_line_entrance_" + std::to_string(st.desireLines);
+            p.kind = "desire_line";
+            p.width = 0.6f;
+            p.clearHeight = 1.9f;
+            for (size_t q = 0; q < way.size(); ++q)
+            {
+                if (q > 0) trodden.push_back({way[q - 1].x, way[q - 1].z, way[q].x, way[q].z, 0.3f});
+                if (std::min(std::hypot(way[q].x - start.x, way[q].z - start.z), std::hypot(way[q].x - end.x, way[q].z - end.z)) > kDoor + 0.3f)
+                    p.points.push_back({way[q].x, groundAt(way[q].x, way[q].z), way[q].z});
+            }
+            if (p.points.size() > 1) scene.layoutPaths.push_back(p);
         }
         // The lock-up garages: a low row at least 15 m long, found in the raster like every other obstruction. Paving
         // reaches one end of it at most, so the drivers cut from the end of their entrance's paved spur over the lawn to
@@ -515,11 +666,6 @@ SnowGroundStats BakeGroundSnow(const ScenerySite& site, const std::vector<BlockI
     const auto tc0 = Clock::now();
     std::vector<float> melt(N, 0.0f), trod(N, 0.0f);
     std::vector<uint8_t> inBlock(N, 0), carMark(N, 0);   // carMark: 1 bare (not moved since the fall), 2 packed (moved)
-    auto forBox = [&](float x0, float z0, float x1, float z1, const std::function<void(size_t, float, float)>& fn) {
-        const int i0 = std::max(0, G.I(x0)), i1 = std::min(G.w - 1, G.I(x1)), j0 = std::max(0, G.J(z0)), j1 = std::min(G.h - 1, G.J(z1));
-        for (int j = j0; j <= j1; ++j)
-            for (int i = i0; i <= i1; ++i) fn(G.Idx(i, j), G.Cx(i), G.Cz(j));
-    };
     for (const BlockInfo& bl : blocks)
     {
         float x0 = 1e30f, z0 = 1e30f, x1 = -1e30f, z1 = -1e30f;
@@ -611,6 +757,7 @@ SnowGroundStats BakeGroundSnow(const ScenerySite& site, const std::vector<BlockI
                     sh = ex = wear = 0.0f;   // never seen; matches the plinth texel so the foot filters cleanly
                     mt = 0.75f;
                 }
+                if (hump[k] != 0) wear = std::max(wear, 0.55f * Smooth(0.2f, 0.32f, humpH[k]));   // children keep a mound's top trodden
                 float rel = SnowDepthFromCauses(sh, ex, mt, wear);
                 rel = SnowDepthUnderCover(rel, cover[k]);
                 if (carMark[k] == 1) rel = 0.0f;

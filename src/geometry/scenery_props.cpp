@@ -622,17 +622,29 @@ void BuildMound(Ctx& cx, V3 c, float rx, float rz, float h, uint64_t key)
     cx.Reset();
     b.material = MAT_DIRT;
     b.seed = cx.H(700, key);
-    constexpr int S = 36, R = 10;
+    constexpr int S = 60, R = 14;
     float phase[6];
     for (int i = 0; i < 6; ++i) phase[i] = 2.0f * kPi * cx.H(701, key, static_cast<uint64_t>(i));
     auto Ground = [&](float x, float z) { return cx.site.groundAt ? cx.site.groundAt(x, z) : c.y; };
     // Height over the ground at plan offset (dx, dz): a dome with a lobed outline and a shallow metre-scale unevenness.
     auto Rise = [&](float dx, float dz) {
-        const float ex = dx / rx, ez = dz / rz, ang = std::atan2(ez, ex);
+        // The top lies off centre, so one side is long and low; two slide tracks run down that side.
+        const float off = 0.28f * std::max(0.0f, 1.0f - (dx * dx) / (rx * rx) - (dz * dz) / (rz * rz));
+        const float ex = dx / rx - off * std::cos(phase[4]), ez = dz / rz - off * std::sin(phase[4]), ang = std::atan2(ez, ex);
         const float lobe = 0.86f + 0.08f * std::cos(2.0f * ang + phase[0]) + 0.05f * std::cos(3.0f * ang + phase[1]);
         const float q = std::max(0.0f, 1.0f - (ex * ex + ez * ez) / (lobe * lobe));
         const float uneven = 1.0f + 0.10f * std::sin(2.9f * dx + 1.3f * dz + phase[2]) + 0.07f * std::sin(-2.1f * dx + 4.3f * dz + phase[3]);
-        return h * q * q * uneven;
+        const float dome = q * q * uneven, over = std::max(0.0f, dome - 0.62f);
+        const float worn = dome - over * over / (over + 0.25f);   // the top trodden flat
+        float slide = 0.0f;
+        for (float turn : {-0.35f, 0.45f})
+        {
+            const float ca = std::cos(phase[4] + kPi + turn), sa = std::sin(phase[4] + kPi + turn);
+            const float run = ex * ca + ez * sa, side = (ex * sa - ez * ca) * 0.5f * (rx + rz) / 0.17f;
+            const float in = Clamp((run - 0.1f) / 0.2f, 0.0f, 1.0f) * Clamp((0.95f - run) / 0.3f, 0.0f, 1.0f);
+            slide = std::max(slide, in * std::exp(-side * side));
+        }
+        return h * worn * (1.0f - 0.35f * slide);
     };
     auto At = [&](float dx, float dz) { return V3{c.x + dx, Ground(c.x + dx, c.z + dz) - 0.01f + Rise(dx, dz), c.z + dz}; };
     std::vector<V3> pos;

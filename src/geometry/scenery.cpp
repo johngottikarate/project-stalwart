@@ -809,6 +809,7 @@ private:
     // `gaps` are local x intervals left for footpaths (a dropped, low curb fills them).
     void CurbRun(const BlockInfo& bl, Rng& rng, V3 la, V3 lb, V3 asphaltSide, const std::vector<std::pair<float, float>>& gaps)
     {
+        const size_t v0 = b_.mesh().vertices.size();
         const V3 along = Normalize(lb - la);
         const float len = Length(lb - la);
         const V3 wAlong = bl.xf.Dir(along), wPerp = bl.xf.Dir(asphaltSide);
@@ -890,6 +891,8 @@ private:
             Stone(c, wAlong, wPerp, {0.5f * (d.second - d.first) - 0.006f, 0.5f * (top - bottom), 0.075f}, 0, 0, 0);
             ++curbStones;
         }
+        for (size_t i = v0; i < b_.mesh().vertices.size(); ++i)
+            if (b_.mesh().vertices[i].normal.y > 0.7f) b_.mesh().vertices[i].panelSize = {kKerbTop, 0.0f};
     }
 
     float HalfPath() const { return 0.5f * p_.pathWidth; }

@@ -27,6 +27,8 @@ constexpr float kSnowGroundCellsPerM = 4.0f;   // 0.25 m texels
 // panelSize.x of a ground step's vertical face (scenery.cpp Skirts); panelPos.y = height above the lower side. Same value
 // as GROUND_STEP_FACE in shaders/snow.hlsli (snowtest compares them).
 constexpr float kGroundStepFace = -7.0f;
+// panelSize.x of a kerb stone's top: the shovel and the plough pass beside it, so most of its snow stays (snow.hlsli KERB_TOP).
+constexpr float kKerbTop = -8.0f;
 constexpr float kSnowGroundDepthScale = 3.0f;  // r channel = relative depth / 3 (SnowDepthFromCauses tops out at 2.8)
 
 struct SnowGroundStats
