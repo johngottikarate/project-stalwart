@@ -888,6 +888,55 @@ Waits for the look verdict; rebase on main once the balcony door is merged. Next
   from very steep angles, the second if one walks up to the far block.
 - **How did they:** joiners cut one set of profiles for the whole house, and the housing office painted the stairs from one tin. Building
   it that way gave real sashes for 16 triangles fewer than the plain cross.
+## Snow on sills, loggia rails and entrance canopies, claude-1, 2026-12-22, branch `shading/sill-snow`
+
+### References
+- tomsk_panel_khrushchyovka.jpg (credits above), enlarged (`review/windows/tomsk_stair_crop.png`): snow on nearly every sill, a mound
+  thickest in the middle, blunt right at the sill's edge, thinner toward the jambs; a much thicker load on the canopy. Scaled against a
+  window of about 1.4 m the caps read as roughly 10 to 15 cm (estimate, one distant photo); the task asked for 3 to 8 cm.
+- The wind and the four causes: `roof_shared.h` (sources there).
+- **Estimated:** the constants in `LedgeSnowDepth` and the crown's limit of 0.8 of the ledge's depth.
+
+### What changed
+- `BuildLedgeCap` (block_roof): one rounded cap of real geometry for a sill, a rail (round on both sides) and a canopy; 16 triangles on the
+  far block's sills and rails, about 80 on the main block's sills.
+- `LedgeSnowDepth`: the roof's causes on a ledge. The depths it gives are under round c5. A rail under its slab gets only the slanting fall.
+- The facade pass places the caps last, on what the residents left free: none under a flower box or on a glazed or used rail; half a sill
+  swept where a sash was opened or washing hangs.
+- `streettest` skips the caps (`panelSize` > 0) when it looks for street banks.
+
+### Round c5 (coordinator's decision: deeper, and uneven between neighbours)
+- About one flat in three is tight and its sill cold; most leak a little, some a lot; a lit room thins the snow further. The spread between
+  neighbours comes from that. A sill in its opening catches drift from the wind (`nook`), an open rail does not.
+- Crowns by formula, in the middle of a sill, windward: 13.3 cm cold low down, 10.5 near the roof, 8.4 over an ordinary flat, 3.1 over a lit room;
+  in the lee 2.2 cold and 1.1 over an ordinary flat.
+- Sill caps are domed, slumped against the sash and bulge up to 1.4 cm past the drip edge with an underside. Canopy edges wander about 5 cm
+  and have lost one or two bites. The test found the first version of the lip facing the wrong way before any render.
+
+### Budgets (target | measured), round c5 against coordinator/land-snow-a 65b2b56
+- Triangles: + 40,000 | +28,420 opaque (1,579,904 -> 1,608,324); 556 caps on sills and rails, 106 broken.
+- GPU 1600x900 (steadyab, 5 rounds): street_overview +0.040 ms (4.937 in all; noise 0.389), street_entry +0.051 (0.112), sill_yard
+  +0.037 (0.258): all within noise.
+- BuildScene, 3 runs each: 9.72, 9.57, 9.89 s with caps; 9.66, 9.62 s and one cold first run (16.83 s) without: no measurable change.
+- run_tests 28/28, 0 warnings. rooftest: no cap floats, pierces the sash plane or passes its allowed edge; a swept span is bare; depth
+  follows the causes; each with a mutation that must fail. It tests caps on ledges of the scene's sizes, not every cap in the built scene.
+
+### Look (5 of 5 rounds, `review/shading/sidebyside/windows/claude-c1` .. `c5`; beside the photo: `review/windows/c5/sheet_yard.png`)
+Giveaways left:
+1. From the yard the caps are still thinner than the photo's mounds, though neighbours now differ.
+2. Where a sill was swept, the cap ends in a clean slope, and a small wedge can be left at the jamb (`sill_close`).
+3. The canopies' snow repeats the scan's dark twig marks.
+
+### Restart point (sill snow)
+Waits for the coordinator to land c4 or c5; no further round.
+
+## Ingenuity (sill snow)
+- **Reuse:** the roof's causes and wind now also set the snow on every ledge, and one builder makes sills, rails and canopies. The washing
+  lines of the facade pass decide which sills were swept.
+- **Shortcut:** the caps are fixed when the scene is built, from `[weather] snow`. It breaks if the snow amount ever changes at run time: the
+  shader's snow would follow and the caps would not. The far block's 16-triangle caps look angular if one walks up to them.
+- **How did they:** nobody made these; the wind loads the windward sills, the wall shades the lee ones, a leaky window melts its own, and
+  whoever opens a sash sweeps half. Each of those is a cause in the code; only how leaky a window is, and which flats aired, is drawn at random.
 
 ## Phase 2b: walked floors (steps, landings, loggias), claude-1, 2026-12-19
 

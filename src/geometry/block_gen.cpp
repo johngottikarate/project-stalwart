@@ -118,6 +118,7 @@ public:
         }
         entranceI_ = cfg.Num(sec, "entrance_light_intensity", 2.5f);
         stairI_ = cfg.Num(sec, "stair_light_intensity", 0.9f);
+        snow_ = cfg.Num("weather", "snow", 0.0f);
         nb_ = sections_ * bps_;
         L_ = static_cast<float>(nb_) * W_;
         Htop_ = plinth_ + static_cast<float>(floors_) * fh_;
@@ -307,6 +308,7 @@ private:
     // that butts against the reveal or a neighbouring member is never seen, so joinery keeps only its open edges.
     enum : uint32_t { SIDE_L = 1, SIDE_R = 2, SIDE_B = 4, SIDE_T = 8, SIDE_ALL = 15,
                     SIDE_IN = 16 };   // the face toward the room: only modelled rooms ever show it
+    float snow_ = 0.0f;      // [weather] snow
     float barCell_ = 1.6f;   // Bar's largest AO cell (m); a balcony door's bars run from the floor's dark corner, so finer
     void Bar(const Wall& w, float u0, float v0, float u1, float v1, float d0, float d1, uint32_t keep = SIDE_ALL)
     {
@@ -920,6 +922,20 @@ private:
                 b_.material = MAT_CONCRETE;
                 b_.seed = H(tkey, 6);
                 b_.Box(At(w, cu - canHalf, canUnder, -P - canOut), At(w, cu + canHalf, canTop, -P), FaceBitOf(-w.N) | F_NY);
+                {   // the snow lying on it
+                    SnowLedge cap;
+                    cap.back = At(w, cu - canHalf, canTop, -P);
+                    cap.right = w.R;
+                    cap.out = w.N;
+                    cap.width = 2.0f * canHalf;
+                    cap.depth = canOut;
+                    const V3 n = b_.xf.Dir(w.N);
+                    cap.settled = LedgeSnowDepth(-(n.x * SCENE_WIND_TO_X + n.z * SCENE_WIND_TO_Z), 0.0f, 0.0f, 0.0f, snow_);
+                    cap.coarse = !isMain_;
+                    cap.wander = 0.05f;
+                    cap.seed = H(tkey, 7);
+                    BuildLedgeCap(b_, cap);
+                }
                 b_.flags = VF_NO_SNOW;
                 b_.Rect(At(w, cu - canHalf, canUnder, -P - canOut), At(w, cu + canHalf, canUnder, -P), -kUp);
                 b_.material = MAT_LAMP;

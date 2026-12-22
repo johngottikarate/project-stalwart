@@ -1089,7 +1089,7 @@ int main(int argc, char** argv)
         std::vector<std::vector<std::pair<float, float>>> crest(plan.snow.size());   // (along, height) per store
         for (const Vertex& v : V)
         {
-            if (v.material != MAT_SNOW || v.extra.y != 0.0f) continue;
+            if (v.material != MAT_SNOW || v.extra.y != 0.0f || v.panelSize.x > 0.0f) continue;   // not the caps on ledges
             ++bank;
             const V3 p = P(v.pos);
             float d;
@@ -1124,7 +1124,7 @@ int main(int argc, char** argv)
         for (size_t i = 0; i + 2 < I.size(); i += 3)
         {
             const Vertex& a = V[I[i]];
-            if (a.material != MAT_SNOW || a.extra.y != 0.0f) continue;
+            if (a.material != MAT_SNOW || a.extra.y != 0.0f || a.panelSize.x > 0.0f) continue;
             const V3 pa = P(a.pos), pb = P(V[I[i + 1]].pos), pc = P(V[I[i + 2]].pos);
             const V3 n = Cross(pb - pa, pc - pa);
             const float A = 0.5f * Length(n);
