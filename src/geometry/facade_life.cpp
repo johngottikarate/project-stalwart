@@ -154,7 +154,7 @@ private:
     MeshBuilder& b_;
     std::vector<LaundryLine>* lines_;
     float maxLen_ = 1.0f;   // of the line being hung
-    static constexpr float kNearZ = 40.0f;
+    static constexpr float kNearZ = 40.0f, kRearZ = 6.0f, kThirdFloorTop = 10.0f;
     Rng rng_;
     uint64_t seed_ = 1972;
     float glazeChance_, laundryChance_;
@@ -1277,7 +1277,7 @@ private:
             line.firstVertex = static_cast<uint32_t>(m.vertices.size());
             line.firstIndex = static_cast<uint32_t>(m.indices.size());
             Mat(MAT_CLOTH, ropeSeed, flags | VF_NO_SNOW);
-            Tube(pts, radius, 5);
+            Tube(pts, radius, pts.front().z > kNearZ ? 3 : 5);
             line.vertexCount = static_cast<uint32_t>(m.vertices.size()) - line.firstVertex;
             line.indexCount = static_cast<uint32_t>(m.indices.size()) - line.firstIndex;
         }
@@ -1317,8 +1317,13 @@ private:
         h.wind = air.wind;
         h.roomFront = air.front;
         h.roomBack = air.back;
-        // Mesh spacing by how near anyone gets: the lower floors over the yard, the upper floors, the block across it.
-        h.cell = pts.front().z > kNearZ ? 0.135f : (pts.front().y < 13.0f ? 0.060f : 0.076f);
+        // Mesh spacing by how near anyone gets. Rows go first: the folds run down the cloth, and its smooth normals and
+        // the shader's fine folds hide missing rows, while the columns draw the folds of the top edge and the hem.
+        const V3 at = pts.front();
+        if (at.z > kNearZ) h.cell = 0.19f;                                  // the block across the yard, over 50 m
+        else if (at.z > kRearZ) { h.cell = 0.120f; h.rowAspect = 2.6f; }    // the rear facade, over 12 m from any camera with a view of it
+        else if (at.y > kThirdFloorTop) { h.cell = 0.076f; h.rowAspect = 2.4f; }
+        else h.cell = 0.060f;                                               // over the yard's walks
         for (int i = 0; i < 3; ++i) rr.Uniform();             // the old generator's draws, so every line keeps its pieces
         Mat(MAT_CLOTH, h.seed, flags | VF_NO_SNOW);
         return HangPiece(b_, [&](float s) { return Along(pts, acc, s); }, total, s0, h);
@@ -1360,7 +1365,7 @@ private:
                 {
                     float d = 0.33f + 0.3f * static_cast<float>(k);
                     std::vector<V3> pts = Sag(P(s, s.x0 + 0.004f, y, d), P(s, s.x1 - 0.004f, y + rr.Range(-0.03f, 0.03f), d),
-                                              rr.Range(0.03f, 0.07f), 10);
+                                              rr.Range(0.03f, 0.07f), 6);
                     HangLine(pts, 0.002f, true, side, {0.6f, 0.27f, 0.27f}, std::min(1.0f, y - 0.07f - floorClear), 0.8f, VF_LOGGIA, rr,
                              RopeSeed(rr));
                 }
@@ -1416,7 +1421,7 @@ private:
                 float t = (static_cast<float>(k) + 1.0f) / static_cast<float>(nl);
                 float d = -kGap - 0.01f - (reach - 0.03f) * t;
                 float yy = y - droopArm * t + 0.012f;
-                std::vector<V3> pts = Sag(P(s, xa + 0.012f, yy, d), P(s, xb - 0.012f, yy, d), rr.Range(0.01f, 0.035f), 10);
+                std::vector<V3> pts = Sag(P(s, xa + 0.012f, yy, d), P(s, xb - 0.012f, yy, d), rr.Range(0.01f, 0.035f), 6);
                 // nearest line first: between it and the wall there is only its own reach
                 const float step = (reach - 0.03f) / static_cast<float>(nl);
                 HangLine(pts, 0.002f, true, s.normal, {1.2f, k + 1 < nl ? step : 0.5f, step * static_cast<float>(k + 1)}, maxLen, 0.7f, 0, rr, RopeSeed(rr));

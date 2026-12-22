@@ -18,7 +18,8 @@ struct HungSpec
     float lineRadius = 0.002f;
     float wind = 1.0f;            // wind speed at the line (m/s)
     float roomFront = 1.0f, roomBack = 1.0f;   // free depth on either side of the line (m)
-    float cell = 0.05f;           // target mesh spacing across (m)
+    float cell = 0.05f;           // target mesh spacing across (m); above 0.1 the outlines and pegs are simplified too
+    float rowAspect = 1.9f;       // row spacing over column spacing: folds run down the cloth, so rows may be sparse
 };
 
 // Hangs one piece from the line's arc length s0 on, which runs along +u of the cloth. lineAt(s): the line's centre.

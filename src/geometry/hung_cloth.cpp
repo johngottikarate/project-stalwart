@@ -83,11 +83,16 @@ LaundryCloth HangPiece(MeshBuilder& b, const std::function<V3(float)>& lineAt, f
     auto roll = [&](uint32_t salt) { return ClHash(h.seed, 60u + salt); };
     const float w = h.w;
     Cut cut;
-    const int across = std::max(2, static_cast<int>(std::lround(w / h.cell)));
+    int across = std::max(2, static_cast<int>(std::lround(w / h.cell)));
+    if (h.cell > 0.1f && ClothPegs(w) > 1)
+    {   // few columns: one on each peg and one where the cloth sags lowest between two, or the scallops are lost
+        const int step = 2 * (static_cast<int>(ClothPegs(w)) - 1);
+        across = std::max(1, static_cast<int>(std::lround(static_cast<float>(across) / static_cast<float>(step)))) * step;
+    }
     float len = std::min(h.len, h.maxLen), back = 0.0f;   // back: what hangs behind the line on a piece thrown over it
     std::function<V3(float, float)> flat = [](float u, float v) { return V3{u, v, 0}; };   // where the cut lies when flat
     std::function<float(float, float)> depth = [](float, float) { return 0.0f; };   // sleeves and legs are tubes, off its plane
-    const auto rowsFor = [&](float l) { return std::max(3, static_cast<int>(std::lround(l / (h.cell * 1.9f)))); };
+    const auto rowsFor = [&](float l) { return std::max(h.cell > 0.1f ? 2 : 3, static_cast<int>(std::lround(l / (h.cell * h.rowAspect)))); };
 
     const bool plain = h.cell > 0.1f;   // across the yard: fewer outline points
     if (h.kind == Washing::Shirt)
