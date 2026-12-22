@@ -777,8 +777,18 @@ d1 rendered at `review/shading/sidebyside/windows/claude-d1/`). Task note: `hand
 5. The door is cleaner than the photo's: no stickers, no scorch marks, no dents.
 6. Flower stems keep the birch bark's dark dashes.
 
+### After the verdict on d5: the lamp disc on the doors (claude-1, 2026-12-21)
+The coordinator passed the parts, the door's shape and its chips; one blocker, a round disc with a ruled edge under the lamp.
+- **Cause:** `ApplyWetness` gave the door a rain film of 6.75 % coverage and mixed the film's roughness in by coverage from
+  the 0.05 default, so it came out at 0.061 (0.22 meant). That lobe is a flat disc that falls to a fifth in half a degree.
+- **Fix:** a door under a canopy gets no rain film, because no rain reaches it (`panelPos.y`, the rain shelter, which only the
+  door writes). Door paint roughness 0.55 -> 0.45, weathered enamel.
+- **Proof:** `claude-d5b/` door_close, door_1, intercom_close: a soft highlight without an edge. run_tests 27/27. The timings and
+  albedo figures above are from before this change and were not repeated.
+- The mixing by coverage itself is wrong for every wet surface: branch `specular/film-blend`.
+
 ### Restart point (doors)
-Waits for the coordinator's look verdict. Then balcony door 21, stairwell windows 32, canopy tops.
+Lands after ground snow and laundry: rebase, tests, then balcony door 21, stairwell windows 32, canopy tops.
 
 ## Ingenuity (doors and facade parts)
 - **Reuse:** the rusty_painted_metal scan and HeightBlend that rust the cars now rust every coated part of the facade, and
