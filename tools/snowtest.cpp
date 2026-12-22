@@ -349,6 +349,8 @@ int main()
             Check(clean(src), "SnowGround has no noise or AO term, and ApplySnow returns it before its own noise");
             Check(src.find("#define KERB_TOP -8.0 ") != std::string::npos && sw::geo::kKerbTop == -8.0f,
                   "the kerb top mark is the same number in the shader and the scene", "KERB_TOP != kKerbTop");
+            Check(src.find("#define BED_EARTH -9.0 ") != std::string::npos && sw::geo::kBedEarth == -9.0f,
+                  "the flower bed mark is the same number in the shader and the scene", "BED_EARTH != kBedEarth");
             Check(src.find("#define GROUND_STEP_FACE -7.0 ") != std::string::npos && sw::geo::kGroundStepFace == -7.0f,
                   "the ground step mark is the same number in the shader and the scene", "GROUND_STEP_FACE != kGroundStepFace");
             std::string m1 = src;

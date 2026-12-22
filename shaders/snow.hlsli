@@ -298,13 +298,16 @@ float SnowBank(PixelIn pin, inout Surface s)
     m.rough = lerp(a.rough, b.rough, worked);
     m.h = lerp(a.h, b.h, worked);
     // Grit: the road's spray and the foot, settling in the hollows first (low scan height).
+    float road = saturate(3.0 * spray);
+    foot *= road;   // no slush and no grit on the side away from the road
     float gritMask = saturate(0.55 * spray + 0.7 * foot + 0.25 * (n - 0.5));
     float grit = HeightBlend(m.h, 1.0 - m.h, gritMask, 3.0);
-    float lum = lerp(lerp(SNOW_ALB_BANK, SNOW_ALB_WORN, worked), SNOW_ALB_GRIT, grit);
+    // Away from the road a bank is the same snow as the ground it lies on; the plough's grey belongs to the road side.
+    float lum = lerp(lerp(lerp(SNOW_ALB_LEDGE, SNOW_ALB_BANK, road), SNOW_ALB_WORN, worked), SNOW_ALB_GRIT, grit);
     // Age: two or three weeks of soot from the district's heating settle on the exposed top as a grey film, uneven at
     // the metre scale (each load and each thaw-freeze differs), so the bank is never one even white.
     float age = SnowNoise(pin.wpos.x * 0.45 + 3.1, pin.wpos.z * 0.45 + pin.wpos.y * 0.3, 0x52u);
-    float soot = (0.05 + 0.2 * age) * lerp(0.5, 1.0, up);
+    float soot = (0.05 + 0.2 * age) * lerp(0.5, 1.0, up) * lerp(0.4, 1.0, road);
     lum *= 1.0 - soot;
     float3 tintCol = lerp(float3(0.97, 0.99, 1.02), float3(1.06, 1.0, 0.9), saturate(grit + 1.5 * soot));   // grit, soot: grey-brown
     s.albedo = saturate(m.alb * lum * tintCol);
@@ -412,6 +415,7 @@ float3 SnowPrints(float2 xz)
     return float3(clamp(slope, -1.2, 1.2), press);
 }
 
+#define BED_EARTH -9.0          // panelSize.x of a flower bed's earth: kBedEarth in the same header
 #define KERB_TOP -8.0           // panelSize.x of a kerb stone's top: kKerbTop in the same header
 #define GROUND_STEP_FACE -7.0   // panelSize.x of a ground step's face: kGroundStepFace in src/geometry/street_snow.h
 // lift: how high the pixel stands above the ground the snow lies on (a buried step's face), 0 on the ground itself.
@@ -426,6 +430,12 @@ float SnowGround(PixelIn pin, inout Surface s, float slope, float lift)
     float left = lerp(1.0, 0.4, packed) / (1.0 - 0.9 * packed);
     // The blade and the shovel pass beside a kerb. The 0.25 m map cannot hold a 0.15 m stone, so its top puts back what the
     // map took off for the paving round it; each stone keeps a little more or less.
+    if (pin.panelSize.x == BED_EARTH && pin.material == MAT_DIRT)   // nobody shovels or walks in it: only the paving round it
+    {
+        left = 1.0 / (1.0 - 0.9 * t.wear);
+        t.wear = 0.0;
+        packed = 0.0;
+    }
     if (pin.panelSize.x == KERB_TOP && pin.material == MAT_CONCRETE)
     {
         left = lerp(0.45, 0.9, pin.seed) / (1.0 - 0.9 * t.wear);
