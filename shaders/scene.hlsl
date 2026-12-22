@@ -143,7 +143,8 @@ float4 PSMain(VSOut i) : SV_Target
     float sunShadow = 1.0;
     if ((i.flags & VF_INDOOR) == 0u)
     {
-        ShadowCoord sc = MakeShadowCoord(i.wpos, Ng);
+        // cloth is thin: the lookup is for the face that looks at the sun (lighting.hlsli LitFace)
+        ShadowCoord sc = MakeShadowCoord(i.wpos, i.material == MAT_CLOTH ? LitFace(Ng, g.sunDir) : Ng);
         if (i.material == MAT_CLOTH)
             sc.dzduv = ShadowPlaneOf(Ng);   // folds: no triangle edges in the soft shadow
         sunShadow = SunShadow(sc, i.pos.xy);
@@ -320,9 +321,9 @@ float4 PSMain(VSOut i) : SV_Target
         if (g.debugView == DEBUG_ALBEDO)
             return float4(s.albedo, 1.0);
 
+        if (i.material == MAT_CLOTH && !s.indoor)
+            ClothThrough(pin, s, cloth);
         rad = ShadeLit(s, i.wpos, Ng, V, sunShadow, i.pos.xy);
-        if (cloth.through > 0.0 && !s.indoor)
-            rad += ClothThroughLight(pin, s, cloth, V, i.pos.xy);
         if (s.indoor && DebugKeepIndirect() && g.debugView != DEBUG_SPECULAR)
             rad += BakeIndoorAmbient(s.bake, s.albedo * (1.0 - s.metal), IndoorAmbient(s, pin, V));
 

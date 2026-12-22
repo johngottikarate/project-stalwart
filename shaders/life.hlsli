@@ -133,21 +133,12 @@ ClothOptics ShadeCloth(PixelIn pin, inout float3 albedo, inout float rough, inou
 }
 
 // The light that comes through: what falls on the far face, passed on by the fibres as diffuse light of the dye's
-// colour. The far face sees the sky and the lamps of the other side, so it is lit by the same ShadeLit, turned round.
-float3 ClothThroughLight(PixelIn pin, Surface s, ClothOptics c, float3 V, float2 pixel)
+// colour. ShadeLit adds it (Surface.through) in the same pass over the lamps. Call after snow and wetness.
+void ClothThrough(PixelIn pin, inout Surface s, ClothOptics c)
 {
-    Surface b = DefaultSurface();
-    b.albedo = s.albedo * c.through;
-    b.rough = 1.0;
-    b.f0 = 0.0;
-    b.sheen = 1e-5;      // selects the cloth lobe, which then adds nothing: the far face's gloss stays there
-    b.N = -s.N;
-    // Inside a loggia the far face looks at its walls. The baked bounce belongs to the near face.
-    b.occl = s.occl * ((pin.flags & VF_LOGGIA) != 0u ? 0.5 : 1.0);
-    b.bake = 0.0;
-    ShadowCoord sc = MakeShadowCoord(pin.wpos, -pin.Ng);
-    sc.dzduv = ShadowPlaneOf(pin.Ng);
-    return ShadeLit(b, pin.wpos, -pin.Ng, reflect(V, pin.Ng) , SunShadow(sc, pixel), pixel);
+    s.through = s.albedo * c.through;
+    // Inside a loggia the far face looks at its walls.
+    s.occlBack = s.occl * ((pin.flags & VF_LOGGIA) != 0u ? 0.5 : 1.0);
 }
 
 #endif

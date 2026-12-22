@@ -384,8 +384,9 @@ piece of cloth is and how it is dyed (compiled by HLSL and C++), and `shaders/li
   fades to its own average, because 4x MSAA cannot smooth an edge inside a triangle.
 - `ClothRug`: guls on madder red. With the rug's size it is centred and gets a lozenge border; without, the field runs on.
 - The cotton_jersey scan (set 20) gives the loops: normal, and shade around its own mean, so the dye sets the colour.
-- Washing is wetter toward the hem, per piece. Light passes through it: `ClothThroughLight` lights the far face with the
-  same `ShadeLit` turned round. This needed no new `Surface` field.
+- Washing is wetter toward the hem, per piece. Light passes through it: `ClothThrough` sets `Surface.through` and
+  `ShadeLit` adds the far face's diffuse light in the same loop over the lamps. A lamp or the sun lights one face only, so one
+  shadow lookup, for the face that looks at the light (`LitFace`), serves both. The first version called `ShadeLit` twice.
 - Cotton and pile no longer carry the glossy rain film that `ApplyWetness` puts on walls.
 - Courtyard cloth now says what it is (`ClothSeed`), so the rug on the carpet frame is a rug and the pole lines are cord.
 
@@ -502,7 +503,7 @@ sheet is ironed flat between its folds, with no creases from wringing; the rug's
   shader's code and shows each rule a planted mistake it must refuse. No cloth simulation runs: folds, sag and
   narrowing all follow from one number, the slack, and a test measures that no row stretches. The dark triangles were
   traced by rendering four shaders that differ in one switch, not by argument. A sheet glows with what lies behind it because its
-  far face is lit by the same `ShadeLit`. For lamps, the approach was to measure before building. The 50× figure came from reading the light
+  far face is lit in the same `ShadeLit`. For lamps, the approach was to measure before building. The 50× figure came from reading the light
   contract, not from tuning. The fix is one multiplication by a value that already existed. In the specular view
   from one bulb, clipped arm and stem pixels went from 506 to 0, and from the second angle from 623 to 84. Every
   remaining pixel is a true mirror glint of a clipped bulb. Street-lamp reflections on wet paving are byte-identical,

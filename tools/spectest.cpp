@@ -790,8 +790,11 @@ void CheckClothShader(std::string_view life, std::string_view scene)
           life.find("ClothWeave(d,") != std::string_view::npos && life.find("ClothRug(pin.seed,") != std::string_view::npos,
           "cloth: the shader takes kinds, weave and rug from cloth_shared.h");
     Check(scene.find("cloth=ShadeCloth(pin,albedo,rough,N);") != std::string_view::npos &&
-          scene.find("rad+=ClothThroughLight(pin,s,cloth,V,i.pos.xy);") != std::string_view::npos,
-          "cloth: the scene pass shades cloth and adds the light through it");
+          scene.find("ClothThrough(pin,s,cloth);rad=ShadeLit(s,i.wpos,Ng,V,sunShadow,i.pos.xy);") != std::string_view::npos,
+          "cloth: the scene pass shades cloth and hands the light through it to ShadeLit");
+    Check(life.find("ShadeLit(") == std::string_view::npos, "cloth: no second ShadeLit for the far face");
+    Check(scene.find("MakeShadowCoord(i.wpos,i.material==MAT_CLOTH?LitFace(Ng,g.sunDir):Ng)") != std::string_view::npos,
+          "cloth: the sun lookup is for the face that looks at the sun");
 }
 
 int main(int argc, char** argv)
