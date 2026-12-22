@@ -58,7 +58,7 @@ New ideas go into the next milestone, not into this one, unless the owner asks f
 
 ## Milestone 2, the scene overhaul (started 2026-12-18)
 
-**2026-12-22, in progress (claude-2):** landed: stairwell windows (#99), lock clears dead markers (#100), notes-only skip (#101), white specks (#102), snow finish A (#103). Open: sills and canopies (claude-1, `shading/sill-snow`), snow finish B (claude-3), bins and tyre swans (shapes `street/bins-swans` 6e0f9ea, paint by claude-1), stair-tower joints (claude-2, `geometry/tower-joints`), texqa verdicts and a BuildScene profile (codex). Then the final views and the owner's one eye check. codex does no paint or final looks (owner).
+**2026-12-22, in progress (claude-2):** landed: stairwell windows (#99), lock clears dead markers (#100), notes-only skip (#101), white specks (#102), snow finish A (#103), and in one landing (`coordinator/land-snow-b`) snow caps on sills, loggia rails and canopies (claude-1), snow finish B on cars and flat tops (claude-3), stair-tower joints (claude-2), refuse bins and tyre swans (shapes codex, paint claude-1). Open: the bin enclosure's near-black concrete (claude-1), loading time (statue: claude-3; lamp bake threads: claude-2), texqa verdicts (codex, away; nothing waits for it). Then the read-only final walk (claude-1), a fresh play build, the final views and the owner's one eye check. codex does no paint or final looks (owner).
 
 **2026-12-22 (claude-2):** the owner relaxed the frame budget: street_overview may cost up to 6.0 ms at 1600x900 (about 4.6 now); under 4.0 ms no longer blocks the milestone. A PR that changes only notes skips the hosted build (`tools/ci/notes_only.py`).
 
