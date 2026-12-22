@@ -895,40 +895,46 @@ Waits for the look verdict; rebase on main once the balcony door is merged. Next
   thickest in the middle, blunt right at the sill's edge, thinner toward the jambs; a much thicker load on the canopy. Scaled against a
   window of about 1.4 m the caps read as roughly 10 to 15 cm (estimate, one distant photo); the task asked for 3 to 8 cm.
 - The wind and the four causes: `roof_shared.h` (sources there).
-- **Estimated:** the constants in `LedgeSnowDepth` and the crown's limit of three quarters of the ledge's depth.
+- **Estimated:** the constants in `LedgeSnowDepth` and the crown's limit of 0.8 of the ledge's depth.
 
 ### What changed
-- `BuildLedgeCap` (block_roof): one rounded cap of real geometry for a sill, a rail (round on both sides) and a canopy; 12 triangles on the
+- `BuildLedgeCap` (block_roof): one rounded cap of real geometry for a sill, a rail (round on both sides) and a canopy; 16 triangles on the
   far block's sills and rails, about 80 on the main block's sills.
-- `LedgeSnowDepth`: the roof's causes on a ledge. By that formula a crown is about 8 cm on a cold windward sill low down, 7 near the roof, 4 over a warm
-  lit room, 2 in the lee and nothing in the lee over warmth. A rail under its slab gets only the slanting fall.
+- `LedgeSnowDepth`: the roof's causes on a ledge. The depths it gives are under round c5. A rail under its slab gets only the slanting fall.
 - The facade pass places the caps last, on what the residents left free: none under a flower box or on a glazed or used rail; half a sill
-  swept where a sash was opened (22 % of flats' windows) or washing hangs. 639 caps, 122 of them broken.
+  swept where a sash was opened or washing hangs.
 - `streettest` skips the caps (`panelSize` > 0) when it looks for street banks.
 
-### Budgets (target | measured), main 3941a76
-- Triangles: + 40,000 | +26,738 opaque.
-- GPU 1600x900 (steadyab, 16 rounds, round c4): street_overview +0.045 (noise 0.249), sill_yard +0.033 (noise 0.193).
-  Target + 0.05 ms in street_overview. Round c3 with 24 rounds: +0.013 (noise 0.210); its first 5 rounds had read +0.100.
-- BuildScene: + 0.2 s | no measurable change (round c3, medians of 5 pairs, 9.80 -> 9.72 s; not repeated for c4, 1,394 triangles more).
-- run_tests 28/28, 0 warnings. rooftest: no cap floats, pierces the sash plane or passes the ledge; a swept span is bare; depth
+### Round c5 (coordinator's decision: deeper, and uneven between neighbours)
+- About one flat in three is tight and its sill cold; most leak a little, some a lot; a lit room thins the snow further. The spread between
+  neighbours comes from that. A sill in its opening catches drift from the wind (`nook`), an open rail does not.
+- Crowns by formula, in the middle of a sill, windward: 13.3 cm cold low down, 10.5 near the roof, 8.4 over an ordinary flat, 3.1 over a lit room;
+  in the lee 2.2 cold and 1.1 over an ordinary flat.
+- Sill caps are domed, slumped against the sash and bulge up to 1.4 cm past the drip edge with an underside. Canopy edges wander about 5 cm
+  and have lost one or two bites. The test found the first version of the lip facing the wrong way before any render.
+
+### Budgets (target | measured), round c5 against coordinator/land-snow-a 65b2b56
+- Triangles: + 40,000 | +28,420 opaque (1,579,904 -> 1,608,324); 556 caps on sills and rails, 106 broken.
+- GPU 1600x900 (steadyab, 5 rounds): street_overview +0.040 ms (4.937 in all; noise 0.389), street_entry +0.051 (0.112), sill_yard
+  +0.037 (0.258): all within noise.
+- BuildScene, 3 runs each: 9.72, 9.57, 9.89 s with caps; 9.66, 9.62 s and one cold first run (16.83 s) without: no measurable change.
+- run_tests 28/28, 0 warnings. rooftest: no cap floats, pierces the sash plane or passes its allowed edge; a swept span is bare; depth
   follows the causes; each with a mutation that must fail. It tests caps on ledges of the scene's sizes, not every cap in the built scene.
 
-### Look (rounds c1 to c4 of 5, `review/shading/sidebyside/windows/claude-c1` .. `c4`; beside the photo: `review/windows/c4/sheet_yard.png`)
+### Look (5 of 5 rounds, `review/shading/sidebyside/windows/claude-c1` .. `c5`; beside the photo: `review/windows/c5/sheet_yard.png`)
 Giveaways left:
-1. From the yard the caps are thin pale lines, not the photo's mounds. Rounds c3 and c4 changed the shape and it hardly mattered: at 24 m
-   the asked depth is a few pixels.
-2. The canopies' snow repeats the scan's dark twig marks.
-3. The caps' right ends face away from the light and look dark.
+1. From the yard the caps are still thinner than the photo's mounds, though neighbours now differ.
+2. Where a sill was swept, the cap ends in a clean slope, and a small wedge can be left at the jamb (`sill_close`).
+3. The canopies' snow repeats the scan's dark twig marks.
 
 ### Restart point (sill snow)
-Waits for the look verdict and a decision on the depth.
+Waits for the coordinator to land c4 or c5; no further round.
 
 ## Ingenuity (sill snow)
 - **Reuse:** the roof's causes and wind now also set the snow on every ledge, and one builder makes sills, rails and canopies. The washing
   lines of the facade pass decide which sills were swept.
 - **Shortcut:** the caps are fixed when the scene is built, from `[weather] snow`. It breaks if the snow amount ever changes at run time: the
-  shader's snow would follow and the caps would not. The far block's 12-triangle caps look angular if one walks up to them.
+  shader's snow would follow and the caps would not. The far block's 16-triangle caps look angular if one walks up to them.
 - **How did they:** nobody made these; the wind loads the windward sills, the wall shades the lee ones, a leaky window melts its own, and
   whoever opens a sash sweeps half. Each of those is a cause in the code; only how leaky a window is, and which flats aired, is drawn at random.
 
