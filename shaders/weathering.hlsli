@@ -44,19 +44,6 @@ WALL_FN float PanelScanContrast(uint set)
 #define PANEL_SIDE_SHIFT float2(0.6364f, 0.5f)   // the right half's shift, in scan sizes, right and up
 #define PANEL_UP_SHIFT   float2(0.0f, 0.7273f)   // the upper half's; the upper right quarter gets both
 
-// Smooth noise (-1..1) on a ring of `knots`, one turn per scan size: at + PANEL_SKIN_M gives the same value.
-WALL_FN float PanelRing(float at, uint knots, uint key)
-{
-    float t = at / PANEL_SKIN_M;
-    t = (t - TexFloor(t)) * float(knots);
-    uint k = uint(t) % knots;
-    float f = t - TexFloor(t);
-    f = f * f * (3.0f - 2.0f * f);
-    float a = float(TexHash(key + k) & 1023u);
-    float b = float(TexHash(key + (k + 1u) % knots) & 1023u);
-    return (a + (b - a) * f) / 511.5f - 1.0f;
-}
-
 // Where a seam lies across an extent (the panel's width or height), `along` metres down its length. Each panel has its own
 // place for it and it wanders widely, so cracks do not all end on one level. Two rules bound it (albedotest checks both):
 // a scan size either way must cross it, and it repeats every scan size along itself, or a step sideways could change
@@ -65,9 +52,14 @@ WALL_FN float PanelSeam(float extent, float along, float seed, uint axis)
 {
     float room = PANEL_SKIN_M - PANEL_SEAM_M - 0.5f * extent;
     room = room < 0.0f ? 0.0f : (room > 0.68f ? 0.68f : room);
+    // One hash per seam: 8 bits for the panel's own place, 8 for the phase of each wave. Whole waves per scan size.
     uint key = TexHash(TexAsUint(seed) ^ (0x5ea30000u + axis));
-    float own = float(key & 1023u) / 511.5f - 1.0f;
-    return 0.5f * extent + room * (0.36f * own + 0.50f * PanelRing(along, 5u, key) + 0.12f * PanelRing(along, 19u, key ^ 0x77u));
+    float own = float(key & 255u) / 127.5f - 1.0f;
+    float turn = 6.2831853f / PANEL_SKIN_M * along, phase = 6.2831853f / 256.0f;
+    float wander = 0.50f * sin(2.0f * turn + phase * float((key >> 8u) & 255u)) +
+                   0.32f * sin(5.0f * turn + phase * float((key >> 16u) & 255u)) +
+                   0.18f * sin(11.0f * turn + phase * float(key >> 24u));
+    return 0.5f * extent + room * (0.36f * own + 0.62f * wander);
 }
 
 // Shares (0..1) of the right half (x) and the upper half (y) at u, v metres from the panel's lower left corner.
@@ -276,19 +268,6 @@ PanelLayer SamplePanelLayer(ScanFrame frame, float2 skinUv, float2 sdx, float2 s
     return l;
 }
 
-PanelLayer BlendPanelLayer(PanelLayer a, PanelLayer b, float share)
-{
-    // The higher skin wins a little, which roughens the seam; the rest is a fade, so a crack thins out instead of stopping.
-    float w = HeightBlend(a.skinH, b.skinH, share, 0.8);
-    a.skin = lerp(a.skin, b.skin, w);
-    a.agg = lerp(a.agg, b.agg, w);
-    a.skinH = lerp(a.skinH, b.skinH, w);
-    a.aggH = lerp(a.aggH, b.aggH, w);
-    a.skinN = lerp(a.skinN, b.skinN, w);
-    a.aggN = lerp(a.aggN, b.aggN, w);
-    return a;
-}
-
 void ShadePanelScan(inout PixelIn pin, uint set, float tileMeters, out float3 alb, out float3 normal, out float3 arm)
 {
     float across = dot(pin.wpos, pin.T) - pin.panelPos.x;
@@ -342,23 +321,31 @@ void ShadePanelScan(inout PixelIn pin, uint set, float tileMeters, out float3 al
         float2 aggUv = ScanApply(frame, surfaceUv * (2.71 / 1.4) + own.yx);
         float2 sdx = uvDx * (2.71 / PANEL_SKIN_M), sdy = uvDy * (2.71 / PANEL_SKIN_M);
         float2 adx = uvDx * (2.71 / 1.4), ady = uvDy * (2.71 / 1.4);
-        // One fetch of each scan inside a quarter, two on a seam, four only where the seams cross (behind the window
-        // on most panels).
+        // One loop pass inside a quarter, two on a seam, four only where the seams cross (behind the window on most
+        // panels). Each crop's share grows with its own relief, which roughens the seam; the rest is a fade, so a crack
+        // thins out instead of stopping.
         float2 halves = PanelHalves(pin.panelPos.x, pin.panelPos.y, pin.panelSize.x, pin.panelSize.y, pin.seed);
         float2 side = ScanShift(frame, PANEL_SIDE_SHIFT), up = ScanShift(frame, PANEL_UP_SHIFT);
-        float2 at = (halves.x >= 1.0 ? side : 0.0) + (halves.y >= 1.0 ? up : 0.0);
-        bool crossX = halves.x > 0.0 && halves.x < 1.0, crossY = halves.y > 0.0 && halves.y < 1.0;
-        PanelLayer lay = SamplePanelLayer(frame, skinUv + at, sdx, sdy, aggUv + at.yx, adx, ady);
-        [branch] if (crossX)
-            lay = BlendPanelLayer(lay, SamplePanelLayer(frame, skinUv + at + side, sdx, sdy, aggUv + (at + side).yx, adx, ady), halves.x);
-        [branch] if (crossY)
+        PanelLayer lay = (PanelLayer)0;
+        float total = 0.0;
+        [loop] for (uint crop = 0u; crop < 4u; ++crop)
         {
-            at += up;
-            PanelLayer upper = SamplePanelLayer(frame, skinUv + at, sdx, sdy, aggUv + at.yx, adx, ady);
-            [branch] if (crossX)
-                upper = BlendPanelLayer(upper, SamplePanelLayer(frame, skinUv + at + side, sdx, sdy, aggUv + (at + side).yx, adx, ady), halves.x);
-            lay = BlendPanelLayer(lay, upper, halves.y);
+            float right = float(crop & 1u), upper = float(crop >> 1u);
+            float share = lerp(1.0 - halves.x, halves.x, right) * lerp(1.0 - halves.y, halves.y, upper);
+            [branch] if (share <= 0.0) continue;
+            float2 at = right * side + upper * up;
+            PanelLayer one = SamplePanelLayer(frame, skinUv + at, sdx, sdy, aggUv + at.yx, adx, ady);
+            share *= exp2(4.0 * one.skinH);
+            lay.skin += share * one.skin;
+            lay.agg += share * one.agg;
+            lay.skinN += share * one.skinN;
+            lay.aggN += share * one.aggN;
+            lay.skinH += share * one.skinH;
+            lay.aggH += share * one.aggH;
+            total += share;
         }
+        float each = 1.0 / total;
+        lay.skin *= each; lay.agg *= each; lay.skinN *= each; lay.aggN *= each; lay.skinH *= each; lay.aggH *= each;
         float3 skin = lay.skin, agg = lay.agg, skinN = lay.skinN, aggN = lay.aggN;
         float skinH = lay.skinH, aggH = lay.aggH;
         float3 skinMean = TexSetMap(TEXSET_CONCRETE_006, TEXMAP_ALBEDO).SampleLevel(sWrap, skinUv, 16.0).rgb;
