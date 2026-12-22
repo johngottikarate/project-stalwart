@@ -228,7 +228,10 @@ void SnowGlints(PixelIn pin, inout Surface s, float3 N, float weight)
             bestN = normalize(N + pin.T * tx + pin.B * ty);
         }
     }
-    best *= weight;
+    // A facet covers the pixel by its projected area. One turned edge-on or away is not seen: as a mirror at full Fresnel it
+    // hid the snow under it and showed the dark wall, a black speck.
+    float3 V = normalize(g.cameraPos - pin.wpos);
+    best *= weight * saturate(dot(bestN, V) / max(dot(N, V), 1e-3));
     if (best > s.coat)
     {
         s.coat = best;
