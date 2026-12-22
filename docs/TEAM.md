@@ -98,3 +98,4 @@ Newest last. One line per finished task: date (CT) · account · role or track �
 - 2026-12-21 10:45 PM CT · claude-2 · docs · stopping point: agents stopped and saved, play build de6293b handed to the owner, open work in order · `HANDOFF.md`
 - 2026-12-22 6:55 AM CT · claude-2 · tools · the GPU lock clears a marker whose program is confirmed gone; selftest covers a live writer, a drawing scene and a changed marker · `HANDOFF.md`
 - 2026-12-22 6:40 AM CT · claude-1 · geometry, shading · stairwell windows as two plain brown sashes, 16 triangles fewer · `docs/agent-reports/shading.md`
+- 2026-12-22 7:30 AM CT · claude-2 · specular · white specks: a lamp behind a face no longer lights its bumps; seven new spectest checks · `docs/agent-reports/specular.md`
