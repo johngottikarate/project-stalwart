@@ -2,6 +2,9 @@
 
 ## Restart point
 
+**Cloth (2026-12-21): look passed at r3, on `specular/cloth`, not pushed.** Open: the GPU and `BuildScene` timing, see
+"Cloth: washing, lines, rugs, refuse", "Rounds and checks".
+
 **Mirrored puddles, specular half (2026-12-18):** committed locally on `specular/ppr-tags` (`../stalwart-ppr-tags`), not
 pushed. It is waiting for the coordinator's 21-view byte-identical render. The section "Mirrored puddles: HDR alpha tags"
 below has the DXIL diff and the checks. The engine's resolve uses `StillWaterSky(V)` from `weathering.hlsli`.
@@ -440,11 +443,18 @@ Wooden pegs; loggia racks and pole lines are 4 to 5 mm cord instead of 12 to 16 
 | r2 | not yet: dark triangles, straight-cut outlines | `ShadowPlaneOf`, curved sleeves, legs and socks |
 | r3 | **look pass** (2026-12-21) | collar corners rounded afterwards, seen in a CPU preview only |
 
-Renders are in `review/cloth/r1` to `r3` and `sidebyside` of the shared checkout, not committed. The one laundry reference
-photo set is on Commons; the photo on disk (`tomsk_panel_khrushchyovka.jpg`) shows no washing, so no side-by-side with a
+Renders are in `review/cloth/r1` to `r3` and `sidebyside` of the shared checkout, not committed. The laundry photos
+were read on their Commons pages and not saved; the photo on disk (`tomsk_panel_khrushchyovka.jpg`) shows no washing, so no side-by-side with a
 photo exists.
 
-NUMBERS
+On `origin/main` 9ccb920 (2026-12-21):
+
+- `run_tests` 27/27; `geomtest` 0 hard failures; `spectest` 135 checks, each cloth rule with a planted mistake it refuses.
+- Whole scene 1,459,700 triangles against 1,400,142 on main: **+59,558** (limit +60,000), with yard, loggia cords and pegs.
+  Only 442 are left, so more detail has to come from pieces that are far away. Mesh buffers grow by 7.0 MB.
+- Rows keep their length: mean error 0.55 %, worst 3.4 %. 330 pieces, 640 pegs, 40 pieces thrown over the line.
+- **Pending:** GPU cost (target main + 0.05 ms) and `BuildScene` (target + 0.15 s). No valid number exists yet; the run is
+  queued (`review/cloth/timing.sh`, log `timing2.log`) and waits until the GPU is free.
 
 **What still gives it away:** cloth does not move in the wind; a shirt has no buttons, placket or cuffs, and is one layer; every
 sheet is ironed flat between its folds, with no creases from wringing; the rug's guls are cleaner than a real worn rug's.
