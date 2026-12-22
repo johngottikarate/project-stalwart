@@ -302,13 +302,15 @@ private:
 
     // Frame member parallel to the facade (back face omitted). keep: which side faces to emit (SIDE_*); a side
     // that butts against the reveal or a neighbouring member is never seen, so joinery keeps only its open edges.
-    enum : uint32_t { SIDE_L = 1, SIDE_R = 2, SIDE_B = 4, SIDE_T = 8, SIDE_ALL = 15 };
+    enum : uint32_t { SIDE_L = 1, SIDE_R = 2, SIDE_B = 4, SIDE_T = 8, SIDE_ALL = 15,
+                    SIDE_IN = 16 };   // the face toward the room: only modelled rooms ever show it
+    float barCell_ = 1.6f;   // Bar's largest AO cell (m); a balcony door's bars run from the floor's dark corner, so finer
     void Bar(const Wall& w, float u0, float v0, float u1, float v1, float d0, float d1, uint32_t keep = SIDE_ALL)
     {
         if (u1 - u0 < 1e-4f || v1 - v0 < 1e-4f) return;
         float mc = b_.maxCell;
-        b_.maxCell = 1.6f; // thin joinery does not need fine AO cells
-        uint32_t skip = FaceBitOf(-w.N);
+        b_.maxCell = barCell_; // thin joinery does not need fine AO cells
+        uint32_t skip = (keep & SIDE_IN) ? 0u : FaceBitOf(-w.N);
         if (!(keep & SIDE_L)) skip |= FaceBitOf(-w.R);
         if (!(keep & SIDE_R)) skip |= FaceBitOf(w.R);
         if (!(keep & SIDE_B)) skip |= FaceBitOf(-kUp);
@@ -349,6 +351,27 @@ private:
         b_.flags = f;
     }
 
+    // A sash ring of stiles inside [a0,a1]x[b0,b1] (front f0, back f1), its beads, and the glass at depth g.
+    // Only the open edges are emitted; `proud` keeps the outer edges too (the fortochka stands 4 mm out). `foot` is
+    // the height of the bottom rail when it is not a stile's width (a balcony door's middle rail).
+    void GlazedLeaf(const Wall& w, float a0, float b0, float a1, float b1, float f0, float f1, float g, float stile,
+                    bool proud, uint32_t glassFlags, float foot = 0.0f, uint32_t in = 0u)
+    {
+        const float bw = 0.010f, bz = 0.015f;   // bead face and depth
+        const float low = foot > 0.0f ? foot : stile;
+        const uint32_t o = proud ? SIDE_ALL : 0u;
+        Bar(w, a0, b0, a0 + stile, b1, f0, f1, SIDE_R | (o & SIDE_L) | (o & (SIDE_B | SIDE_T)) | in);
+        Bar(w, a1 - stile, b0, a1, b1, f0, f1, SIDE_L | (o & SIDE_R) | (o & (SIDE_B | SIDE_T)) | in);
+        Bar(w, a0 + stile, b0, a1 - stile, b0 + low, f0, f1, SIDE_T | (o & SIDE_B) | (foot > 0.0f ? SIDE_B : 0u) | in);
+        Bar(w, a0 + stile, b1 - stile, a1 - stile, b1, f0, f1, SIDE_B | (o & SIDE_T) | in);
+        const float i0 = a0 + stile, i1 = a1 - stile, j0 = b0 + low, j1 = b1 - stile;
+        Bar(w, i0, j0, i0 + bw, j1, g - bz, g, SIDE_R);
+        Bar(w, i1 - bw, j0, i1, j1, g - bz, g, SIDE_L);
+        Bar(w, i0 + bw, j0, i1 - bw, j0 + bw, g - bz, g, SIDE_T);
+        Bar(w, i0 + bw, j1 - bw, i1 - bw, j1, g - bz, g, SIDE_B);
+        Pane(w, i0 + bw, j0 + bw, i1 - bw, j1 - bw, g, glassFlags, false);
+    }
+
     // Painted wooden window with paired sashes (GOST 11214-86, type S, drawing 12): a 94 mm deep box of 55 mm
     // face, a centre mullion, and on each side a 42 mm sash stepped 14 mm behind the box face, its glass held
     // by 15 x 10 mm beads. The inner sash and pane sit 45 mm further in; ShadeGlass traces them (GlassInnerSash),
@@ -363,7 +386,7 @@ private:
         b_.seed = JoinerySeed(key);
         const float bf = 0.055f, bd = 0.094f, mw = 0.0275f;          // box face, box depth, half mullion
         const float sw = 0.048f, s0 = dF + 0.014f, s1 = s0 + 0.042f;  // sash stile face, sash front/back
-        const float gz = s0 + 0.022f, bw = 0.010f, bz = 0.015f;        // glass plane, bead face, bead depth
+        const float gz = s0 + 0.022f;                                  // glass plane
         const float inner = 0.045f;                                    // inner sash/pane behind the outer
         Bar(w, o.u0, o.v0, o.u0 + bf, o.v1, dF, dF + bd, SIDE_R);
         Bar(w, o.u1 - bf, o.v0, o.u1, o.v1, dF, dF + bd, SIDE_L);
@@ -374,22 +397,6 @@ private:
         const bool hasVent = (o.v1 - o.v0) > 1.0f;
         const int ventSide = H(key, 7) < 0.5f ? 0 : 1;
         uint32_t gf = fl.glassFlags | extraFlags;   // the inner layer adds VF_INNER_PANE
-        // A sash ring of stiles inside [a0,a1]x[b0,b1] (front f0, back f1), its beads, and the glass at depth g.
-        // Only the open edges are emitted; `proud` keeps the outer edges too (the fortochka stands 4 mm out).
-        auto glazed = [&](float a0, float b0, float a1, float b1, float f0, float f1, float g, float stile, bool proud)
-        {
-            const uint32_t o = proud ? SIDE_ALL : 0u;
-            Bar(w, a0, b0, a0 + stile, b1, f0, f1, SIDE_R | (o & SIDE_L) | (o & (SIDE_B | SIDE_T)));
-            Bar(w, a1 - stile, b0, a1, b1, f0, f1, SIDE_L | (o & SIDE_R) | (o & (SIDE_B | SIDE_T)));
-            Bar(w, a0 + stile, b0, a1 - stile, b0 + stile, f0, f1, SIDE_T | (o & SIDE_B));
-            Bar(w, a0 + stile, b1 - stile, a1 - stile, b1, f0, f1, SIDE_B | (o & SIDE_T));
-            const float i0 = a0 + stile, i1 = a1 - stile, j0 = b0 + stile, j1 = b1 - stile;
-            Bar(w, i0, j0, i0 + bw, j1, g - bz, g, SIDE_R);
-            Bar(w, i1 - bw, j0, i1, j1, g - bz, g, SIDE_L);
-            Bar(w, i0 + bw, j0, i1 - bw, j0 + bw, g - bz, g, SIDE_T);
-            Bar(w, i0 + bw, j1 - bw, i1 - bw, j1, g - bz, g, SIDE_B);
-            Pane(w, i0 + bw, j0 + bw, i1 - bw, j1 - bw, g, gf, false);
-        };
         const bool modelled = (fl.glassFlags & VF_REAL_INTERIOR) != 0u;
         for (int layer = 0; layer < (modelled ? 2 : 1); ++layer)
         {
@@ -405,14 +412,14 @@ private:
                     // The sash is split by a transom rail (the lower ring's top stile); the fortochka is its own
                     // small sash above it, 4 mm proud of the sash.
                     const float ventH = 0.42f, tr = b1 - sw - ventH;
-                    glazed(a0, b0, a1, tr, s0 + dz, s1 + dz, gz + dz, sw, false);
+                    GlazedLeaf(w, a0, b0, a1, tr, s0 + dz, s1 + dz, gz + dz, sw, false, gf);
                     Bar(w, a0, tr, a0 + sw, b1, s0 + dz, s1 + dz, SIDE_R);
                     Bar(w, a1 - sw, tr, a1, b1, s0 + dz, s1 + dz, SIDE_L);
                     Bar(w, a0 + sw, b1 - sw, a1 - sw, b1, s0 + dz, s1 + dz, SIDE_B);
-                    glazed(a0 + sw, tr, a1 - sw, b1 - sw, s0 - 0.004f + dz, s0 + 0.036f + dz, gz - 0.002f + dz, 0.036f, true);
+                    GlazedLeaf(w, a0 + sw, tr, a1 - sw, b1 - sw, s0 - 0.004f + dz, s0 + 0.036f + dz, gz - 0.002f + dz, 0.036f, true, gf);
                 }
                 else
-                    glazed(a0, b0, a1, b1, s0 + dz, s1 + dz, gz + dz, sw, false);
+                    GlazedLeaf(w, a0, b0, a1, b1, s0 + dz, s1 + dz, gz + dz, sw, false, gf);
             }
         }
     }
@@ -510,21 +517,108 @@ private:
         for (size_t i : rim) vs[i].panelPos.y = 2.0f;
     }
 
-    // Balcony door: frame, solid lower panel, glazed upper part.
-    void DoorJoinery(const Wall& w, const UVRect& o, float dF, const Flat& fl, uint32_t extraFlags)
+    // Balcony door of the paired-leaf type (GOST 11214-86, BS 22-7,5; review notes in docs/agent-reports/shading.md): the
+    // window's box, 42 mm leaf, beads and inner pane, its glass 1300 mm high (appendix 4), and below it wooden cladding
+    // set back into the leaf's rebates and held by beads (cl. 2.14). `rect` maps the paint's wear to the door's own
+    // opening; the panes keep the window's, which places the room behind them. The rails' heights, the threshold and
+    // the board width are estimates: the standard gives them only in drawings.
+    void DoorJoinery(const Wall& w, const UVRect& o, float dF, const Flat& fl, uint64_t key, const PanelMap& rect,
+                     uint32_t extraFlags)
     {
+        const PanelMap* room = b_.panel;
         b_.facade = false;
         b_.material = MAT_FRAME;
         b_.flags = extraFlags;
-        b_.seed = fl.seed;
-        const float ft = 0.06f, fd = 0.07f;
-        Bar(w, o.u0, o.v0, o.u0 + ft, o.v1, dF, dF + fd);
-        Bar(w, o.u1 - ft, o.v0, o.u1, o.v1, dF, dF + fd);
-        Bar(w, o.u0 + ft, o.v1 - ft, o.u1 - ft, o.v1, dF, dF + fd);
-        float rail = o.v0 + 0.9f;
-        Bar(w, o.u0 + ft, rail, o.u1 - ft, rail + 0.07f, dF, dF + fd);
-        b_.Rect(At(w, o.u0 + ft, o.v0, dF + 0.03f), At(w, o.u1 - ft, rail, dF + 0.03f), w.N); // solid leaf panel
-        Pane(w, o.u0 + ft, rail + 0.07f, o.u1 - ft, o.v1 - ft, dF + 0.035f, fl.glassFlags | extraFlags, false);
+        b_.seed = JoinerySeed(key);                                    // one flat's window and door were painted together
+        const float bf = 0.055f, bd = 0.094f, sw = 0.048f;             // box face and depth, stile face (as the window)
+        const float s0 = dF + 0.014f, s1 = s0 + 0.042f, gz = s0 + 0.022f, inner = 0.045f;
+        const float a0 = o.u0 + bf, a1 = o.u1 - bf, b1 = o.v1 - bf;
+        const float b0 = o.v0 + BALCONY_DOOR_THRESHOLD, foot = o.v0 + BALCONY_DOOR_FOOT, mid = o.v0 + BALCONY_DOOR_RAIL;
+        const float midH = 0.07f;
+        b_.panel = &rect;
+        const float cell = barCell_;
+        const size_t door0 = b_.mesh().vertices.size();
+        if (isMain_) barCell_ = 0.45f;
+        const bool modelled = (fl.glassFlags & VF_REAL_INTERIOR) != 0u;
+        const uint32_t in = modelled ? SIDE_IN : 0u;                   // seen from the room, and it stops the room's lamp
+        Bar(w, o.u0, o.v0, a0, o.v1, dF, dF + bd, SIDE_R | in);
+        Bar(w, a1, o.v0, o.u1, o.v1, dF, dF + bd, SIDE_L | in);
+        Bar(w, a0, b1, a1, o.v1, dF, dF + bd, SIDE_B | in);
+        // The threshold board also closes the reveal's floor in front of the box.
+        Bar(w, o.u0, o.v0, o.u1, b0, dF - 0.04f, dF + bd, SIDE_T | in);
+        // Solid part: stiles, bottom rail, cladding boards with V joints 12 mm behind the leaf's face, beads around them.
+        Bar(w, a0, b0, a0 + sw, mid, s0, s1, SIDE_R);
+        Bar(w, a1 - sw, b0, a1, mid, s0, s1, SIDE_L);
+        Bar(w, a0 + sw, b0, a1 - sw, foot, s0, s1, SIDE_T);
+        const float i0 = a0 + sw, i1 = a1 - sw, bw = 0.010f, face = s0 + 0.012f, joint = 0.004f;
+        Bar(w, i0, foot, i0 + bw, mid, s0 + 0.003f, face, SIDE_R);
+        Bar(w, i1 - bw, foot, i1, mid, s0 + 0.003f, face, SIDE_L);
+        Bar(w, i0 + bw, foot, i1 - bw, foot + bw, s0 + 0.003f, face, SIDE_T);
+        Bar(w, i0 + bw, mid - bw, i1 - bw, mid, s0 + 0.003f, face, SIDE_B);
+        const float p0 = i0 + bw, p1 = i1 - bw, q0 = foot + bw, q1 = mid - bw;
+        const int boards = BALCONY_DOOR_BOARDS;
+        // A sheet framed by proud bars. Its corners lie in the bars' dark angles, so the baked light is also taken a
+        // few centimetres in; four corners alone would carry the darkest spots over the whole sheet.
+        auto Sheet = [&](float l, float r, float lo, float hi, float d, V3 n, bool cutL, bool cutR) {
+            const float us[4] = {l, cutL ? l + 0.03f : l, cutR ? r - 0.03f : r, r}, vsn[4] = {lo, lo + 0.03f, hi - 0.03f, hi};
+            for (int j = 0; j < 3; ++j)
+                for (int i = 0; i < 3; ++i)
+                    if (us[i + 1] - us[i] > 1e-4f) b_.Rect(At(w, us[i], vsn[j], d), At(w, us[i + 1], vsn[j + 1], d), n);
+        };
+        const float bwid = (p1 - p0) / static_cast<float>(boards);
+        // The far block's doors are never nearer than its yard: one sheet there, its joints drawn by ShadeFrame alone.
+        if (!isMain_) Sheet(p0, p1, q0, q1, face, w.N, false, false);
+        for (int k = 0; k < (isMain_ ? boards : 0); ++k)
+        {
+            const float l = p0 + bwid * static_cast<float>(k), r = l + bwid;
+            const float cl = k > 0 ? l + joint : l, cr = k + 1 < boards ? r - joint : r;
+            const size_t plank = b_.mesh().vertices.size();
+            Sheet(cl, cr, q0, q1, face, w.N, k == 0, k + 1 == boards);
+            if (k > 0)
+                b_.Quad(At(w, l, q0, face + joint), At(w, cl, q0, face), At(w, cl, q1, face), At(w, l, q1, face + joint), w.N - w.R);
+            if (k + 1 < boards)
+                b_.Quad(At(w, cr, q0, face), At(w, r, q0, face + joint), At(w, r, q1, face + joint), At(w, cr, q1, face), w.N + w.R);
+            // Each board is its own piece of timber: another stretch of the scan's grain, along and across.
+            for (size_t i = plank; i < b_.mesh().vertices.size(); ++i)
+            {
+                float2& uv = b_.mesh().vertices[i].uv;
+                uv = {uv.x + 0.37f * static_cast<float>(k), uv.y + 0.29f * static_cast<float>((k * 5) % 7)};
+            }
+        }
+        if (modelled)
+        {   // the inner leaf's solid part, toward the room: stiles, bottom rail and one smooth board 8 mm behind their face
+            const float f0 = s0 + inner, f1 = s1 + inner;
+            Bar(w, a0, b0, a0 + sw, mid, f0, f1, SIDE_R | in);
+            Bar(w, a1 - sw, b0, a1, mid, f0, f1, SIDE_L | in);
+            Bar(w, a0 + sw, b0, a1 - sw, foot, f0, f1, SIDE_T | in);
+            Sheet(i0, i1, foot, mid, f1 - 0.008f, -w.N, true, true);
+        }
+        // Glazed part: the window's leaf ring on the middle rail. The panes take the window's rectangle.
+        for (int layer = 0; layer < (modelled ? 2 : 1); ++layer)
+        {
+            const float dz = static_cast<float>(layer) * inner;
+            const size_t first = b_.mesh().vertices.size();
+            GlazedLeaf(w, a0, mid, a1, b1, s0 + dz, s1 + dz, gz + dz, sw, false,
+                       fl.glassFlags | extraFlags | (layer ? VF_INNER_PANE : 0u), midH, layer ? in : 0u);
+            auto& vs = b_.mesh().vertices;
+            for (size_t i = first; i < vs.size(); ++i)
+            {
+                if (vs[i].material == MAT_GLASS && room) vs[i].windowRect = {room->wx0, room->wy0, room->wx1, room->wy1};
+                if (layer) vs[i].flags |= VF_NO_SNOW;                  // between the panes
+            }
+        }
+        // Pull handle on the stile beside the window, 1 m above the threshold (appendix 3, note 4): a painted steel bow.
+        const float hu = o.u1 - BALCONY_DOOR_HANDLE_IN, hv = b0 + 1.0f, hs = 0.006f;
+        Bar(w, hu - hs, hv - 0.055f, hu + hs, hv - 0.043f, s0 - 0.022f, s0, SIDE_ALL);
+        Bar(w, hu - hs, hv + 0.043f, hu + hs, hv + 0.055f, s0 - 0.022f, s0, SIDE_ALL);
+        Bar(w, hu - hs, hv - 0.055f, hu + hs, hv + 0.055f, s0 - 0.030f, s0 - 0.022f, SIDE_ALL);
+        for (size_t i = door0; i < b_.mesh().vertices.size(); ++i)
+        {   // the side toward the room: hands and shoes, no weather (ShadeFrame)
+            Vertex& v = b_.mesh().vertices[i];
+            if (v.material == MAT_FRAME && Dot(V3{v.normal.x, v.normal.y, v.normal.z}, w.N) < -0.9f) v.flags |= VF_INNER_PANE | VF_NO_SNOW;
+        }
+        barCell_ = cell;
+        b_.panel = room;
     }
 
     Flat FlatFor(int wallId, int sec, int bay, int floor) const
@@ -630,7 +724,12 @@ private:
         bp.wy1 = win.v1 - v0;
         b_.panel = &bp;
         WindowJoinery(w, win, Ld_ + 0.04f, fl, key, VF_LOGGIA);
-        DoorJoinery(w, door, Ld_ + 0.04f, fl, VF_LOGGIA);
+        PanelMap dp = pm;
+        dp.wx0 = door.u0 - u0;
+        dp.wy0 = door.v0 - v0;
+        dp.wx1 = door.u1 - u0;
+        dp.wy1 = door.v1 - v0;
+        DoorJoinery(w, door, Ld_ + 0.04f, fl, key, dp, VF_LOGGIA);
         if (fl.hero) AddMarker("hero_window", At(w, 0.5f * (win.u0 + win.u1), 0.5f * (win.v0 + win.v1), Ld_ + 0.075f), w.N);
         b_.panel = &pm;
 
