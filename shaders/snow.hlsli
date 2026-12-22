@@ -572,7 +572,11 @@ float ApplySnow(PixelIn pin, inout Surface s)
     {
         float rel = 0.45;
         if (flatTop)   // wind moves it about at the metre scale, but nothing here scours it bare
-            rel = (0.55 + 0.6 * SnowNoise(xz.x * 0.45 + 11.0, xz.y * 0.45, 0x13u)) * smoothstep(0.08, 0.3, pin.ao);
+        {
+            rel = (0.75 + 0.4 * SnowNoise(xz.x * 0.45 + 11.0, xz.y * 0.45, 0x13u)) * smoothstep(0.08, 0.3, pin.ao);
+            // Drifting snow fills a sag nearly level: each garage roof's own sag showed as a stripe with a ruled border.
+            pin.Ng = normalize(lerp(pin.Ng, float3(0.0, 1.0, 0.0), 0.85));
+        }
         if (roofLedge && pin.material == MAT_RUST_METAL && pin.panelSize.x > 0.0)   // caps, lids: bare metal at the edges
             rel = RoofLedgeRelDepth(pin.panelPos.x, pin.panelPos.y, pin.panelSize.x, pin.panelSize.y,
                                     pin.windowRect.x, pin.windowRect.y);
