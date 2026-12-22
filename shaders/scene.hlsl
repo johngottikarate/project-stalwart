@@ -243,8 +243,9 @@ float4 PSMain(VSOut i) : SV_Target
             ShadeFrame(pin, texAlb, arm.gb, albedo, rough, metal);
         if (i.material == MAT_PVC_FRAME)
             ShadePvc(pin, albedo, rough);
+        float2 barkRelief = 0.0;
         if (i.material == MAT_BARK)
-            ShadeBark(pin, albedo, rough, V);
+            ShadeBark(pin, albedo, rough, texAO, N, V, barkRelief);
         if (i.material == MAT_STATUE)
             ShadeStatue(pin, texAlb, albedo, rough, metal, N);
         if (i.material == MAT_CLOTH)
@@ -290,7 +291,7 @@ float4 PSMain(VSOut i) : SV_Target
         float snow = 0.0;
         if (!s.indoor)
         {
-            snow = ApplySnow(pin, s);
+            snow = i.material == MAT_BARK ? BarkSnow(pin, s, barkRelief) : ApplySnow(pin, s);
             ApplyWetness(pin, s, snow, 1.0 - texAO);
         }
         // Mirrored puddles: the active disc's water is still while PPR is on (weathering.hlsli).

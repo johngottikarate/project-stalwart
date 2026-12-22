@@ -999,7 +999,7 @@ int main(int argc, char** argv)
 #endif
 #ifndef SCENERYTEST_NO_TREES
     if (triByMat[MAT_BARK] == 0) Fail("trees", 1, "no MAT_BARK triangles");
-    if (triByMat[MAT_BARK] >= 250000) Fail("tree_budget", 1, std::to_string(triByMat[MAT_BARK]) + " bark triangles");
+    if (triByMat[MAT_BARK] >= 275000) Fail("tree_budget", 1, std::to_string(triByMat[MAT_BARK]) + " bark triangles");
 #else
     std::printf("  (skipped: tree checks - BuildTrees is a stand-in)\n");
 #endif

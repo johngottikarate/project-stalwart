@@ -13,7 +13,9 @@
 // Without the asset cache (CI runners) check 2 is skipped for textured materials and said so.
 #include "config.h"
 #include "../shaders/weathering.hlsli"
+#include "geometry/bark_relief.h"
 #include "geometry/block_gen.h"
+#include "shared/bark_shared.h"
 #include "geometry/light_bake.h"   // MeanMaterialAlbedo: the same value the light bake bounces
 
 #include <windows.h>
@@ -54,8 +56,8 @@ fs::path FindRoot()
     return {};
 }
 
-// Linear-light mean of an sRGB PNG (IEC 61966-2-1 transfer), all pixels. Returns false if it cannot be read.
-bool LinearMean(const fs::path& png, float3& mean)
+// Decodes a PNG to 8-bit RGBA. Returns false if it cannot be read.
+bool LoadRgba(const fs::path& png, UINT& w, UINT& h, std::vector<BYTE>& px)
 {
     IWICImagingFactory* factory = nullptr;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
@@ -68,8 +70,7 @@ bool LinearMean(const fs::path& png, float3& mean)
               SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(factory->CreateFormatConverter(&conv)) &&
               SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0,
                                          WICBitmapPaletteTypeCustom));
-    UINT w = 0, h = 0;
-    std::vector<BYTE> px;
+    w = h = 0;
     if (ok && SUCCEEDED(conv->GetSize(&w, &h)) && w && h)
     {
         px.resize(size_t(w) * h * 4);
@@ -80,7 +81,15 @@ bool LinearMean(const fs::path& png, float3& mean)
     if (frame) frame->Release();
     if (decoder) decoder->Release();
     factory->Release();
-    if (!ok) return false;
+    return ok;
+}
+
+// Linear-light mean of an sRGB PNG (IEC 61966-2-1 transfer), all pixels. Returns false if it cannot be read.
+bool LinearMean(const fs::path& png, float3& mean)
+{
+    UINT w = 0, h = 0;
+    std::vector<BYTE> px;
+    if (!LoadRgba(png, w, h, px)) return false;
 
     std::array<double, 256> lut{};
     for (int i = 0; i < 256; ++i)
@@ -169,6 +178,55 @@ void TestPanelWalls(const Config& cfg, const fs::path& assetRoot, bool requireAs
             Fail("runoff must start at the lip, peak immediately, and fade inside its interval");
     }
     std::printf("  panel walls: %d generated window/loggia neighbour pairs, downward-only runoff support\n", links);
+}
+
+// The bark scan against what bark_shared.h and bark_relief.h say about it: mean colour, the furrows' angle (structure
+// tensor of the height map) and the relief table the geometry raises its furrows from.
+void TestBark(const Config& cfg, const fs::path& assetRoot, bool requireAssets)
+{
+    const std::string prefix = cfg.Str("textures", "set" + std::to_string(TEXSET_BARK));
+    float3 mean{};
+    UINT w = 0, h = 0;
+    std::vector<BYTE> px;
+    if (prefix.empty() || !LinearMean(assetRoot / (prefix + "_diff_2k.png"), mean) || !LoadRgba(assetRoot / (prefix + "_disp_2k.png"), w, h, px))
+    {
+        if (requireAssets) Fail("cannot read the bark set");
+        else std::printf("  bark set%d: asset unavailable, scan constants skipped\n", TEXSET_BARK);
+        return;
+    }
+    const float off = std::max({std::fabs(mean.x / BARK_SCAN_MEAN_R - 1), std::fabs(mean.y / BARK_SCAN_MEAN_G - 1), std::fabs(mean.z / BARK_SCAN_MEAN_B - 1),
+                                std::fabs(Lum(mean) / BARK_SCAN_LUM - 1)});
+    if (off > 0.02f) Fail("bark scan mean differs from bark_shared.h by more than 2 percent");
+
+    constexpr int M = 256, T = geo::kBarkReliefSize;
+    std::vector<double> d(M * M, 0.0), table(T * T, 0.0);
+    double hm = 0;
+    for (UINT y = 0; y < h; ++y)
+        for (UINT x = 0; x < w; ++x)
+        {
+            const double v = px[(size_t(y) * w + x) * 4] / 255.0;
+            d[size_t(y * M / h) * M + x * M / w] += v;
+            table[size_t(y * T / h) * T + x * T / w] += v;
+            hm += v;
+        }
+    hm /= double(w) * h;
+    double jxx = 0, jyy = 0, jxy = 0, rms = 0;
+    for (int y = 0; y < M; ++y)
+        for (int x = 0; x < M; ++x)
+        {
+            const double gx = d[size_t(y) * M + (x + 1) % M] - d[size_t(y) * M + (x + M - 1) % M];
+            const double gy = d[size_t((y + 1) % M) * M + x] - d[size_t((y + M - 1) % M) * M + x];
+            jxx += gx * gx; jyy += gy * gy; jxy += gx * gy;
+        }
+    const double grain = -0.5 * std::atan2(2 * jxy, jxx - jyy) * 57.29577951;
+    const double cell = double(w) * h / (T * T);
+    for (int i = 0; i < T * T; ++i) rms += std::pow(table[size_t(i)] / cell - geo::kBarkRelief[i] / 255.0, 2);
+    rms = std::sqrt(rms / (T * T));
+    std::printf("  bark set%d: mean lum %.4f, furrows %.1f degrees off vertical, height mean %.4f, relief table rms error %.4f\n", TEXSET_BARK, Lum(mean),
+                grain, hm, rms);
+    if (std::fabs(grain - BARK_GRAIN_DEG) > 1.5) Fail("the bark scan's furrows do not run at BARK_GRAIN_DEG");
+    if (std::fabs(hm - BARK_SCAN_HMEAN) > 0.005) Fail("the bark scan's mean height differs from BARK_SCAN_HMEAN");
+    if (rms > 0.006) Fail("bark_relief.h is not this scan's height map");
 }
 
 void TestBuildingMetal(const Config& cfg)
@@ -318,6 +376,7 @@ int main(int argc, char** argv)
         }
     }
     TestPanelWalls(cfg, assetRoot, requirePanelAssets);
+    TestBark(cfg, assetRoot, requirePanelAssets);
     TestBuildingMetal(cfg);
     if (declared == 0) Fail("no [material.*] declares albedo");
     std::printf("albedotest: %d materials declare a measured albedo, %d checked against their texture, %d texture checks skipped "
