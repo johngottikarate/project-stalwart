@@ -480,7 +480,9 @@ Single white pixels on the sides of the stairwell window's middle bar (view in t
 - **Checked.** Specks gone. Ten review views before and after: at most 0.30 % of pixels differ by more than 4/255, all
   slightly darker. `spectest` +7 checks. Cost at 1600x900: street_overview +0.21 ms (noise 0.35), street_entry +0.14 ms
   (noise 0.24); it was slower in every comparison, so treat about 0.15 to 0.2 ms as real.
-- **Not checked.** Whether this also explains the flecks seen in 46 of 1200 captures on 2026-12-21. `MirrorLights` and the
+- **The flecks of 2026-12-21 are something else.** "46 of 1200" were pixels in one 40x30 crop of `street_parking`, only with
+  the reflection probes switched on (paused branch `engine/refl-probes`), not captures; nothing on main shows them (codex,
+  2026-12-22). `MirrorLights` and the
   fog keep their own light loops and were not changed.
 
 ## Ingenuity
