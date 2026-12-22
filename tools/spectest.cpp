@@ -401,6 +401,22 @@ void CheckFilm(const std::string& weathering)
     }
     Check(rising, "the share rises with the film and stays in 0..1");
 
+    // Rain by facing: walls and up-facing faces unchanged, undersides dry, no step between them.
+    const auto Reach = [](float ngY) {
+        const float t = std::clamp((-ngY - 0.1f) / 0.5f, 0.0f, 1.0f);
+        return 1.0f - t * t * (3.0f - 2.0f * t);
+    };
+    Near(Reach(0.0f), 1.0f, "a vertical wall keeps its rain film");
+    Near(Reach(1.0f), 1.0f, "level ground keeps its rain film");
+    Near(Reach(-1.0f), 0.0f, "a face turned down gets no rain film");
+    float step = 0.0f;
+    for (int i = 0; i < 100; ++i) step = std::max(step, std::fabs(Reach(-0.01f * i) - Reach(-0.01f * (i + 1))));
+    Check(step < 0.04f, "the rain fades over the slopes between");
+    Check(Contains(Function(weathering, "floatRainReach("), "return1.0-smoothstep(0.1,0.6,-ngY);"),
+          "weathering.hlsli RainReach is the function tested here");
+    Check(Contains(Function(weathering, "voidApplyWetness("), "*(1.0-snow)*RainReach(pin.Ng.y);"),
+          "ApplyWetness takes the rain by the geometric normal");
+
     Check(Contains(Function(weathering, "floatFilmShare("), "floatadded=film*(1.0-coat);returnadded/max(coat+added,1e-4);"),
           "weathering.hlsli FilmShare is the function tested here");
     const auto wet = Function(weathering, "voidApplyWetness(");

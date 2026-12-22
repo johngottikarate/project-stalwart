@@ -744,11 +744,15 @@ float FilmShare(float coat, float film)
     return added / max(coat + added, 1e-4);
 }
 
+// Share of the rain a face can take by the way it points: a wall or anything facing up all of it, a face turned down (a
+// canopy's or a slab's underside) none. A soft ramp on the geometric normal, so a rough or sloped face does not flip.
+float RainReach(float ngY) { return 1.0 - smoothstep(0.1, 0.6, -ngY); }
+
 void ApplyWetness(PixelIn pin, inout Surface s, float snow, float cavity)
 {
     if (g.wetness <= 0.0) return;
     float up = smoothstep(0.3, 0.9, pin.Ng.y);
-    float wet = g.wetness * lerp(0.25, 1.0, up) * (1.0 - snow);
+    float wet = g.wetness * lerp(0.25, 1.0, up) * (1.0 - snow) * RainReach(pin.Ng.y);
     // A door under a canopy gets no rain film: no rain reaches it (rain shelter, shader_shared.h, Vertex.panelPos.y).
     // A lamp then shows only in the enamel's own broad lobe.
     if (pin.material == MAT_PAINTED_METAL && pin.panelSize.x == 0.0 && pin.panelSize.y == 0.0)
