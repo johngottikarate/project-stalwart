@@ -201,7 +201,8 @@ void BuildLightBake(SceneGeometry& scene, const Config& cfg, uint32_t droppedCir
             }
         }
     };
-    const unsigned threads = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 12u);
+    // Every hardware thread, as the AO bake: each row depends on its own vertex only, so the count cannot change the result.
+    const unsigned threads = std::max(1u, std::thread::hardware_concurrency());
     std::vector<std::jthread> pool;
     for (unsigned i = 1; i < threads; ++i) pool.emplace_back(worker);
     worker();
