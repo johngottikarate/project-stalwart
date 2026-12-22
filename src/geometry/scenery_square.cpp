@@ -20,6 +20,7 @@
 //   - worn desire lines cut the corners the planners left: playground -> square straight across, the
 //     playground straight from the nearest door, and the corner of the east approach.
 #include "geometry/scenery_parts.h"
+#include "geometry/street_snow.h"
 #include <algorithm>
 #include <cmath>
 
@@ -477,6 +478,7 @@ private:
         (void)bottom;
         // Earth: a lumpy height field inside the curbs, a little below their top.
         b_.material = MAT_DIRT;
+        const size_t earth0 = b_.mesh().vertices.size();
         const int n = 6;
         const float ix0 = cx - hx + t, iz0 = cz - hz + t, sx = 2 * (hx - t) / n, sz = 2 * (hz - t) / n;
         auto H = [&](int i, int j) {
@@ -494,6 +496,7 @@ private:
                 Tri3(a, bb, c, {0, 1, 0});
                 Tri3(a, c, d, {0, 1, 0});
             }
+        for (size_t i = earth0; i < b_.mesh().vertices.size(); ++i) b_.mesh().vertices[i].panelSize = {kBedEarth, 0.0f};
         // Dead stalks (last summer's flowers), bent and broken.
         const int stalks = 10 + static_cast<int>(8 * Hash01(seedBase_, salt, 5));
         const float oldCell = b_.maxCell;

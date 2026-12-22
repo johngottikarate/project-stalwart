@@ -29,6 +29,8 @@ constexpr float kSnowGroundCellsPerM = 4.0f;   // 0.25 m texels
 constexpr float kGroundStepFace = -7.0f;
 // panelSize.x of a kerb stone's top: the shovel and the plough pass beside it, so most of its snow stays (snow.hlsli KERB_TOP).
 constexpr float kKerbTop = -8.0f;
+// panelSize.x of a flower bed's earth: inside its curbs nothing was shovelled or trodden (snow.hlsli BED_EARTH).
+constexpr float kBedEarth = -9.0f;
 constexpr float kSnowGroundDepthScale = 3.0f;  // r channel = relative depth / 3 (SnowDepthFromCauses tops out at 2.8)
 
 struct SnowGroundStats

@@ -696,6 +696,28 @@ int main(int argc, char** argv)
     // ---- 7. curbs
     std::printf("[7] curbs\n");
     {
+        // Lawn stays behind the curved curbs: no ground triangle of soil reaches past a fillet's arc onto the road (it did, as
+        // white teeth of snow). The planted fault moves one such triangle's corner 5 cm out.
+        size_t soil = 0, teeth = 0, planted = 0;
+        for (size_t t = 0; t + 2 < full.mesh.indices.size(); t += 3)
+        {
+            const Vertex* v[3];
+            for (size_t k = 0; k < 3; ++k) v[k] = &full.mesh.vertices[full.mesh.indices[t + k]];
+            if (v[0]->material != MAT_DIRT || v[0]->normal.y < 0.9f) continue;
+            const float cx = (v[0]->pos.x + v[1]->pos.x + v[2]->pos.x) / 3.0f, cz = (v[0]->pos.z + v[1]->pos.z + v[2]->pos.z) / 3.0f;
+            for (const auto& f : plan.fillets)
+            {
+                if (cx < f.box.x0 || cx > f.box.x1 || cz < f.box.z0 || cz > f.box.z1) continue;
+                ++soil;
+                float far = 0.0f;
+                for (const Vertex* q : v) far = std::max(far, std::hypot(q->pos.x - f.c.x, q->pos.z - f.c.z));
+                teeth += far > f.r + 0.002f;
+                planted += far + 0.05f > f.r + 0.002f;
+            }
+        }
+        std::printf("    %zu soil triangles inside the curb fillets, %zu past the arc\n", soil, teeth);
+        Check(soil > 100 && teeth == 0, "lawn past a curved curb", Fmt("%zu of %zu", teeth, soil));
+        Check(planted > 0, "planted lawn past a curved curb not caught");
         size_t samples = 0, bad = 0, droppedBad = 0, dropped = 0;
         std::string eBad;
         for (const auto& cb : plan.curbs)
@@ -1147,12 +1169,12 @@ int main(int argc, char** argv)
             const auto& s = plan.snow[k];
             const float len = std::hypot(s.b.x - s.a.x, s.b.z - s.a.z);
             if (s.low || len < 3.0f) continue;
-            const int nb = static_cast<int>((len - 1.4f) / 0.5f);
+            const int nb = static_cast<int>((len - 3.0f) / 0.5f);
             if (nb < 3) continue;
             std::vector<float> top(static_cast<size_t>(nb), 0.0f);
             for (const auto& [u, h] : crest[k])
             {
-                const int bin = static_cast<int>((u - 0.7f) / 0.5f);
+                const int bin = static_cast<int>((u - 1.5f) / 0.5f);
                 if (bin >= 0 && bin < nb) top[static_cast<size_t>(bin)] = std::max(top[static_cast<size_t>(bin)], h);
             }
             const double cv = spread(top);
@@ -1163,6 +1185,18 @@ int main(int argc, char** argv)
         std::printf("    %zu banks over 3 m, least crest variation %.1f %%\n", banks, 100.0 * worst);
         Check(banks > 0 && flat == 0, "every bank's crest varies along it (>= 3 % of its height)", eFlat);
         Check(spread(std::vector<float>(20, 0.6f)) < 0.03, "the crest check catches a uniform extrusion (mutation)");
+        // (c2) no bank ends in a cut: 0.3 m from its end the crest is under half its height (a shovel cut stood at 100 %)
+        size_t blunt = 0;
+        std::string eBlunt;
+        for (size_t k = 0; k < plan.snow.size(); ++k)
+        {
+            const auto& s = plan.snow[k];
+            const float len = std::hypot(s.b.x - s.a.x, s.b.z - s.a.z);
+            float end = 0, top = 0;
+            for (const auto& [u, h] : crest[k]) (u < 0.3f || u > len - 0.3f ? end : top) = std::max(u < 0.3f || u > len - 0.3f ? end : top, h);
+            if (end > 0.5f * top && !blunt++) eBlunt = Fmt("%s: %.2f of %.2f m", s.name.c_str(), end, top);
+        }
+        Check(blunt == 0, "every bank runs out at its ends", eBlunt);
         // (d) the slush ring: ground vertices carry the ramp (extra.y > 0) only within reach of a store
         size_t ring = 0, far = 0;
         std::string eFar;

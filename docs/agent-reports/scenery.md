@@ -140,6 +140,16 @@ Not separated: how much comes from pixels and how much from the extra triangles.
 
 `ApplySnow` no longer runs on MAT_BARK, so its entry in `SnowMaterialBias` (`snow.hlsli`) can go. That file was not touched here.
 
+## Statue build time (claude-3, 2026-12-22, branch `scenery/statue-speed`)
+
+- **Cause:** 95% of the statue's time was two loops on one thread that evaluate the figure's distance field (about 45 smooth unions a call): the grid fill and the Newton steps and gradients of every vertex. Exposure took most of the rest.
+- **Change** (`scenery_statue.cpp`): the three loops run on up to 16 threads (`ParallelFor`). Each index writes only its own slots and the vertices keep the grid's order, so the mesh does not depend on the thread count.
+- **Proof:** FNV-1a over all 45,334 vertices and 263,973 indices, old build and new: `b8803de724d47fe8` and `a5835cbf914a9805`, the same in five runs of the new code. The hash was a temporary print in scenetracktest, not committed. Shipped `grid_cell` only.
+- **Time** (scenetracktest, runs alternated, other agents building at the time): best 1,065 ms to 156 ms; new runs 545 (the first), 198, 243, 156, 169 ms. The whole BuildScene was not timed.
+- **Rejected:** skipping body parts far from the point. The smooth union returns `b + (a - b)` there, which rounds differently from `a`, so the bytes would change.
+- **Limit:** the gain is threads, not less work: a machine with few cores gains little.
+- **Task log line:** 2026-12-22, claude-3, statue built on all cores: 1.07 s to 0.16 s, byte-identical mesh.
+
 ## Issues
 - Tree branches enter the main block. The trees agent should repel or clip branches at footprints; the trunks themselves are clear.
 - The verge step (7 cm) is hidden by curbs only. A missing curb stone would expose it, so broken stones are tilted or cracked, never removed.

@@ -787,3 +787,23 @@ snow on the lid has a hard end where it meets the handle's gap; the enclosure's 
 
 ### Restart point (paint)
 Waits for the look verdict; no further round.
+
+## Litter urn at the hero porch (2026-12-22, claude-2, branch `street/litter-urn`)
+
+- **Fault** (claude-1's walk, finding 10): a 16-sided tub with flat faces, a paper-thin lip and an empty, clean inside.
+- **Now** (`Turned`, `Urn` in `street_build.cpp`): a casting turned from a profile, 56 sides with smooth normals: stepped foot,
+  tapered body, a 5.5 cm thick rounded lip. Chips are pushed into the lip and foot and the normals are taken from the moved
+  surface, so each break catches the light. Inside: a bag, pressed rubbish, a bottle and a carton. Same footprint as before.
+- **Reference:** current Russian catalogues of concrete urns (productcenter.ru 302 to 305): 0.4 x 0.4 x 0.6 m. No Soviet
+  drawing or photo was found; the profile is an estimate.
+- **Ingenuity:** `Turned` takes any profile and any deformation, so bollards, flower vases and well rings can use it.
+- **Known misses:** snow lies on the lip only as the shader puts it there, without thickness; no test of its shape.
+
+## Lawn teeth on the road at the curved curbs (2026-12-22, claude-2, branch `street/curb-spikes`)
+
+- **Fault** (seen from `street_entry`): white triangles of snow on the asphalt along both mouth curbs. The ground grid gave each
+  0.5 m cell wholly to lawn or road, so the lawn's corners stuck out past the arc.
+- **Now** (`Ground::CutCell`, `scenery.cpp`): a cell the arc crosses is cut along it, 7 cm behind the curb's face, so the cut and
+  its short chords lie under the stone. The snow map is painted from the same triangles, so its smudges on the road went too.
+- **Check:** `streettest` [7]: no soil triangle reaches past a fillet's arc. `scenerytest` seams: 0 T-junctions.
+- **Ingenuity:** exact curve with no finer grid: a few cut cells instead of a smaller cell size along the whole street.

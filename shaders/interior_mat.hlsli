@@ -463,13 +463,12 @@ float4 ShadeTransparent(PixelIn pin, float3 V, float sunShadow, float3 albedo, f
         float3 dustLit;
         if (camFront == (dot(pin.Ng, g.cameraPos - pin.wpos) >= 0.0) && !(pin.flags & VF_INDOOR) && camFront)
         {
-            // seen from outside: sky and courtyard, sun glint
+            // seen from outside: sky and courtyard; no sun disc, it is behind overcast (ShadeGlass)
             float horizon = lerp(URBAN_HORIZON_OCCL, 1.0, smoothstep(-0.05, 0.45, R.y));
             refl = SkyRadiance(R, 0.0) * horizon;
             Surface gs = DefaultSurface();
             gs.albedo = 0; gs.rough = 0.04; gs.N = N;
             gs.specAA = 0.0;
-            if (dot(pin.Ng, g.sunDir) > 0.0) refl += DirectBRDF(gs, V, g.sunDir, g.sunColor * sunShadow, 0.0) / max(F, 0.04);
             refl += MirrorLights(gs, pin.wpos, V, false) / max(F, 0.04);   // street lamps as discs of their lens size
             dustLit = SkyRadiance(float3(0, 1, 0), max(SkyMipCount() - 3.0, 0.0)) * 0.45 + g.sunColor * saturate(dot(N, g.sunDir)) * sunShadow * 0.15;
         }

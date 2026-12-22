@@ -603,11 +603,13 @@ float3 ShadeGlass(PixelIn pin, float3 V, float sunShadow)
     float grime = saturate(TexSetHeight(TEXSET_GLASS_GRIME, gq / GLASS_GRIME_TILE + pin.seed * 7.0) * 0.45 + 0.45 * margin)
                 * cleaned;
 
-    // Reflection: dielectric, near-mirror, blurred and dimmed where the glass is dirty. Also catches lamp highlights
-    // and the sun.
+    // Reflection: dielectric, near-mirror, blurred and dimmed where the glass is dirty. Also catches lamp highlights.
+    // No sun: it stands behind overcast, and the sky picture mirrored here already holds what of it comes through. The
+    // directional sun is the light of that whole bright region gathered into a 0.27 degree disc: right for shading a wall,
+    // but a mirror showed the disc itself, a white glare with the grime in it, where the sky has only cloud.
     Surface gs = DefaultSurface();
     gs.albedo = 0.0; gs.rough = lerp(0.05, 0.30, grime); gs.f0 = 0.04; gs.N = Nw; gs.occl = pin.ao;
-    float3 refl = ShadeLit(gs, pin.wpos, pin.Ng, V, sunShadow) * (1.0 - 0.12 * grime);
+    float3 refl = ShadeLit(gs, pin.wpos, pin.Ng, V, 0.0) * (1.0 - 0.12 * grime);
 
     // Interior ray in room space (x along T, y along B, z into the room).
     float3 dirW = -V;

@@ -1216,3 +1216,33 @@ bias`, and it is gone for the ground: every `VF_GROUND` pixel now reads its dept
 - **Reuse:** the block roof's depth rule (`SnowCoverFromDepth`) now covers every flat top, and the car's own height field gives its snow.
 - **Shortcut:** `flatTop` is shading only. It breaks at an edge seen from the side, where a garage roof shows white paint and no thickness.
 - **How did they:** many games paint snow on by the normal's direction and a noise mask, which is what stood here before; depth gives one amount that agrees from ground to roof.
+
+## Black specks in the snow (claude-3, 2026-12-22, branch `shading/canopy-specks`)
+
+- **Seen:** single black pixels scattered over the snow on the entrance_2 canopy, viewed at a low angle.
+- **Cause:** the ice glints. `SnowGlints` gives a pixel a mirror coat with a tilted facet. A facet turned nearly edge-on to the eye reflects everything (Fresnel), so the coat hid the snow under it and mirrored the dark wall. Shown by switching the glints off: the specks go. Not the cap's triangles, its ao, z-fighting or a NaN.
+- **Fix:** a facet covers the pixel by its projected area, dot(facet, V) / dot(N, V), at most 1. All snow with glints gets it.
+- **Counts** (pixels at least 15 levels darker / brighter than the same frame without glints, before to after): canopy from 1 m above 2,432 to 191 / 164 to 161; canopy at a low angle 767 to 169 / 25 to 19; loggia rail 60 to 1 / 6 to 6; yard_walk 81 to 0 / 32 to 31; street_parking 150 to 12 / 57 to 31.
+- **Limits:** the 169 left at the lowest angle are faint and show only enlarged. street_parking loses about half its few bright glints. GPU cost not timed: one normalize and two dots a glint pixel; scene.ps.cso 261,964 to 262,956 bytes. No test covers it.
+- **Pictures:** `review/shading/canopy-specks/`: base_ (before), off_ (no glints), fix_ (after).
+- **Task log line:** 2026-12-22, claude-3, black specks in the snow: glint facets seen edge-on no longer hide the snow.
+
+## Snow after the final walk (claude-3, 2026-12-22, branch `shading/walk-snow`; street, scenery and shading files, lands in a coordinator PR)
+
+- **Street banks:** one low ridge (0.3 to 0.5 m planned) instead of a row of domes: a long flat slope to the lawn, the crest at 0.7 of the width, a cut face to the road, broken slabs on the crest and the road side, ends running out over 2 to 3 m. The crest dips but reaches the ground only at a crossing. Spray and grit stay on the road side. The shovel-cut end, which looked like a sawn pipe, is gone from the code.
+- **The slabs and the mesh:** their steep sides drove the curvature-spaced grid to 1.23 million triangles. The grid now follows the shape without slabs and samples them every 0.145 m across and up to 0.22 m along; a vertex whose normal points past one of its faces takes the mean of its faces.
+- **Corner heaps at the drive mouth:** removed (claude-2). Their blue-grey side with a drawn outline was the low sun, not the colour: it stands 9 degrees high, so a steeper slope facing away loses it at once (`dbg_sun.png`, the scene without lamps).
+- **Flower beds:** the paving's shovelling reached the beds through the 0.25 m map, and trodden earth gets boot prints. The beds' earth carries a mark (`kBedEarth`) and keeps its own snow. snowtest checks that shader and scene agree on the mark.
+- **The bright path in w_kiosk** is the low sun mirrored by the snow, not a lamp: the camera looks toward its azimuth. The snow's f0 at 0.018 (ice) instead of 0.04 made no visible difference and was dropped.
+- **Test:** streettest fails a bank whose crest 0.3 m from an end is over half its height. The old shape was not run against it.
+- **Measured:** run_tests 28/28; against 9d0fadc over 8 rounds: street_overview +0.008 ms (noise 0.585), street_entry -0.005 (0.139), street_sidewalk +0.019 (0.260). 1,640,092 triangles against 1,637,100; BuildScene 9.44 s against 9.41 s in one run each.
+- **Limits:** at the shipped grid the slabs are soft lumps, not sharp blocks (`w3_x_bankend.png` shows them at 1.2 million triangles). No loose lumps lie beside the bank. No reference photo was used; the shape follows claude-2's description.
+- **Pictures:** `review/shading/walk-snow/`: w7_ is the final state, w1_ to w6_ the steps, `review/walk/` before.
+- **Task log line:** 2026-12-22, claude-3, street banks as one low ploughed ridge, corner heaps removed, no boot prints in the flower beds.
+## Window glare (claude-1, 2026-12-22, branch `shading/walk-interior`; lands in a coordinator PR)
+
+White glare on panes (`street_porch`, ground-floor windows, the loggia pane in `qa_hero_grazing`) was the sun: `[sun]` stands
+behind overcast and is the light of a whole bright cloud region gathered into a 0.27 degree disc. Panes mirrored the disc itself
+and the grime spread it, while the sky picture they also mirror already holds that light. The sun highlight is gone from
+`ShadeGlass` and `ShadeTransparent`; lamps, the mirrored sky and the sun's light on pane dust stay. Breaks if the scene
+ever gets a clear sky with a visible sun: the panes would then miss its glint. GPU: within noise. Coordinator: PASS.

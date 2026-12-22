@@ -207,10 +207,14 @@ float SnowFootprint(float3 wpos)
     return 2.0 * w / max(py * g.screenSize.y, 1.0);
 }
 
-// Glints on a snowy surface with shading normal N (weight = how much of the pixel is snow).
-void SnowGlints(PixelIn pin, inout Surface s, float3 N, float weight)
+// Glints on the pixel's snow (s.glint = how much of it glints, set by the snow paths). Called ONCE, after them, in scene.hlsl:
+// every call is inlined, and with one in each of six paths this small function was half of what WARP needs to compile the snow;
+// the sixth took hosted CI past its 300 s (2026-12-22, engine.md).
+void SnowGlints(PixelIn pin, inout Surface s)
 {
-    if (weight <= 0.0) return;
+    float3 N = s.N;
+    float weight = s.glint;
+    [branch] if (weight <= 0.0) return;
     float lv = max(0.0, SnowLog2(SnowFootprint(pin.wpos) / SNOW_GLINT_CELL));
     float l0 = floor(lv), fr = lv - l0;
     float best = 0.0;
@@ -228,7 +232,10 @@ void SnowGlints(PixelIn pin, inout Surface s, float3 N, float weight)
             bestN = normalize(N + pin.T * tx + pin.B * ty);
         }
     }
-    best *= weight;
+    // A facet covers the pixel by its projected area. One turned edge-on or away is not seen: as a mirror at full Fresnel it
+    // hid the snow under it and showed the dark wall, a black speck.
+    float3 V = normalize(g.cameraPos - pin.wpos);
+    best *= weight * saturate(dot(bestN, V) / max(dot(N, V), 1e-3));
     if (best > s.coat)
     {
         s.coat = best;
@@ -295,13 +302,16 @@ float SnowBank(PixelIn pin, inout Surface s)
     m.rough = lerp(a.rough, b.rough, worked);
     m.h = lerp(a.h, b.h, worked);
     // Grit: the road's spray and the foot, settling in the hollows first (low scan height).
+    float road = saturate(3.0 * spray);
+    foot *= road;   // no slush and no grit on the side away from the road
     float gritMask = saturate(0.55 * spray + 0.7 * foot + 0.25 * (n - 0.5));
     float grit = HeightBlend(m.h, 1.0 - m.h, gritMask, 3.0);
-    float lum = lerp(lerp(SNOW_ALB_BANK, SNOW_ALB_WORN, worked), SNOW_ALB_GRIT, grit);
+    // Away from the road a bank is the same snow as the ground it lies on; the plough's grey belongs to the road side.
+    float lum = lerp(lerp(lerp(SNOW_ALB_LEDGE, SNOW_ALB_BANK, road), SNOW_ALB_WORN, worked), SNOW_ALB_GRIT, grit);
     // Age: two or three weeks of soot from the district's heating settle on the exposed top as a grey film, uneven at
     // the metre scale (each load and each thaw-freeze differs), so the bank is never one even white.
     float age = SnowNoise(pin.wpos.x * 0.45 + 3.1, pin.wpos.z * 0.45 + pin.wpos.y * 0.3, 0x52u);
-    float soot = (0.05 + 0.2 * age) * lerp(0.5, 1.0, up);
+    float soot = (0.05 + 0.2 * age) * lerp(0.5, 1.0, up) * lerp(0.4, 1.0, road);
     lum *= 1.0 - soot;
     float3 tintCol = lerp(float3(0.97, 0.99, 1.02), float3(1.06, 1.0, 0.9), saturate(grit + 1.5 * soot));   // grit, soot: grey-brown
     s.albedo = saturate(m.alb * lum * tintCol);
@@ -317,7 +327,7 @@ float SnowBank(PixelIn pin, inout Surface s)
     float wet = max(foot * 0.8, saturate(g.wetness) * 0.4 * (1.0 - drifted));
     s.rough = lerp(s.rough, 0.35, wet);
     s.albedo *= lerp(1.0, 0.8, foot * 0.6);
-    SnowGlints(pin, s, s.N, (1.0 - grit) * (1.0 - wet));
+    s.glint = max(s.glint, (1.0 - grit) * (1.0 - wet));
     return 1.0;
 }
 
@@ -348,7 +358,7 @@ void SnowGroundSkirt(PixelIn pin, inout Surface s)
     s.N = normalize(lerp(s.N, SnowTangentNormal(pin, sl.n, 0.8), slush));
     s.N = normalize(lerp(s.N, SnowTangentNormal(pin, cr.n, 1.0), crumbs));
     s.metal *= 1.0 - max(slush, crumbs);
-    SnowGlints(pin, s, s.N, crumbs);
+    s.glint = max(s.glint, crumbs);
 }
 
 // SnowScanDropTile for the height: its grain about the scan's own mean height (the 1x1 mip).
@@ -409,6 +419,7 @@ float3 SnowPrints(float2 xz)
     return float3(clamp(slope, -1.2, 1.2), press);
 }
 
+#define BED_EARTH -9.0          // panelSize.x of a flower bed's earth: kBedEarth in the same header
 #define KERB_TOP -8.0           // panelSize.x of a kerb stone's top: kKerbTop in the same header
 #define GROUND_STEP_FACE -7.0   // panelSize.x of a ground step's face: kGroundStepFace in src/geometry/street_snow.h
 // lift: how high the pixel stands above the ground the snow lies on (a buried step's face), 0 on the ground itself.
@@ -423,6 +434,12 @@ float SnowGround(PixelIn pin, inout Surface s, float slope, float lift)
     float left = lerp(1.0, 0.4, packed) / (1.0 - 0.9 * packed);
     // The blade and the shovel pass beside a kerb. The 0.25 m map cannot hold a 0.15 m stone, so its top puts back what the
     // map took off for the paving round it; each stone keeps a little more or less.
+    if (pin.panelSize.x == BED_EARTH && pin.material == MAT_DIRT)   // nobody shovels or walks in it: only the paving round it
+    {
+        left = 1.0 / (1.0 - 0.9 * t.wear);
+        t.wear = 0.0;
+        packed = 0.0;
+    }
     if (pin.panelSize.x == KERB_TOP && pin.material == MAT_CONCRETE)
     {
         left = lerp(0.45, 0.9, pin.seed) / (1.0 - 0.9 * t.wear);
@@ -500,7 +517,7 @@ float SnowGround(PixelIn pin, inout Surface s, float slope, float lift)
     }
     s.N = normalize(lerp(s.N, normalize(Ns + Nd - pin.Ng), snow));
     s.occl = lerp(s.occl, lerp(saturate(s.occl * 1.15), 1.0, deep), snow);
-    SnowGlints(pin, s, s.N, snow * (1.0 - slush) * lerp(1.0, 1.4, scour) * (1.0 - 0.6 * worked));
+    s.glint = max(s.glint, snow * (1.0 - slush) * lerp(1.0, 1.4, scour) * (1.0 - 0.6 * worked));
     return snow;
 }
 
@@ -515,23 +532,9 @@ float SnowMaterialBias(uint mat)
     return 0.0;
 }
 
-// Snow on a parked car (street_mat.hlsli kind 4; car_model.cpp SnowFromField builds the sheet): settled snow from the scan,
-// a little chimney soot. One scan, no noise.
-float SnowOnCar(PixelIn pin, inout Surface s)
-{
-    SnowScan a = SnowSample(TEXSET_SNOW_02, ScanUvFrame(pin.seed + 0.31, SCAN_ALL), pin.wpos.xz, SNOW_MEAN_02);
-    s.albedo = saturate(lerp(1.0, a.alb, 0.3) * SNOW_ALB_LEDGE * float3(0.96, 0.975, 0.995));
-    s.rough = a.rough;
-    s.metal = 0.0;
-    s.N = SnowTangentNormal(pin, a.n, 0.6);
-    SnowGlints(pin, s, s.N, 0.4);
-    return 1.0;
-}
-
 // Returns snow coverage 0..1 and modifies the surface where it lies.
 float ApplySnow(PixelIn pin, inout Surface s)
 {
-    if (pin.material == MAT_SNOW && (int)round(pin.extra.y) == 4) return SnowOnCar(pin, s);   // its sheet is VF_NO_SNOW
     if ((pin.flags & VF_NO_SNOW) != 0u) return 0.0;
     if (pin.material == MAT_SNOW) return SnowBank(pin, s);   // only banks and piles reach here (the rest are VF_NO_SNOW)
     if ((pin.material == MAT_DIRT || pin.material == MAT_ASPHALT) && pin.extra.y > 0.0)
@@ -625,7 +628,7 @@ float ApplySnow(PixelIn pin, inout Surface s)
     s.metal = lerp(s.metal, 0.0, snow);
     s.N = normalize(lerp(s.N, SnowTangentNormal(pin, a.n, 1.0), snow));
     s.occl = lerp(s.occl, saturate(s.occl * 1.15), snow);
-    SnowGlints(pin, s, s.N, snow * (1.0 - slush));
+    s.glint = max(s.glint, snow * (1.0 - slush));
     return snow;
 }
 #endif

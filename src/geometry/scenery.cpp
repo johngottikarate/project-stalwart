@@ -326,6 +326,73 @@ private:
         return out;
     }
 
+    // Cut grid cell (i, j) where a curb fillet's arc crosses it: road outside, lawn inside. The cut runs under the curb stone, so
+    // neither its short chords nor the change of material shows. Both sides lie on the road's design height there (kSeam in
+    // StreetHeight), so the cut needs no step. False when no arc separates the cell's corners.
+    template <class Vert>
+    bool CutCell(const std::vector<float>& lx, const std::vector<float>& lz, size_t i, size_t j, Vert& vert)
+    {
+        if (!st_) return false;
+        constexpr float kUnderStone = 0.07f;   // the stone covers 0 to 0.15 m behind the arc
+        const float mx = 0.5f * (lx[i] + lx[i + 1]), mz = 0.5f * (lz[j] + lz[j + 1]);
+        for (const StreetPlan::Fillet& f : st_->fillets)
+        {
+            if (!InArea(f.box, mx, mz)) continue;
+            const float R = f.r - kUnderStone;
+            const size_t ci[4] = {i, i + 1, i + 1, i}, cj[4] = {j, j, j + 1, j + 1};
+            bool road[4];
+            int roads = 0;
+            for (int k = 0; k < 4; ++k)
+            {
+                road[k] = std::hypot(lx[ci[k]] - f.c.x, lz[cj[k]] - f.c.z) > R;
+                roads += road[k];
+            }
+            if (roads == 0 || roads == 4) return false;
+            const V3 up{0, 1, 0};
+            auto P = [&](uint32_t id) {
+                const float3& q = b_.mesh().vertices[id].pos;
+                return V3{q.x, q.y, q.z};
+            };
+            for (const bool side : {true, false})
+            {
+                const int cls = side ? G_ASPHALT : G_DIRT;
+                std::vector<uint32_t> poly;
+                for (int k = 0; k < 4; ++k)
+                {
+                    const int n = (k + 1) & 3;
+                    if (road[k] == side) poly.push_back(vert(ci[k], cj[k], cls));
+                    if (road[k] == road[n]) continue;
+                    // Where the fillet ends the next cell is whole: end the cut at the grid corner, which lies on the arc itself.
+                    const size_t hard = road[k] ? static_cast<size_t>(k) : static_cast<size_t>(n);
+                    if ((ci[k] == ci[n] && std::fabs(lx[ci[k]] - f.c.x) < 1e-3f) || (cj[k] == cj[n] && std::fabs(lz[cj[k]] - f.c.z) < 1e-3f))
+                    {
+                        if (!side) poly.push_back(vert(ci[hard], cj[hard], cls));
+                        continue;
+                    }
+                    // The grid line's crossing with the circle; one coordinate is shared by both corners.
+                    const float x0 = lx[ci[k]] - f.c.x, z0 = lz[cj[k]] - f.c.z, dx = lx[ci[n]] - f.c.x - x0, dz = lz[cj[n]] - f.c.z - z0;
+                    const float a = dx * dx + dz * dz, b = x0 * dx + z0 * dz, c = x0 * x0 + z0 * z0 - R * R;
+                    const float root = std::sqrt(std::max(b * b - a * c, 0.0f));
+                    const float t = Clamp((road[k] ? -b - root : -b + root) / a, 0.0f, 1.0f);
+                    const float x = f.c.x + x0 + dx * t, z = f.c.z + z0 + dz * t;
+                    b_.material = cls == G_ASPHALT ? MAT_ASPHALT : MAT_DIRT;
+                    b_.seed = Hash01(seed_, static_cast<uint64_t>(std::floor(x / 6.0f) + 1000), static_cast<uint64_t>(std::floor(z / 6.0f) + 1000));
+                    poly.push_back(b_.EmitUV({x, HardY(x, z), z}, up, {1, 0, 0}, {0, 0, 1}, x, z));
+                    b_.mesh().vertices[poly.back()].extra.y = st_->SnowSkirt(x, z);
+                }
+                for (size_t k = 2; k < poly.size(); ++k)
+                {
+                    const V3 a = P(poly[0]), b = P(poly[k - 1]), c = P(poly[k]);
+                    if (Length(Cross(b - a, c - a)) < 2e-7f) continue;   // the arc through a corner: nothing to fill
+                    b_.Tri(poly[0], poly[k - 1], poly[k], a, b, c, up);
+                    ++groundTris;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
     void Grid()
     {
         std::vector<float> rx, rz;
@@ -418,6 +485,17 @@ private:
                 for (size_t i = 0; i + 1 < nx; ++i)
                     if (refined[j * (nx - 1) + i] == 2 && (bowlCol[i] || bowlRow[j])) refined[j * (nx - 1) + i] = 0;
         }
+        // Cells on a curb fillet are cut along its arc: the whole cell went to lawn or road before, and the lawn's corners stuck
+        // out past the curb as white teeth on the asphalt. A cut cell leaves the list (-1), so no skirt or fan is made for it.
+        for (size_t j = 0; j + 1 < nz; ++j)
+            for (size_t i = 0; i + 1 < nx; ++i)
+            {
+                auto open = [&](size_t a, size_t b) { return a + 1 >= nx || b + 1 >= nz || refined[b * (nx - 1) + a] == 0; };
+                if (cellCls[j * (nx - 1) + i] < 0 || !open(i, j) || !open(i + 1, j) || !open(i, j + 1) ||
+                    (i > 0 && !open(i - 1, j)) || (j > 0 && !open(i, j - 1)))
+                    continue;
+                if (CutCell(lx, lz, i, j, vert)) cellCls[j * (nx - 1) + i] = -1;
+            }
         FineBowls fine(*this, lx, lz, cellCls, refined, vert);
         for (size_t j = 0; j + 1 < nz; ++j)
             for (size_t i = 0; i + 1 < nx; ++i)
