@@ -626,12 +626,15 @@ void ShadeFrame(PixelIn pin, float3 texAlbedo, float2 island, inout float3 albed
         if ((pin.flags & VF_INNER_PANE) != 0u)
             runoff = up = 0.0;                                      // the side toward the room (DoorJoinery)
         else if (fromSill > BALCONY_DOOR_FOOT + 0.01 && fromSill < BALCONY_DOOR_RAIL - 0.01)   // inside the beads
-        {   // dirt in the V joints of the boards, spread over the pixel far away
+        {   // dirt in the V joints of the boards: the pixel's exact share of joint (8 mm each), its mean once a pixel
+            // spans a board, so the door keeps its albedo with distance
             float wide = (w.z - w.x - 2.0 * BALCONY_DOOR_BOARDS_IN) / BALCONY_DOOR_BOARDS;
             float at = (pin.panelPos.x - w.x - BALCONY_DOOR_BOARDS_IN) / wide;
             float off = abs(frac(at + 0.5) - 0.5) * wide;
             bool inner = at > 0.5 && at < BALCONY_DOOR_BOARDS - 0.5;
-            joint = inner ? saturate((0.004 + 0.5 * px - off) / max(px, 0.002)) * min(1.0, 0.006 / max(px, 0.006)) : 0.0;
+            float wpx = max(px, 1e-4);
+            float share = max(min(off + 0.5 * wpx, 0.004) - max(off - 0.5 * wpx, -0.004), 0.0) / wpx;
+            joint = inner ? lerp(share, 0.008 / wide, saturate(2.0 * px / wide - 1.0)) : 0.0;
         }
         kick = 1.0 - smoothstep(0.12, 0.34, fromSill + 0.10 * (VNoise(float2(pin.panelPos.x * 11.0, pin.seed * 31.0)) - 0.5));
         float2 grip = float2(pin.panelPos.x - (w.z - BALCONY_DOOR_HANDLE_IN), fromSill - (BALCONY_DOOR_THRESHOLD + 1.0));
