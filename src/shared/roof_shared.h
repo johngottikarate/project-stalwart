@@ -182,14 +182,6 @@ RF_FN float SnowDepthUnderCover(float relDepth, float cover)
     return relDepth * (1.0f - RfSat(cover));
 }
 
-// snow_02's luminance (relative to its mean) with the dark outliers softly floored at 0.85. The scan has cracks and
-// twig hollows printed in it (4 % of it under 0.75) that repeat with the tile; the grain above the floor stays.
-RF_FN float SnowScanSoftFloor(float lum)
-{
-    float d = lum - 0.85f;
-    return 0.5f * (lum + 0.85f + RfSqrt(d * d + 0.01f));
-}
-
 #ifdef __cplusplus
 } // namespace sw
 #endif
