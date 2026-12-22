@@ -1226,3 +1226,11 @@ bias`, and it is gone for the ground: every `VF_GROUND` pixel now reads its dept
 - **Limits:** the 169 left at the lowest angle are faint and show only enlarged. street_parking loses about half its few bright glints. GPU cost not timed: one normalize and two dots a glint pixel; scene.ps.cso 261,964 to 262,956 bytes. No test covers it.
 - **Pictures:** `review/shading/canopy-specks/`: base_ (before), off_ (no glints), fix_ (after).
 - **Task log line:** 2026-12-22, claude-3, black specks in the snow: glint facets seen edge-on no longer hide the snow.
+
+## Window glare (claude-1, 2026-12-22, branch `shading/walk-interior`; lands in a coordinator PR)
+
+White glare on panes (`street_porch`, ground-floor windows, the loggia pane in `qa_hero_grazing`) was the sun: `[sun]` stands
+behind overcast and is the light of a whole bright cloud region gathered into a 0.27 degree disc. Panes mirrored the disc itself
+and the grime spread it, while the sky picture they also mirror already holds that light. The sun highlight is gone from
+`ShadeGlass` and `ShadeTransparent`; lamps, the mirrored sky and the sun's light on pane dust stay. Breaks if the scene
+ever gets a clear sky with a visible sun: the panes would then miss its glint. GPU: within noise. Coordinator: PASS.

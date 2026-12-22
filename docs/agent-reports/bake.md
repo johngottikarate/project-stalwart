@@ -209,3 +209,24 @@ of them. It now does too. Each row depends on its own vertex only, so the thread
 Three alternating starts each on an i7-14700F (28 threads), entrance_approach: the bake 3.73 / 3.57 / 3.48 s to
 2.65 / 2.52 / 2.59 s (median -1.0 s), BuildScene 8.89 / 9.76 / 9.59 s to 8.65 / 8.77 / 8.80 s (median -0.8 s). All six pictures
 have the same hash. The instrumented profile of BuildScene (begun by codex) showed it was the largest single step.
+
+## Sooty smudges on the living-room walls (2026-12-22, claude-1, branch `shading/walk-interior`)
+
+Found on the Milestone 2 walk (`interior_living_stenka`): black, blotchy patches in the corner and beside the wall unit.
+Direct light, indirect light and albedo rendered apart put them in this bake, not in the lamp's shadow. Two causes:
+
+- **Buried vertices.** The wall's 25 cm grid runs on behind the furniture and into the next wall. A vertex in there has no light,
+  and interpolation carried its 0 one cell out onto the visible wall. Its rays give it away: 92 to 100 % meet a back face
+  first, against 0 % on the open wall. An indoor vertex with more than a quarter of such rays now takes the mean of the exposed
+  vertices of its own surface it shares a triangle with (two rings, `FillBuried`).
+  A strip whose every edge is buried (wall between a door frame and the corner) takes the light at the middle of its triangles.
+- **Noise.** With that fixed a soft mottle was left. A 2048-ray bake of the same room (69 s) has none, so it was the 96 rays: one
+  unlucky vertex is a smudge as wide as a hand. Indoor vertices of triangles over 0.01 m2 (about 7,000 of 271,000) now get
+  `[bake] wide_rays = 512`. Mean difference from the 2048-ray picture, 16-pixel blocks of `interior_living_stenka`, in 8-bit
+  steps: 3.31 before, 0.95 at 256 rays, 0.61 at 512, 0.45 at 1024.
+
+`baketest` `TestWalls` holds all three: a cupboard pushed 2 cm into a wall, a strip between two posts, and the error against a
+4096-ray bake (9.3 % to 1.5 %). Taking out the fill, the strip step or the extra rays fails its own check.
+Cost, four alternating starts on 28 threads: the bake 2.54 / 2.54 / 2.57 / 2.57 s to 3.01 / 3.04 / 3.07 / 3.10 s (+0.5 s). GPU: within noise.
+Not solved: the bake still has one bounce only, so a corner that sees no lamp-lit surface (left of the sofa, by the floor) is
+darker than a real one; the 2048-ray picture shows the same patch.

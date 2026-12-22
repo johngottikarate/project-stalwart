@@ -363,6 +363,24 @@ void TestWalls()
     AddFace(room.mesh, receivers, {0, 1.10f, 0.86f}, {0, 0, 0.16f}, {0.55f, 0, 0});
     AddFace(room.mesh, receivers, {-0.55f, 0.55f, 0.86f}, {0, 0, 0.16f}, {0, 0.55f, 0});
     AddFace(room.mesh, receivers, {0.55f, 0.55f, 0.86f}, {0, 0.55f, 0}, {0, 0, 0.16f});
+    // A strip 1 cm above the floor whose two ends are inside two posts: no vertex of it is exposed.
+    const auto post = [&](float x) {
+        AddFace(room.mesh, receivers, {x, 0.10f, -0.8f}, {0, 0, 0.15f}, {0.05f, 0, 0});
+        AddFace(room.mesh, receivers, {x - 0.05f, 0.025f, -0.8f}, {0, 0, 0.15f}, {0, 0.075f, 0});
+        AddFace(room.mesh, receivers, {x + 0.05f, 0.025f, -0.8f}, {0, 0.075f, 0}, {0, 0, 0.15f});
+        AddFace(room.mesh, receivers, {x, 0.025f, -0.95f}, {0, 0.075f, 0}, {0.05f, 0, 0});
+        AddFace(room.mesh, receivers, {x, 0.025f, -0.65f}, {0.05f, 0, 0}, {0, 0.075f, 0});
+    };
+    post(-0.9f);
+    post(-0.3f);
+    const auto strip = static_cast<uint32_t>(room.mesh.vertices.size());
+    for (int k = 0; k < 4; ++k)
+    {
+        Vertex v = room.mesh.vertices[0];   // the floor's look and normal
+        v.pos = {k % 2 ? -0.3f : -0.9f, 0.01f, k / 2 ? -0.7f : -0.9f};
+        room.mesh.vertices.push_back(v);
+    }
+    room.mesh.indices.insert(room.mesh.indices.end(), {strip, strip + 2, strip + 1, strip + 1, strip + 2, strip + 3});
     for (Vertex& v : room.mesh.vertices)
     {
         const V3 n = geo::Normalize(V3{v.normal.x, v.normal.y, v.normal.z});
@@ -392,6 +410,12 @@ void TestWalls()
     exposed /= std::max(nExposed, 1);
     std::printf("  wall behind a cupboard: exposed %.4f, darkest buried rim vertex %.4f (%d)\n", exposed, rim, nRim);
     Check(nRim > 0 && exposed > 0 && rim > 0.4 * exposed, "a vertex buried behind furniture feeds black to the wall beside it");
+
+    double floorMean = 0, stripLow = 1e9;
+    for (size_t i = 0; i < 81; ++i) floorMean += light(wide, i) / 81;
+    for (size_t i = strip; i < strip + 4; ++i) stripLow = std::min(stripLow, light(wide, i));
+    std::printf("  strip with both ends buried: darkest %.4f, floor %.4f\n", stripLow, floorMean);
+    Check(floorMean > 0 && stripLow > 0.3 * floorMean, "a strip whose every vertex is buried stays black");
 
     // Noise: root mean square error against the 4096-ray bake, over the exposed wide cells of the walls.
     const auto error = [&](const std::vector<PackedGroups>& s) {
