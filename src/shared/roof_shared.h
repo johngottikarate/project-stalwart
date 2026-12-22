@@ -18,10 +18,12 @@ namespace sw {
 #define RF_FN inline
 inline float RfExp(float x) { return std::exp(x); }
 inline float RfAbs(float x) { return std::fabs(x); }
+inline float RfSqrt(float x) { return std::sqrt(x); }
 #else
 #define RF_FN
 float RfExp(float x) { return exp(x); }
 float RfAbs(float x) { return abs(x); }
+float RfSqrt(float x) { return sqrt(x); }
 #endif
 
 RF_FN float RfSat(float x) { return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x); }
@@ -103,6 +105,73 @@ RF_FN float SnowDepthFromCauses(float shelter, float exposure, float melt, float
 RF_FN float SnowCoverFromDepth(float depthM, float grain)
 {
     return RfSmooth(0.012f, 0.050f, depthM * (0.55f + 0.9f * RfSat(grain)));
+}
+
+// The parapet's share of the roof snow, exact at any point. Distance to a straight parapet is analytic in the roof's
+// own frame (x along the block, z across it), so the shader evaluates this per pixel from the interpolated position
+// and the per-roof constants, and only the smooth room and stack terms are baked on the grid (block_roof.cpp).
+// Over an upwind parapet the flow separates and reattaches a few parapet heights in: a small eddy drift at its foot,
+// then a scoured band; against a downwind parapet the wind drops a windward drift (SP 20.13330.2016 annex B, ASCE 7
+// 7.7-7.8: drift width w = 4 hd). rect = (x0, x1, z0, z1); wind = the local direction it blows toward; hp = height.
+struct RoofParapet { float shelter; float scour; };
+RF_FN RoofParapet RoofParapetAt(float x, float z, float x0, float x1, float z0, float z1, float wx, float wz, float hp)
+{
+    RoofParapet p;
+    p.shelter = 0.0f;
+    p.scour = 0.0f;
+    hp = hp > 0.2f ? hp : 0.2f;
+    float d[4] = {x - x0, x1 - x, z - z0, z1 - z};
+    float facing[4] = {-wx, wx, -wz, wz};   // < 0: the wind comes in over this edge
+    for (int i = 0; i < 4; ++i)
+    {
+        float di = d[i] > 0.0f ? d[i] : 0.0f;
+        float f = facing[i];
+        if (f < 0.0f)
+        {
+            float tail = di - 2.0f * hp;
+            p.shelter = p.shelter > -f * RfExp(-di / (0.6f * hp)) ? p.shelter : -f * RfExp(-di / (0.6f * hp));
+            float s = -f * RfSmooth(0.4f * hp, 1.4f * hp, di) * RfExp(-(tail > 0.0f ? tail : 0.0f) / (2.0f * hp));
+            p.scour = p.scour > s ? p.scour : s;
+        }
+        else
+        {
+            float s = 0.7f * f * RfExp(-di / (1.2f * hp));
+            p.shelter = p.shelter > s ? p.shelter : s;
+        }
+    }
+    return p;
+}
+
+// Relative depth from the parapet's terms and the baked room / stack terms (shelter, and keep = what melt and wear
+// leave): the one combination both the bake reference and the shader use.
+RF_FN float RoofRelDepth(RoofParapet p, float bakedShelter, float keep)
+{
+    float shelter = RfSat(p.shelter > bakedShelter ? p.shelter : bakedShelter);
+    float exposure = RfSat(0.3f + 0.9f * p.scour - 1.5f * shelter);
+    return SnowDepthFromCauses(shelter, exposure, 1.0f - RfSat(keep), 0.0f);
+}
+
+// Relative depth on a sheet-metal ledge (parapet cap, machine-room lid, stack hood) of size (sx, sz) at (px, pz) from its
+// corner, wind (wx, wz) in the same axes: a loose cover that runs out to bare metal at every edge, over 4 cm where it
+// slumps off a lee edge and up to 0.45 m where the wind separates over a windward one.
+RF_FN float RoofLedgeRelDepth(float px, float pz, float sx, float sz, float wx, float wz)
+{
+    float span = sx < sz ? sx : sz;
+    float reach = 0.3f * span < 0.45f ? 0.3f * span : 0.45f;
+    float d[4] = {px, sx - px, pz, sz - pz};
+    float facing[4] = {-wx, wx, -wz, wz};   // < 0: the wind comes in over this edge
+    float rel = 0.9f;
+    for (int i = 0; i < 4; ++i)
+        rel *= RfSmooth(0.0f, 0.04f + reach * RfSat(-facing[i]), d[i]);
+    return rel;
+}
+
+// snow_02's luminance (relative to its mean) with the dark outliers softly floored at 0.85. The scan has cracks and
+// twig hollows printed in it (4 % of it under 0.75) that repeat with the tile; the grain above the floor stays.
+RF_FN float SnowScanSoftFloor(float lum)
+{
+    float d = lum - 0.85f;
+    return 0.5f * (lum + 0.85f + RfSqrt(d * d + 0.01f));
 }
 
 #ifdef __cplusplus

@@ -177,6 +177,22 @@ SnowScan SnowSample(uint set, ScanFrame f, float2 uvMetres, float mean)
     return o;
 }
 
+// Drops what repeats with the tile. The scan's cracks and hollows are in its colour and in its relief (snow_02: tilt 1.7x
+// the average there), and read as a grid across a wide surface. Keeps the scan's grain and removes everything broader than
+// ~3 cm (its own mip 5, so at a distance, where the pixel's mip is coarser, nothing of the tile is left); the narrow
+// cracks that survive are floored. The metre scale is the caller's. Same set, mean, frame and metres as SnowSample's.
+void SnowScanDropTile(inout SnowScan a, uint set, float mean, ScanFrame f, float2 uvMetres)
+{
+    float2 tuv = ScanApply(f, float2(uvMetres.x, -uvMetres.y) / SNOW_TILE);
+    Texture2D<float4> scan = TexSetMap(set, TEXMAP_ALBEDO);
+    float mip = max(scan.CalculateLevelOfDetail(sWrap, tuv), 5.0);
+    a.alb /= max(scan.SampleLevel(sWrap, tuv, mip).rgb / mean, 0.2);
+    float l = max(dot(a.alb, float3(0.2126, 0.7152, 0.0722)), 0.01);
+    a.alb = lerp(1.0, a.alb / l, saturate(l / 0.85)) * SnowScanSoftFloor(l);
+    float3 broad = ScanNormal(f, TexSetNormalDecode(TexSetMap(set, TEXMAP_NORMAL).SampleLevel(sWrap, tuv, mip).rg));
+    a.n = normalize(float3(a.n.xy - broad.xy, a.n.z));
+}
+
 float3 SnowTangentNormal(PixelIn pin, float3 n, float strength)
 {
     float3 t = normalize(lerp(float3(0, 0, 1), n, strength));
@@ -319,13 +335,40 @@ float ApplySnow(PixelIn pin, inout Surface s)
     float slope = smoothstep(0.55, 0.92, pin.Ng.y);
     if (slope <= 0.0) return 0.0;
     float2 xz = pin.wpos.xz;
+    float want;
+    float thinGrey = 0.0;   // roofs-floors hook: a scoured crust under ~4 cm is grey, the bitumen showing through
+    // roofs-floors hook: on the roof, cover from settled depth and its causes (roof_shared.h), not the cover noise. The
+    // membrane carries its baked relative depth (block_roof.cpp: drift, scour, melt); up-facing ledges at roof height
+    // (parapet caps, machine-room lids) are narrow and wind-scoured.
+    bool roofBaked = pin.material == MAT_ROOF && pin.panelSize.y > 0.5;
+    bool roofLedge = !roofBaked && pin.Ng.y > 0.9 && pin.wpos.y > FacadeRoof(pin) - 0.05 &&
+                     (pin.flags & (VF_INDOOR | VF_VEHICLE)) == 0u;
+    if (roofBaked || roofLedge)
+    {
+        float rel = 0.45;
+        if (roofLedge && pin.material == MAT_RUST_METAL && pin.panelSize.x > 0.0)   // caps, lids: bare metal at the edges
+            rel = RoofLedgeRelDepth(pin.panelPos.x, pin.panelPos.y, pin.panelSize.x, pin.panelSize.y,
+                                    pin.windowRect.x, pin.windowRect.y);
+        if (roofBaked)   // parapet terms exact per pixel from the roof-local position; rooms and stacks interpolated
+            rel = RoofRelDepth(RoofParapetAt(pin.uv.x, pin.uv.y, pin.windowRect.x, pin.windowRect.y, pin.windowRect.z,
+                                             pin.windowRect.w, pin.extra.x, pin.extra.y, pin.panelSize.x),
+                               pin.panelPos.x, pin.panelPos.y);
+        float grain = 0.5 + 0.5 * (0.6 * SnowSimplex(xz.x * 0.9, xz.y * 0.9, 0x31u) +
+                                   0.4 * SnowSimplex(xz.x * 3.3, xz.y * 3.3, 0x32u));   // sastrugi, 1 m and 0.3 m
+        float depth = rel * g.snowAmount * SNOW_FALL_DEPTH_M;
+        want = slope * SnowCoverFromDepth(depth, grain);
+        thinGrey = 0.85 * (1.0 - smoothstep(0.012, 0.06, depth * (0.55 + 0.9 * grain)));
+    }
+    else
+    {
     float thr = 1.05 - g.snowAmount * 1.1;
     // The large-scale cover first: where even the finest detail (at most +0.15) cannot reach the threshold, stop
     // before the detail noise and the scans (most upward pixels in a wide view).
     float cover = SnowNoise(xz.x * 0.8 + 11.0, xz.y * 0.8, 0x13u) * 0.62 + (1.0 - pin.ao) * 0.55 + SnowMaterialBias(pin.material);
     if (cover + 0.15 < thr - 0.05) return 0.0;
     cover += (0.5 + 0.5 * SnowSimplex(xz.x * 3.0, xz.y * 3.0, 0x14u)) * 0.15;   // one octave is enough at 0.33 m
-    float want = slope * smoothstep(thr - 0.05, thr + 0.07, cover);
+    want = slope * smoothstep(thr - 0.05, thr + 0.07, cover);
+    }
     float trodden = 0.0;   // roofs-floors hook: trodden off the walked line, what is left compacted (roof_shared.h)
     if (pin.material == MAT_TREAD)
     {
@@ -337,13 +380,14 @@ float ApplySnow(PixelIn pin, inout Surface s)
     // The snow itself, cropped per object; it fills the surface's own hollows and joints first.
     ScanFrame f = ScanUvFrame(pin.seed + 0.31, SCAN_ALL);
     SnowScan a = SnowSample(TEXSET_SNOW_02, f, xz, SNOW_MEAN_02);
-    float snow = HeightBlend(SnowSurfaceHeight(pin), a.h, want, 2.5);
+    if (roofBaked || roofLedge) SnowScanDropTile(a, TEXSET_SNOW_02, SNOW_MEAN_02, f, xz);
+    float snow = HeightBlend(SnowSurfaceHeight(pin), a.h, want, (roofBaked || roofLedge) ? 0.9 : 2.5);   // roofs-floors: a thin crust feathers out
     if (snow <= 0.0) return 0.0;
     float dn = SnowNoise(xz.x * 2.1 + 5.0, xz.y * 2.1, 0x15u);
     float lum = lerp(SNOW_ALB_LEDGE, SNOW_ALB_WORN, saturate(0.25 + 0.6 * (dn - 0.5)));
     // Where the cover is thin (the wanted cover, before the heights decide) it is grey, wet slush: patches have a
     // melting rim, not a cut edge.
-    float slush = max(1.0 - smoothstep(0.2, 0.75, want), trodden);
+    float slush = max(1.0 - smoothstep(0.2, 0.75, want), max(trodden, thinGrey));
     float3 snowCol = a.alb * lum * float3(0.97, 0.99, 1.02) * lerp(1.0, 0.5, slush);
     s.albedo = lerp(s.albedo, saturate(snowCol), snow);
     s.rough = lerp(s.rough, lerp(a.rough, 0.4, slush), snow);

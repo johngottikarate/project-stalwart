@@ -259,3 +259,135 @@ a steep first hit counts as ground when it lies within a few cm of the walkable 
 - **How did they:** one fixed profile topology per element (fixed tread fractions, always a mid-riser point) lets every
   column stitch index to index. That removed the 2275 zero-area triangles that a variable point count made, and
   geomtest's winding check proves it.
+
+## Roof membrane with baked snow causes (claude-1, 2026-12-19)
+
+### What changed
+- **`Roof()`:** it now collects the machine rooms, the vent stacks (warm, heat 1) and the antenna bases as
+  `RoofObstacle`s. It emits the membrane last, through `BuildRoofMembrane` (`block_roof.cpp`), with the scene wind
+  turned into the block's frame. The rng sequence, parapets, caps, rooms, stacks and RecordSolid lines are unchanged.
+  claude-3 OK'd it.
+- **`RoofCausesAt`:** bakes the causes per 0.5 m vertex. The parapet lee e-folds over 2 h and the windward drift over
+  1.2 h. Obstacles cast a lee over 3 h with a 0.6 h side spread. Stacks melt a ring with a 0.6 m e-folding. Exposure is
+  1 - 5 x shelter. The vertices carry panelPos = (relative depth, melt) and panelSize.y = 1.
+- **rooftest:** 24 checks. The new roof checks cover drift in the machine room's lee, the stack's melt ring, depth
+  ordering, and cover being monotone in depth. Mutations: a reversed wind and a cold stack both fail as they should.
+
+### Verification
+- rooftest: 24 checks, 0 failed.
+- run_tests: 26/26.
+- The bare-fraction rounds are in `docs/agent-reports/shading.md`.
+
+### Round 6 shape (after claude-2's review)
+- **Stacks:** a stack's lee is a drift (more snow), not a bare patch.
+- **Melt:** each warm stack melts a ring that fades from 0.25 to 0.75 m round its base.
+- **Upwind parapet:** a small eddy drift at its foot (0.6 h), then a scoured band from 0.4 h to about 2 h in.
+- **Open field:** keeps a wind-packed cover (exposure 0.3).
+- **Walked lines:** RoofSite::walks; the machine-room door to each antenna, worn with a 0.25 m sigma.
+- **rooftest (26 checks):** adds the scour band inside the upwind parapet, with a reversed-wind mutation that fails as it should.
+
+### Rounds 7-8: exact parapet, a stair-free membrane, built-up detail (2026-12-19, stopped for the night)
+- **Round 7:** the parapet terms are now exact per pixel (RoofParapetAt / RoofRelDepth, shared C++/HLSL). The
+  render showed the steps were still there, so they never came from the parapet. The real cause was a jump in the
+  obstacle shelter at `along = +-ha` (0.7 past the windward face, 0 alongside the box). Fixed by blending across the
+  box. Stacks and walks were still finer than the 0.5 m grid.
+- **Membrane lines:** columns are refined over the whole roof and rows per ~3 m tile. Each line is split where
+  interpolating the baked terms would miss the exact depth by more than 0.03 at the interval's middle. The bar is a
+  quarter of the cover transition (0.11 relative depth at snow 0.35). Neighbouring tiles are zipped along their
+  shared column through the union of both row sets, so there are no T-junctions.
+- **rooftest (30 checks):**
+  - The shader's reconstruction is checked against the C++ reference over a 2D patch: 0.075. The mutation (the
+    uniform grid with the whole depth interpolated) gives 0.99.
+  - Watertight: 0 open edges. The mutation (no zipper) gives 444.
+  - Measured but rejected: tolerance 0.05 gave 0.23.
+- **Detail (step 3a, `BuildRoofDetails`):** cited to GOST 10923-93 3.2 and SP 17.13330.2017 5.1.17 / 5.1.20-21 /
+  5.1.24.
+  - Lap beads every 0.9 m (1000 mm rolls, 100 mm side lap).
+  - Repair patches, 3 mm proud with a bevel.
+  - At the parapet: a 100 mm cant, the membrane 300 mm up the face, a pressure bar and a sealant bead.
+  - Their MAT_ROOF vertices carry the membrane's snow terms.
+
+### Verification
+- rooftest 33/33 (after the rebase onto #76), run_tests 26/26.
+- **Was over budget at d9c2633:** blocks 834k verts / 691k tris against main's 666k / 481k, BuildScene +1.3 to
+  +1.8 s. The tensor line grid spent a line across the whole roof for every stack (about 8k tris a stack).
+- **Fixed (2026-12-21, claude-1):** stack terms smoothed at source (Gaussian melt ring sigma 0.4 m from the stack's
+  face; Gaussian side shoulder at least 0.5 m; drift lengths floored at 0.5 / 1 m; C1 Hermite across the box), and
+  the membrane rebuilt as a restricted quadtree (von Herzen & Barr 1987, "Accurate triangulations of deformed,
+  intersecting surfaces", SIGGRAPH; Pajarola 1998, "Large scale terrain visualization using the restricted quadtree
+  triangulation", IEEE Vis): 0.5 m roots, split at 13 test points to tolerance 0.075, cells under obstacles skipped,
+  2:1 balance, fans through hanging middles.
+  - What drove the cost (membrane tris on the 72 m roof, removing one cause at a time): all 31.7k; no stacks 17.9k;
+    no rooms 25.0k; no walks 24.2k; no antenna plinths 29.5k; none 6.6k. The stacks' lee shoulder is amplified
+    about 3x through the exposure term (exposure = 0.3 - 1.5 shelter), so it needs the finest cells.
+  - Tolerance sweep (rooftest dense read-back of the mesh, bar 0.11): 0.05 -> 0.049, 0.07 -> 0.075, 0.09 -> 0.103.
+    Chosen 0.075 (measured 0.0753).
+  - Membrane per block: 47.8k / 36.6k (line grid) -> 22.1k / 17.1k.
+  - geomtest against origin/main bb0687b (steps landed), 3 interleaved runs: blocks 789.9k verts / 544.8k tris ->
+    829.4k / 594.7k (+39k verts, +50k tris); BuildScene base 8459 / 9090 / 8657 ms, roof 9246 / 8857 / 8896 ms
+    (median +0.24 s, budget +0.5 s).
+- **Round 9c (891696e):** the plain Gaussian melt (9a, 6.0 % bare) never bared a stack's base and its side tails
+  cancelled the scour band; a flat-topped melt exp(-(d/0.5)^4/2) and a compact smoothstep shoulder give 10.5 % bare
+  from above (round 6: 12.9 %). Sheets: `review/shading/sidebyside/roofs/roof9c/sheet_roof_top.png` (Norilsk),
+  `sheet_roof_from_above.png` (St Petersburg).
+- **GPU, main bb0687b vs 9c** (perfab, 1600x900, 5 interleaved runs, median of paired deltas): roof_from_above
+  +0.155 ms, roof_top +0.087, qa_gothic_canopy_top +0.005, entrance_approach +0.058, street_overview +0.064 (budget
+  +0.3 ms). Not timed: street_porch, qa_entrance_door, qa_porch_side (no roof in frame).
+- **Step 3b (fd794ba):** drain sumps (20 mm cosine dish, r 0.75 m, SP 17.13330.2017 5.1.25) with a cast-iron
+  clamping ring and ten-rib dome grate (Zurn P100 dome 12.5 x 4.25 in,
+  https://www.zoro.com/zurn-cast-iron-roof-drain-dome-p100-dome-ci/i/G4437395/ ; Josam 21508, a 4.6 in dome on a
+  15.25 in body,
+  https://www.webstaurantstore.com/josam-21508-z-22-15-1-4-cast-iron-roof-drain-with-cast-iron-dome-grate-and-8-no-hub-outlet/83821508Z22.html
+  ; no Soviet funnel drawing found, so the size is the type's, not a GOST's); membrane aprons up stacks and the machine
+  room (5.1.19-5.1.20); the exit door on a 0.3 m sill block with a step. rooftest 38/38 (sump depth, dish within
+  0.7 mm, details on the dish, each with a mutation). Blocks 619.9k tris (+75k on main).
+- **Upstand uv (f9dcc9a):** detail vertices took uv = roof-local (x, z), constant up a vertical face, so parapet and
+  apron upstands streaked. The turned-up membrane is now unfolded onto the roof plane ((x, z) - h d, d the face's
+  roof-side direction) with the tangent frame solved from that mapping; rooftest 40/40 (uv / surface area 1.00-1.41
+  on steep MAT_ROOF triangles, plan uv as mutation 0.00). Sheets: `review/shading/sidebyside/roofs/roof3b/`.
+- **GPU, main vs 3b** (5 runs): roof_from_above +0.085, rf_drain +0.096, rf_stack -0.180, roof_top +0.666,
+  street_overview +0.375 ms. NOT a valid result: the GPU was not idle (perfab waited twice), roof_top ranged
+  1.43-3.36 ms on 3b and 1.32-3.58 on main. Re-timed (7 runs, idle-gated, no waits): roof_top +0.161 ms,
+  street_overview -0.053 ms (one 5.69 ms outlier on 3b, the median holds). All timed views within +0.3 ms.
+- Not re-measured after 9c / 3b: BuildScene (last +0.24 s median at 4d12d08, +20k tris since).
+
+### Round 10 (2026-12-21, after claude-2's verdict on 9c / 3b)
+- **Hook marks in the snow:** printed in snow_02 (2.4 % of it under 0.7 of its mean) and in its normals (tilt 0.53 under
+  0.6 of the mean, 0.30 above it). Flooring the colour alone (first pass, `roof10/first/`) left a grid from above. Colour
+  and normal are now high-passed against the scan's own mip 5 (~3 cm), then floored at 0.85. Roof path of ApplySnow only.
+  Scan height was left alone: it differs by 0.03-0.06 at the marks.
+- **White strips over the melt rings:** lap beads halve their runs until a straight run is within 0.03 of the relative
+  depth. A first version split on the keep (0.04) and still left a short strip: the lee drift multiplies it by up to 2.8.
+  rooftest compares beads with the membrane's own triangles: 0.058 off, 0.738 with 1 m runs (the mutation).
+- **Caps, lids, stack hoods:** RoofLedgeBox bakes the sheet's own plan, RoofLedgeRelDepth bares every edge, wider behind
+  a windward one, and the cover feathers as the membrane's does (HeightBlend 0.9).
+- **roof_top** reframed over the open roof: eye 10.2, 28.1, 6.0, look 16, 26.4, 8.2 (in the rf-*10 variants' cfg only).
+- rooftest 45/45, run_tests 26/26. Bare from above 10.9 % (3b: 10.9 %). Sheets: `review/shading/sidebyside/roofs/roof10/`.
+- **BuildScene, main 086d533 vs r10** (8 clean interleaved pairs, quiet machine, timestamped): median 9013 -> 9223 ms,
+  +0.21 s (median of paired deltas +0.27, range -0.04 to +0.84; budget +0.5 s). Three earlier sets the same afternoon were
+  thrown away: other agents were compiling.
+- **GPU, main vs r10** (perfab, 1600x900, 5 runs, median of paired deltas; budget +0.3 ms): roof_top +0.208 ms (pairs
+  +0.605, +0.208, +0.174, +0.234, -2.513: one 4.86 ms run on main). roof_from_above: cannot tell (median +0.181, pairs
+  -0.915 to +1.139). Superseded by the steady timing below.
+- **After the rebase onto 4x anti-aliasing (main 9cc7712), the numbers to land on.** steadyab, 1600x900, 3 rounds, main vs
+  roofs, budget +0.3 ms: roof_top 1.171 -> 1.354 (**+0.183**, noise 0.078: inside even with its noise); roof_from_above
+  1.842 -> 2.078 (**+0.236**, noise 0.109: inside at the median, not proven, since difference plus noise is 0.345);
+  street_overview 4.076 -> 4.245 (+0.169, noise 0.294: steadyab says within noise, but all three rounds went the same way,
+  +0.101, +0.112, +0.169, on a view already over its own budget); street_entry 2.603 -> 2.592 (-0.011, within noise).
+  The pictures match the passed r10 ones (`roofs/roof11/pair_r10_vs_rebased.png`); the lap lines from above are fainter.
+- **SnowScanDropTile (7d65729, 5822287):** the tile removal as a function beside SnowSample, for the ground snow.
+  scene.ps.cso byte-identical before and after.
+- **Albedo against distance** (the same ground area at 2 / 10 / 30 m, fov 50, final albedo with its snow, inverted through
+  the post chain with the material forced to 0, .25, .5, .75, 1 as `review/windows/albedo_exact.py`; budget 2 %):
+  open roof snow 0.6759 / 0.6745 / 0.6735 (-0.4 % at 30 m); the edge of a scour patch 0.5138 / 0.5159 / 0.5157 (+0.4 %);
+  the entrance_3 landing 0.2809 / 0.2851 / 0.2859 (+1.8 %, inside the budget with little to spare). One patch each,
+  1.5 x 1.5 m on the roof, 1.7 x 0.84 m on the landing (654 px at 30 m). `review/shading/sidebyside/roofs/roof10/albedo/`.
+- **Known misses:** faint crack relief within ~2 m (features under 3 cm pass the high-pass); lap lines faintly visible
+  through the snow from above; no snow volume or cornice; two near-black scour ovals by the parapet; plain concrete ledges
+  (stack tops under the hoods) keep the flat 0.45 depth. roof_top has no reference photo of the same kind.
+
+### Restart point
+1. Round 10 PASSED the look gate (claude-2, 2:57 PM CT 2026-12-21); rebased on main 9cc7712, rebuilt, tested and timed the
+   same day. Ready to land.
+   Follow-ups: the scour patches beside two rooms are near twins from above (vary them by the room's position); canopy tops.
+2. At landing the coordinator adds roof_from_above, roof_top (new framing), rf_drain, rf_stack, rf_exit to data/scene.cfg.

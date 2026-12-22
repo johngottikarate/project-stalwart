@@ -2,6 +2,7 @@
 // Shapes come from the fields in src/shared/roof_shared.h, which the shader (shaders/roof_floor.hlsli) reads too.
 #pragma once
 #include "geometry/mesh_builder.h"
+#include "shared/roof_shared.h"
 #include <vector>
 
 namespace sw::geo {
@@ -36,5 +37,68 @@ void BuildPorchSteps(MeshBuilder& b, const PorchSteps& s, V3* boxMin = nullptr, 
 struct NosingWear { float chip = 0, round = 0, dish = 0, spall = 0; };
 NosingWear PorchNosingWear(const PorchSteps& s, int k, float across);
 uint32_t PorchAngleMask(const PorchSteps& s);
+
+// A flat roof inside its parapets, in the builder's local frame (before b.xf). Obstacles stand on the membrane and
+// shelter snow in their lee or melt it round them; the parapets are obstacles along the four edges.
+struct RoofObstacle
+{
+    float x0, z0, x1, z1;  // plan box (local m)
+    float h;               // height above the membrane (m)
+    float heat = 0;        // 0..1: warm air leaking out (vent stacks over the flats); melts a ring round it
+    float doorU0 = 0, doorU1 = 0;   // a door's span (local x) in the +z face: no apron there, the threshold instead
+};
+struct RoofSite
+{
+    float x0, x1, z0, z1;  // membrane rectangle, local
+    float y;               // membrane height, local
+    float parapetH;        // parapet height above the membrane
+    V3 windLocal;          // SCENE_WIND_TO in this frame (unit, y = 0)
+    std::vector<RoofObstacle> obstacles;
+    struct Walk { float ax, az, bx, bz; };
+    std::vector<Walk> walks;   // trodden lines (the exit door to the antennas the technicians tend)
+    struct Drain { float x, z; };
+    std::vector<Drain> drains; // internal funnels: the membrane dips into a sump round each (RoofSumpDip)
+    float cell = 0.5f;     // grid spacing (m): drift and melt gradients live at this scale
+    float seed = 0;
+};
+
+// The snow causes (roof_shared.h SnowDepthFromCauses inputs) at local plan point (x, z).
+struct RoofSnowCauses
+{
+    float shelter = 0, exposure = 0, melt = 0, wear = 0;   // the combined causes
+    float bakedShelter = 0, keep = 1;                      // the room / stack terms the grid carries
+    RoofParapet parapet{0, 0};                             // the parapet's, exact (roof_shared.h)
+    float relDepth = 0;                                    // RoofRelDepth, what the shader computes
+};
+RoofSnowCauses RoofCausesAt(const RoofSite& r, float x, float z);
+
+// The drain sump (SP 17.13330.2017 5.1.25: the membrane lowered 15-20 mm within 0.5-1 m of an internal funnel): a
+// cosine dish 20 mm deep, 0.75 m in radius. Returns how far below r.y the membrane lies at (x, z); slope (optional)
+// gets d(height)/dx, d(height)/dz for the normal.
+float RoofSumpDip(const RoofSite& r, float x, float z, float* slopeX = nullptr, float* slopeZ = nullptr);
+
+// Each drain's cast-iron clamping ring and ribbed dome grate, seated in its sump.
+void BuildRoofDrains(MeshBuilder& b, const RoofSite& r);
+
+// Emits the membrane (MAT_ROOF) as a restricted quadtree whose vertices carry the smooth snow terms (panelPos = (room /
+// stack shelter, keep), panelSize = (parapet height, 1 = baked), windowRect = the roof rect, extra = the local wind,
+// uv = roof-local x, z); snow.hlsli adds the parapet's exactly per pixel. Cells split where interpolating the baked
+// terms would miss the exact depth; leaves next to a split neighbour are fanned through its hanging middle, so the
+// membrane has no T-junctions. Leaves material / seed / flags reset as BuildPorchSteps.
+void BuildRoofMembrane(MeshBuilder& b, const RoofSite& r, bool fanHanging = true);   // false: rooftest's mutation
+
+// The quadtree's leaves (roof-local rects), for rooftest's statistics.
+struct RoofLeaf { float x0, z0, x1, z1; };
+void RoofMembraneLeaves(const RoofSite& r, std::vector<RoofLeaf>& leaves);
+
+// The membrane's built-up detail (block_roof.cpp: laps, repair patches, the parapet's cant, upstand, pressure bar and
+// sealant), its MAT_ROOF vertices carrying the same snow terms as the membrane's.
+// The lap beads split where a straight run would miss the baked terms (false: rooftest's mutation, plain 1 m runs).
+void BuildRoofDetails(MeshBuilder& b, const RoofSite& r, bool splitBeads = true);
+
+// A sheet-metal box whose top carries its own plan for the snow (RoofLedgeRelDepth): panelPos = metres from its corner,
+// panelSize = its size, windowRect.xy = the local wind. joinX / joinZ: the sheet butts others at both ends along that
+// axis, so those ends are not edges.
+void RoofLedgeBox(MeshBuilder& b, V3 p, V3 q, V3 windLocal, bool joinX = false, bool joinZ = false);
 
 } // namespace sw::geo

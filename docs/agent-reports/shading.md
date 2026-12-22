@@ -806,6 +806,52 @@ pre-landing re-time on a quiet machine.
 The steps are reported to the coordinator after round 8. Next is the roof: measure the bare fraction from above in snow
 first, then set 17 on MAT_ROOF and the membrane, parapet, drain, exit and vent geometry.
 
+## Phase 2b: roof snow from its causes (claude-1, 2026-12-19)
+
+### References
+- `spb_roofs_from_above_winter.jpg` (St Petersburg, February 2022, CC BY-SA 4.0, Nikolai Bulykin). The building type is
+  not verified, but this is about snow on a flat roof. A luminance crop of the near flat roof gives bare 33.5 %,
+  transition 15.5 %, snow 51.1 %: the target comes from this photo, not a guess. What it shows: drifts along the
+  parapets and behind the roof boxes, the open field scoured to grey strips, and no hard edges.
+- Moscow wind: a sodar record 2004-2014 (Russ. Meteorol. Hydrol. 2015, doi 10.3103/S1068373915100015) shows a stable
+  south-westerly mode, with easterly flow only in Siberian-high spells. `SCENE_WIND_TO` in `roof_shared.h` is the
+  scene's one wind.
+- Drift geometry: SP 20.13330.2016 annex B and ASCE 7 7.7-7.8 (drift width w = 4 hd).
+
+### What changed
+- **Shared functions** (`roof_shared.h`): `SnowDepthFromCauses(shelter, exposure, melt, wear)` and
+  `SnowCoverFromDepth(depth, grain)`.
+- **Baking** (`block_roof.cpp`): the roof bakes its causes per 0.5 m vertex: parapet lee and windward drift,
+  machine-room and stack lee, and melt rings round the warm vent stacks.
+- **Snow shader** (`ApplySnow`): it reads the baked depth instead of the cover noise. Ledges at roof height (caps,
+  lids) get a scoured crust, thin snow greys, and the roof's height blend is softer, so edges feather.
+
+### Rounds (bare / transition, from above, albedo crop; reference 33.5 / 15.5 %)
+| Round | Change | Bare | Transition |
+| --- | --- | ---: | ---: |
+| main | cover noise | 57.0 % | 2.3 % |
+| roof1 | causes | 0.1 % | 1.5 % |
+| roof2 | shorter drifts | 8.2 % | 2.2 % |
+| roof3 | stronger scour, thin grey | 10.3 % | 2.2 % |
+| roof4 | 1.2-5 cm hides | 15.4 % | 2.4 % |
+| roof5 | soft blend, scour 5x | 12.3 % | 3.1 % |
+
+| roof6 | set 17 + shape (scour band, stack drift, 0.5-1 m melt rings, walked lines) | 12.9 % | 4.3 % |
+
+**Target corrected after round 5 (claude-2):** the cropped near roof in the spb photo is a pitched standing-seam metal
+roof, where snow slides off between the seams. The flat roofs in the same photo are almost wholly white. The target for
+a flat bitumen roof in late winter is 5-15 % bare: a feathered scour band at the upwind parapet, small melt rings at the
+warm stacks, and the walked line to the exit. Round 6 meets it at 12.9 %. A known miss: the band's edge shows the
+0.5 m bake grid as steps from above. A finer grid or a per-pixel cause evaluation would fix it.
+
+**Set 17 on MAT_ROOF:** tarred_gravel at a 2.2 m tile. The scan's own mean is (0.053, 0.046, 0.038), dark and warm
+from the binder stain. It is tinted to a neutral 0.10, inside a 0.05-0.15 range that runs from the asphalt binder
+(fresh 0.04, worn 0.12, Lagarde) to a light mineral dressing. albedotest: 0 failures.
+
+Before round 6: the bare fraction converged, but at about half the reference, and the transition stays low. Part of the reason: the
+reference's bare roof is light metal sheet, so its luminance classes don't map onto our near-black bitumen. The
+tarred-gravel scan (step 2) changes the bare albedo. Renders are in `review/shading/sidebyside/roofs/roof1`..`roof5`.
+
 ## Ingenuity (phase 2b, walked floors)
 - **Reuse:** one footfall field (`src/shared/roof_shared.h`, compiled as both C++ and HLSL) drives:
   - the geometry: dish depth, chip size, spall depth;
@@ -817,6 +863,10 @@ first, then set 17 on MAT_ROOF and the membrane, parapet, drain, exit and vent g
 - **Shortcut:** the bare-steel colour and the paint colour are constants, not scans, and the rust scan's occlusion
   stands in for a height map that set 2 does not ship. This breaks within about 30 cm of a nosing: the paint edge
   follows rust pits rather than a measured film thickness.
+- **Reuse (roof snow):** "cover from causes" is one function pair with the causes as inputs. The roof bakes shelter,
+  exposure and melt from its parapets, rooms and stacks. The ground snow, which still uses the camouflage noise
+  (claude-3's), can call the same functions with the building's lee, the walked paths and the trees. Drift depth is a
+  physical depth in metres, so it can later raise drift geometry or POM too.
 - **How did they:** the reference photo was read closely: angles only on the middle nosings, spalling behind the leg
   caused by rust jacking, paint gone where feet land. The chip and spall geometry is built from those causes, not from
   noise alone. rooftest checks that wear peaks on the walked line, and a uniform bevel fails it.
