@@ -932,6 +932,7 @@ private:
                     const V3 n = b_.xf.Dir(w.N);
                     cap.settled = LedgeSnowDepth(-(n.x * SCENE_WIND_TO_X + n.z * SCENE_WIND_TO_Z), 0.0f, 0.0f, 0.0f, snow_);
                     cap.coarse = !isMain_;
+                    cap.wander = 0.05f;
                     cap.seed = H(tkey, 7);
                     BuildLedgeCap(b_, cap);
                 }

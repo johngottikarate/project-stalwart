@@ -105,8 +105,8 @@ void RoofLedgeBox(MeshBuilder& b, V3 p, V3 q, V3 windLocal, bool joinX = false, 
 // Settled depth (m) on a ledge at the foot of a wall, from the roof's causes. facing: 1 the wind blows straight onto the
 // wall, -1 straight away from it (the building then takes most of the slanting fall itself). height01: 0 at the ground,
 // 1 at the roof (more wind). cover: share of the fall a slab above keeps off. melt: heat through the window. snow:
-// [weather] snow.
-float LedgeSnowDepth(float facing, float height01, float cover, float melt, float snow);
+// [weather] snow. nook: 1 a sill set back in its opening, where drifting snow is caught too, 0 an open ledge.
+float LedgeSnowDepth(float facing, float height01, float cover, float melt, float snow, float nook = 0.0f);
 
 struct SnowLedge
 {
@@ -115,8 +115,10 @@ struct SnowLedge
     float width = 0, depth = 0;   // along right, along out (m)
     float settled = 0;            // LedgeSnowDepth; the cap's crown is lower where the ledge is too narrow to hold it
     float gap0 = 0, gap1 = 0;     // a span along `right` cleared by an opened sash (none when equal)
+    float over = 0;               // how far the crown may bulge past the drip edge, tucked back under itself (m)
+    float wander = 0;             // a wide slab: the edges wander this far in, and one or two bites have fallen off (m)
     bool openBack = false;        // a rail: the snow rounds off on both long sides
-    bool coarse = false;          // seen across the yard only: 12 triangles
+    bool coarse = false;          // seen across the yard only: 16 triangles
     float seed = 0;
 };
 // One rounded cap (MAT_SNOW): full height at the wall, thinner toward the drip edge, down to the ledge at every open edge.

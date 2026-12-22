@@ -392,6 +392,7 @@ private:
             cap.settled = LedgeSnowDepth(-(cap.out.x * SCENE_WIND_TO_X + cap.out.z * SCENE_WIND_TO_Z), 0.0f, 0.0f, 0.0f,
                                          cfg_.Num("weather", "snow", 0.0f));
             cap.seed = 0.37f;
+            cap.wander = 0.05f;
             BuildLedgeCap(b_, cap);
         }
         {

@@ -65,8 +65,8 @@ std::string LedgeCapFault(const Mesh& m, const SnowLedge& l)
         const V3 p = P(i);
         const float u = Dot(p, l.right), v = Dot(p, l.out);
         if (v < -1e-4f) return "it pierces the sash";
-        if (v > l.depth + 1e-4f || u < -1e-4f || u > l.width + 1e-4f) return "it hangs past the ledge";
-        if (p.y < 0.0f) return "it sinks into the ledge";
+        if (v > l.depth + l.over + 1e-4f || u < -1e-4f || u > l.width + 1e-4f) return "it hangs past the ledge";
+        if (p.y < (v > l.depth - 1e-4f ? -l.over : 0.0f)) return "it sinks into the ledge";
         if (l.gap1 > l.gap0 && u > l.gap0 + 0.01f && u < l.gap1 - 0.01f && p.y > 0.004f) return "snow in the swept span";
     }
     for (const auto& [e, n] : edges)
@@ -641,10 +641,11 @@ int main()
         sill.width = 1.5f;
         sill.depth = 0.184f;
         sill.settled = 0.12f;
+        sill.over = 0.014f;
         SnowLedge broken = sill, rail = sill, canopy = sill, farSill = sill, farRail;
         broken.gap0 = 0.85f, broken.gap1 = 1.4f;
-        rail.depth = 0.072f, rail.width = 2.7f, rail.openBack = true;
-        canopy.depth = 1.5f, canopy.width = 2.8f, canopy.settled = 0.157f;
+        rail.depth = 0.072f, rail.width = 2.7f, rail.openBack = true, rail.over = 0.0f;
+        canopy.depth = 1.5f, canopy.width = 2.8f, canopy.settled = 0.157f, canopy.over = 0.0f, canopy.wander = 0.05f;
         farSill.coarse = true;
         farRail = rail, farRail.coarse = true;
         const std::pair<const char*, const SnowLedge*> cases[] = {{"sill", &sill}, {"broken sill", &broken}, {"rail", &rail},
@@ -675,14 +676,15 @@ int main()
             float top = 0;
             for (const auto& v : m.vertices) top = std::max(top, v.pos.y - sill.back.y);
             std::printf("  ledge cap: %.0f mm crown on a 184 mm sill under 120 mm of fall\n", top * 1000.0f);
-            Check(top > 0.03f && top < 0.085f, "ledge cap: the crown is not 3 to 8.5 cm");
+            Check(top > 0.08f && top < 0.12f, "ledge cap: 12 cm of fall does not leave a crown of 8 to 12 cm");
             Mesh none;
             MeshBuilder nb(none);
             SnowLedge noFall = sill;
             noFall.settled = 0.0f;
             Check(BuildLedgeCap(nb, noFall) == 0 && none.vertices.empty(), "ledge cap: a cap without snow");
         }
-        Check(LedgeCausesOk(LedgeSnowDepth), "ledge causes: the depth does not follow them");
+        Check(LedgeCausesOk([](float f, float h, float c, float m, float s) { return LedgeSnowDepth(f, h, c, m, s, 1.0f); }) &&
+                  LedgeCausesOk([](float f, float h, float c, float m, float s) { return LedgeSnowDepth(f, h, c, m, s, 0.0f); }), "ledge causes: the depth does not follow them");
         Check(!LedgeCausesOk([](float f, float h, float c, float m, float s) { return LedgeSnowDepth(-f, h, c, m, s); }),
               "selftest ledge causes: a backwards wind passed");
         Check(!LedgeCausesOk([](float f, float h, float c, float, float s) { return LedgeSnowDepth(f, h, c, 0, s); }),

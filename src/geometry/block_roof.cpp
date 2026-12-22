@@ -824,9 +824,9 @@ void RoofLedgeBox(MeshBuilder& b, V3 p, V3 q, V3 windLocal, bool joinX, bool joi
     b.panel = old;
 }
 
-float LedgeSnowDepth(float facing, float height01, float cover, float melt, float snow)
+float LedgeSnowDepth(float facing, float height01, float cover, float melt, float snow, float nook)
 {
-    const float shelter = 0.6f * RfSat(facing);                               // the foot of a windward face
+    const float shelter = (0.6f + 0.35f * nook) * RfSat(facing);                               // the foot of a windward face
     const float exposure = 0.15f + 0.35f * RfSat(height01);                   // the wind grows with height
     const float shaded = 0.65f * (1.0f - RfSmooth(-0.6f, 0.2f, facing));      // the wall upwind takes the slanting fall
     const float rel = SnowDepthUnderCover(SnowDepthUnderCover(SnowDepthFromCauses(shelter, exposure, melt, 0.0f), shaded), cover);
@@ -836,8 +836,9 @@ float LedgeSnowDepth(float facing, float height01, float cover, float melt, floa
 size_t BuildLedgeCap(MeshBuilder& b, const SnowLedge& l)
 {
     constexpr float kLift = 0.001f, kTau = 6.2831853f;
-    // Settled snow stands at most about three quarters as high as its ledge is deep before it slides off.
-    const float lim = 0.75f * l.depth, crown = lim * (1.0f - std::exp(-l.settled / std::max(lim, 1e-3f)));
+    // Settled snow stands at most about 0.8 times as high as its ledge is deep before it slides off.
+    const float lim = std::max(0.8f * l.depth, 1e-3f);
+    const float crown = l.settled / std::sqrt(std::sqrt(1.0f + std::pow(l.settled / lim, 4.0f)));
     if (crown < 0.008f || l.width < 0.1f || l.depth < 0.03f) return 0;
     const uint64_t key = static_cast<uint64_t>(l.seed * 16777216.0f);
     const float p0 = kTau * Hash01(key, 1), p1 = kTau * Hash01(key, 2), p2 = kTau * Hash01(key, 3);
@@ -846,13 +847,13 @@ size_t BuildLedgeCap(MeshBuilder& b, const SnowLedge& l)
     auto shoulder = [](float t) { t = 1.0f - RfSat(t); return std::sqrt(std::max(0.0f, 1.0f - t * t)); };
 
     std::vector<float> us, vs;   // along the ledge; from the wall out
-    if (l.coarse) us = {0.0f, endRound, l.width - endRound, l.width};
+    if (l.coarse) us = {0.0f, endRound, 0.5f * l.width, l.width - endRound, l.width};
     else
     {
         us = {0.0f, 0.12f * endRound, 0.45f * endRound, endRound,
               l.width - endRound, l.width - 0.45f * endRound, l.width - 0.12f * endRound, l.width};
         const float inner = l.width - 2.0f * endRound;
-        const int n = std::max(1, static_cast<int>(std::lround(inner / 0.3f)));
+        const int n = std::max(1, static_cast<int>(std::lround(inner / (l.wander > 0.0f ? 0.12f : 0.3f))));
         for (int i = 1; i < n; ++i) us.push_back(endRound + inner * static_cast<float>(i) / static_cast<float>(n));
     }
     constexpr float kGapEdge = 0.06f;
@@ -882,12 +883,22 @@ size_t BuildLedgeCap(MeshBuilder& b, const SnowLedge& l)
     };
     tidy(us);
     tidy(vs);
+    const bool tuck = l.over > 0.0f && !l.coarse && !l.openBack;
+    if (tuck) vs.insert(vs.end(), {l.depth, l.depth});   // the lip's edge again (a crease), then back under it to the sill's face
 
+    const float dome = 0.25f + 0.45f * RfSat(crown / 0.12f);
     auto height = [&](float u, float v) {
         float h = crown * shoulder((l.depth - v) / round) * shoulder(std::min(u, l.width - u) / endRound);
         if (l.openBack) h *= shoulder(v / round);
-        else h *= 1.0f - 0.12f * v / l.depth;    // a little thinner toward the drip edge
-        if (!l.openBack) h *= 0.7f + 0.3f * std::sin(0.5f * kTau * u / l.width);   // mounded: the jambs shelter the ends
+        else
+        {
+            h *= 1.0f - 0.2f * v / l.depth;      // slumped against the sash, thinner toward the drip edge
+            if (l.wander <= 0.0f)                // a sill's mound: fullest near the middle, the deeper the rounder
+            {
+                const float t = std::pow(RfSat(u / l.width), 0.8f + 0.45f * Hash01(key, 4));
+                h *= 1.0f - dome * (1.0f - std::pow(std::max(0.0f, std::sin(0.5f * kTau * t)), 0.7f));
+            }
+        }
         h *= 0.86f + 0.09f * std::sin(kTau * (u + 0.4f * v) / 0.93f + p0) + 0.05f * std::sin(kTau * (u - 0.7f * v) / 0.41f + p1);
         if (gap)
         {
@@ -897,20 +908,44 @@ size_t BuildLedgeCap(MeshBuilder& b, const SnowLedge& l)
         return h;
     };
     const size_t nu = us.size(), nv = vs.size();
+    const int bites = l.wander > 0.0f ? 1 + static_cast<int>(Hash01(key, 5) * 1.999f) : 0;
     std::vector<V3> pos(nu * nv), nrm(nu * nv, V3{0, 0, 0});
     std::vector<float> hs(nu * nv), arc(nu * nv, 0.0f);   // arc: metres over the cap from the wall, so the scan never stretches
     const float wander = std::min(0.012f, 0.08f * l.depth);
     for (size_t i = 0; i < nu; ++i)
     {
-        const float pull = 1.0f - wander / l.depth * (0.5f + 0.5f * std::sin(kTau * us[i] / 0.57f + p2));   // the front edge wavers
+        // The front edge wavers; a wide slab's wanders and has lost a bite or two, a deep sill's crown bulges past it.
+        const float u0 = us[i];
+        float in = wander * (0.5f + 0.5f * std::sin(kTau * u0 / 0.57f + p2));
+        if (l.wander > 0.0f)
+            in = l.wander * (0.5f + 0.3f * std::sin(kTau * u0 / 1.13f + p2) + 0.2f * std::sin(kTau * u0 / 0.37f + p0));
+        for (int b1 = 0; b1 < bites; ++b1)
+        {
+            const uint64_t s = 10 + static_cast<uint64_t>(b1) * 3;
+            const float at = l.width * (0.12f + 0.36f * Hash01(key, s) + 0.42f * static_cast<float>(b1)), r = 0.14f + 0.12f * Hash01(key, s + 1);
+            in += (0.09f + 0.09f * Hash01(key, s + 2)) * (1.0f - RfSmooth(0.35f * r, r, std::fabs(u0 - at)));
+        }
+        const float lip = tuck ? l.over * RfSat(height(u0, 0.5f * l.depth) / crown) : 0.0f;
+        if (lip > 0.0f) in *= 1.0f - RfSat(2.0f * lip / l.over);
+        const float net = lip - in, pull = 1.0f + net / l.depth, below = std::max(net, 0.0f);
         for (size_t j = 0; j < nv; ++j)
         {
             const size_t k = i * nv + j;
-            hs[k] = height(us[i], vs[j]);
-            pos[k] = l.back + l.right * us[i] + l.out * (vs[j] * pull) + V3{0, kLift + hs[k], 0};
+            const bool under = tuck && j + 1 == nv;
+            hs[k] = height(u0, vs[j]);
+            float u = u0;
+            if (l.wander > 0.0f)   // the ends wander too
+            {
+                const float side = 0.5f * l.width - u0, off = l.wander * (0.5f + 0.5f * std::sin(kTau * vs[j] / 0.71f + p1 + (side > 0 ? 0.0f : 2.0f)));
+                u += off * side / (0.5f * l.width);
+            }
+            pos[k] = l.back + l.right * u + l.out * (under ? std::min(l.depth, l.depth * pull) : vs[j] * pull) + V3{0, under ? kLift - below : kLift + hs[k], 0};
+            if (under) hs[k] = below;
             if (j > 0) arc[k] = arc[k - 1] + Length(pos[k] - pos[k - 1]);
         }
     }
+    // Every triangle winds the same way over the grid; `up` says which way that is (the lip's underside faces down).
+    const float up = Cross(l.out, l.right).y > 0.0f ? 1.0f : -1.0f;
     struct T3 { size_t a, b, c; };
     std::vector<T3> tris;
     for (size_t i = 0; i + 1 < nu; ++i)
@@ -919,13 +954,15 @@ size_t BuildLedgeCap(MeshBuilder& b, const SnowLedge& l)
             const size_t a = i * nv + j, c = a + 1, e = a + nv, f = e + 1;
             if (std::max({hs[a], hs[c], hs[e], hs[f]}) < 0.002f) continue;   // swept bare
             const bool diagAF = std::fabs(hs[a] - hs[f]) <= std::fabs(hs[c] - hs[e]);
-            if (diagAF) { tris.push_back({a, c, f}); tris.push_back({a, f, e}); }
-            else { tris.push_back({a, c, e}); tris.push_back({c, f, e}); }
+            auto add = [&](size_t p, size_t q, size_t r) {
+                if (Length(Cross(pos[q] - pos[p], pos[r] - pos[p])) > 2e-7f) tris.push_back({p, q, r});
+            };
+            if (diagAF) { add(a, c, f); add(a, f, e); }
+            else { add(a, c, e); add(c, f, e); }
         }
     for (const T3& t : tris)
     {
-        V3 n = Cross(pos[t.b] - pos[t.a], pos[t.c] - pos[t.a]);
-        if (n.y < 0) n = -n;
+        const V3 n = Cross(pos[t.b] - pos[t.a], pos[t.c] - pos[t.a]) * up;
         for (size_t k : {t.a, t.b, t.c}) nrm[k] += n;
     }
     const uint32_t mat = b.material, flags = b.flags;
@@ -951,8 +988,7 @@ size_t BuildLedgeCap(MeshBuilder& b, const SnowLedge& l)
     };
     for (const T3& t : tris)
     {
-        V3 n = Cross(pos[t.b] - pos[t.a], pos[t.c] - pos[t.a]);
-        if (n.y < 0) n = -n;
+        const V3 n = Cross(pos[t.b] - pos[t.a], pos[t.c] - pos[t.a]) * up;
         const uint32_t ia = id(t.a), ib = id(t.b), ic = id(t.c);
         b.Tri(ia, ib, ic, pos[t.a], pos[t.b], pos[t.c], n);
     }

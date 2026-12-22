@@ -147,7 +147,7 @@ public:
         // Undersides never take snow.
         Mesh& m = b_.mesh();
         for (size_t i = v0; i < m.vertices.size(); ++i)
-            if (m.vertices[i].normal.y < -0.3f) m.vertices[i].flags |= VF_NO_SNOW;
+            if (m.vertices[i].normal.y < -0.3f && m.vertices[i].material != MAT_SNOW) m.vertices[i].flags |= VF_NO_SNOW;
         Reset();
         std::printf("[facade_life] %d glazed loggias (%d pushed out, %d clad parapets), %d PVC windows, %d lines with %d garments, "
                     "%d rugs, %d dishes, %d AC units, %d flower boxes, %d antennas, %d cables; %zu verts, %zu tris\n",
@@ -1152,7 +1152,7 @@ private:
                 l.out = s.normal;
                 l.seed = H(r, 120);
                 l.coarse = bi != 0;
-                float cover = 0.0f, melt = 0.0f;
+                float cover = 0.0f, melt = 0.0f, nook = 0.0f;
                 if (s.kind == FacadeSlot::kLoggia)
                 {
                     // The rail top, 8 cm wide. The slab above is flush with it: only a slanting fall reaches it.
@@ -1172,17 +1172,22 @@ private:
                     l.back = P(s, s.x0, s.y0 + (s.pvc ? kGap + 0.008f : 0.0f), back);
                     l.width = s.x1 - s.x0;
                     l.depth = back - drip;
-                    // Every flat is heated and leaks a little through its window, a warm lit room most.
+                    // Every flat is heated: about one window in three is tight and its sill cold, most leak a little, some a lot;
+                    // a lit room and washing hung out thin the snow further. The stairs are colder.
                     const bool warm = s.lit || s.hero;
-                    melt = s.kind == FacadeSlot::kStair ? 0.1f : (warm ? 0.45f : 0.0f) + 0.25f * H(r, 121);
-                    if (s.kind == FacadeSlot::kWindow && (washing || H(r, 122) < 0.22f))
+                    const float leak = H(r, 121), cold = s.kind == FacadeSlot::kStair ? 0.5f : 0.36f, t = H(r, 125);
+                    melt = leak < cold ? 0.12f * t : (leak < 0.82f ? 0.42f + 0.22f * t : 0.78f + 0.18f * t);
+                    if (warm) melt = std::max(melt, 0.72f + 0.2f * t);
+                    if (s.kind == FacadeSlot::kWindow && (washing || (melt > 0.3f && H(r, 122) < 0.34f)))
                     {   // aired since the last fall, or leaned over to hang the washing: one sash's half of the sill is swept
                         const float half = 0.5f * l.width, w = half * (0.6f + 0.3f * H(r, 123));
                         l.gap0 = (H(r, 124) < 0.5f ? 0.0f : half) + 0.5f * (half - w);
                         l.gap1 = l.gap0 + w;
                     }
+                    l.over = 0.014f;
+                    nook = 1.0f;
                 }
-                l.settled = LedgeSnowDepth(facing, up, cover, melt, snow_);
+                l.settled = LedgeSnowDepth(facing, up, cover, melt, snow_, nook);
                 const size_t n = BuildLedgeCap(b_, l);
                 if (n == 0) continue;
                 ++st_.caps;
