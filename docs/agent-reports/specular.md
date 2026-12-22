@@ -2,8 +2,8 @@
 
 ## Restart point
 
-**Cloth (2026-12-21): look passed at r3, on `specular/cloth`, not pushed.** Open: `BuildScene` is over budget and the GPU cost is
-not proven, see "Cloth: washing, lines, rugs, refuse", "Rounds and checks".
+**Cloth (2026-12-21): look passed at r3, on `specular/cloth`, not pushed.** Triangles and `BuildScene` are in
+budget; the GPU cost is not proven, see "Cloth: washing, lines, rugs, refuse", "Rounds and checks".
 
 **Mirrored puddles, specular half (2026-12-18):** committed locally on `specular/ppr-tags` (`../stalwart-ppr-tags`), not
 pushed. It is waiting for the coordinator's 21-view byte-identical render. The section "Mirrored puddles: HDR alpha tags"
@@ -441,25 +441,32 @@ Wooden pegs; loggia racks and pole lines are 4 to 5 mm cord instead of 12 to 16 
 |---|---|---|
 | r1 | shape fails: stiff boards | mesh rebuilt in `hung_cloth.*`, cord for rods, pegs |
 | r2 | not yet: dark triangles, straight-cut outlines | `ShadowPlaneOf`, curved sleeves, legs and socks |
-| r3 | **look pass** (2026-12-21) | collar corners eased afterwards; the close-up `r4/collar_cloth.png` is not judged |
+| r3 | **look pass** (2026-12-21) | collar corners eased; then the triangle cut, old beside new in `sidebyside/cut_near.png` and `cut_far.png` |
 
-Renders are in `review/cloth/r1` to `r3` and `sidebyside` of the shared checkout, not committed. The laundry photos
+Renders are in `review/cloth/r1` to `r5` and `sidebyside` of the shared checkout, not committed. The laundry photos
 were read on their Commons pages and not saved; the photo on disk (`tomsk_panel_khrushchyovka.jpg`) shows no washing, so no side-by-side with a
 photo exists.
 
-On `origin/main` 9ccb920 (2026-12-21):
+After the cut round (2026-12-21); triangles and startup are measured against main 9ccb920, with the same code but the cloth:
 
-- `run_tests` 27/27; `geomtest` 0 hard failures; `spectest` 135 checks, each cloth rule with a planted mistake it refuses.
-- Whole scene 1,459,700 triangles against 1,400,142 on main: **+59,558** (limit +60,000), with yard, loggia cords and pegs.
-  Only 442 are left, so more detail has to come from pieces that are far away. Mesh buffers grow by 7.0 MB.
+- Whole scene 1,430,094 triangles against 1,400,142: **+29,952**, with yard, loggia cords and pegs (+59,558 before the cut).
+  Where the triangles went is decided by how near anyone gets: the rear facade (over 12 m from any camera with a view of
+  it; two roof cameras are nearer but stand above its edge) and the block across the yard (over 50 m) lost rows, columns and the pegs' second slat; the front above the third
+  floor lost only rows. Folds run down the cloth, so rows cost little shape. Coarse columns sit on the pegs and midway
+  between them, because a grid that missed the midpoint lost the scallops (`spectest` caught that).
 - Rows keep their length: mean error 0.55 %, worst 3.4 %. 330 pieces, 640 pegs, 40 pieces thrown over the line.
-- **Timing**, 2026-12-21 about 8:20 PM CT, the branch against main, both on 9cc7712 (before the roofs):
-  - `BuildScene`: **over budget.** Seven interleaved pairs, median 9.38 s against 9.03 s; median of the pair differences
-    +0.41 s (limit +0.15 s), six of seven positive (-0.07 to +1.02 s). Likely the bakes: the branch has 59,324 more
-    vertices, 8,876 more of them light-baked. The stages were not timed apart in this run, so that is not proven.
-  - GPU at 1600x900, `steadyab`, three rounds (limit +0.05 ms). `street_overview` 4.071 to 4.239 ms, **+0.168**, noise 0.403:
-    not proven, but probably over, as all three rounds agree (+0.172, +0.168, +0.133), all of it in the scene pass.
-    `street_entry` 2.638 to 2.673 ms, **+0.035**, noise 0.218: not proven (rounds +0.122, +0.035, +0.038).
+- **`BuildScene`: +0.12 s** (limit +0.15 s), median of seven interleaved pair differences, 9.17 s against 9.04 s. The margin
+  is thin: two pairs were over (+0.23, +0.25 s), and a slow main run spoiled one (-1.44 s). Before the cut it was +0.32 s in
+  the same test, and the stages said why: generation +0.02 s, AO bake +0.21 s, light bake +0.12 s.
+- **GPU at 1600x900: not proven** (limit +0.05 ms). `steadyab`, three rounds: `street_overview` 4.213 to 4.305 ms, +0.092,
+  noise 0.369 (rounds +0.131, +0.092, +0.016); `street_entry` 2.602 to 2.731 ms, +0.129, noise 0.247 (+0.041, +0.141, +0.015).
+  Every round is positive, so some cost is likely. Before the cut the same views gave +0.168 and +0.035: `street_entry` rose
+  with fewer triangles, so the run cannot resolve 0.05 ms.
+
+**Next step for anything with many smooth vertices (not built):** let the bakers cast a few given points and blend.
+`BakePoint {pos, normal, flags}` and `BakeBlend {vertex, point[4], weight[4]}` in `SceneGeometry`; a blended vertex is not ray
+cast. AO blends the value, the light bake blends the unpacked groups and packs per vertex as now, so `bake.hlsli` and the GPU
+do not change. Empty lists must give a byte-identical bake; weights that do not sum to 1 and a vertex named twice must fail.
 
 **What still gives it away:** at 0.7 m the collar is still a tab with three straight edges, and shoulder seams and cuffs are
 straight segments; cloth does not move in the wind; a shirt has no buttons, placket or cuffs, and is one layer; every
