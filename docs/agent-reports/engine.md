@@ -559,13 +559,39 @@ GPU scene pass, RTX 5070, 1600x900, `steadyab.py`, 3 rounds, before the roofs la
 
 ### Not solved
 
-`street_overview` stays over the 4 ms budget: it sees almost everything, so there is little to skip. Measured by size at 4x, about 1 ms of it is geometry and the rest is pixel cost. The next step, a compact position list for the depth-only draws, is on `engine/depth-mesh` and has no usable timing yet.
+`street_overview` stays over the 4 ms budget: it sees almost everything, so there is little to skip. Measured by size at 4x, about 1 ms of it is geometry and the rest is pixel cost. The next section takes a little off the geometry part.
 
 ### Ingenuity (visible runs)
 
 - **Reuse:** the generators' own order is the spatial structure. No tree and no second list are kept, and the same header drives the renderer and its test.
 - **Shortcut:** avoided sorting or re-batching, which would have changed which coplanar surface wins and could only have been checked by eye.
 - **How did they:** engines that split meshes into small clusters reject each one by a bounding sphere and a normal cone. Here the test runs on the processor with one draw per stretch, because a static scene needs only about a hundred.
+
+## Depth mesh: depth-only draws read positions alone (2026-12-21, claude-2, branch `engine/depth-mesh`)
+
+A scene vertex is 112 bytes and is repeated wherever a normal, a uv or a panel changes. The depth prepass, the sun map and the lamp faces need the position only. `src/engine/depth_mesh.h` gives them each distinct position once (12 bytes) and a second index list in the same triangle order: 922,602 positions for 1,717,503 vertices. Same order and same position bits, so depths match the shaded pass exactly (EQUAL test) and the stretches of `visible_runs.h` hold for both lists.
+
+### Verification
+
+- `runstest` check 5: every depth index leads to the same position bits as the scene's own index; a position moved by one bit is caught.
+- Six captures at 1600x900 (street_overview, street_entry, entrance_approach, yard_walk, yard_from_above, street_porch) are byte-identical to the build without it.
+- Building the list takes about 80 ms at startup.
+
+GPU, RTX 5070, 1600x900, `steadyab.py`, 3 rounds, on ground snow and doors:
+
+| view | without | with | difference (ms) | noise (ms) |
+|---|---|---|---|---|
+| street_overview | 4.268 | 4.183 | -0.085 | 0.282, not proven |
+| street_entry | 2.622 | 2.594 | -0.028 | 0.192, not proven |
+| yard_walk | 2.689 | 2.596 | -0.093 | 0.078 |
+
+An earlier run before the roofs also read faster in all three of its views (-0.083, -0.039, -0.042), each within its noise. The gain is real but small, and `street_overview` stays over 4 ms.
+
+### Ingenuity (depth mesh)
+
+- **Reuse:** one list serves the prepass, the sun map and the lamp faces, and the visible stretches apply to it unchanged. A welded position list of the static scene is also what a collision mesh starts from.
+- **Shortcut:** avoided a second vertex format in the generators. The list is derived from the finished scene, so no track has to fill it.
+- **How did they:** engines commonly keep a position-only vertex stream for depth and shadow passes. Here the positions are also merged by their exact bits.
 
 ## Hosted WARP device removal on PR #80
 

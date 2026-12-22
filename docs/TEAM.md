@@ -89,3 +89,4 @@ Newest last. One line per finished task: date (CT) · account · role or track �
 - 2026-12-21 7:35 PM CT · claude-3 · shading, street · ground snow from its causes (drift, scour, melt over heating mains, trodden lines) baked over yards, paths, verges and drives; landed by claude-2 · `docs/agent-reports/shading.md`
 - 2026-12-21 8:52 PM CT · claude-1 · shading, geometry, street · steel entrance doors, intercom, air conditioners, dishes and flower-box soil with their real finishes; lamp disc traced to the rain film; landed by claude-2 · `docs/agent-reports/shading.md`
 - 2026-12-21 8:58 PM CT · claude-1 · specular · rain film mixed by its share of the coat, so damp surfaces no longer sparkle; landed by claude-2 · `docs/agent-reports/specular.md`
+- 2026-12-21 9:10 PM CT · claude-2 · engine · depth-only draws read each position once from a compact list; six views byte-identical · `docs/agent-reports/engine.md`
