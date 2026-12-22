@@ -1271,7 +1271,10 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
             const auto pages = memory.CommitLimit > memory.CommitTotal ? memory.CommitLimit - memory.CommitTotal : 0;
             return std::to_string(static_cast<unsigned long long>(pages) * memory.PageSize) + " bytes";
         };
-        auto drawChunks = [&](const char* pass, ID3D12PipelineState* pso, uint32_t firstIndex) {
+        // WARP compiles a pixel shader for the processor when it is first drawn with. For the scene shader that took over
+        // 90 s on a hosted 4-core machine (run 50945224936), which is no hang: the first shaded chunk gets its own limit.
+        constexpr uint32_t kFirstUseLimitS = 300, kChunkLimitS = 90;
+        auto drawChunks = [&](const char* pass, ID3D12PipelineState* pso, uint32_t firstIndex, uint32_t firstLimitS) {
             for (uint32_t offset = 0; offset < indexCount_;)
             {
                 const uint32_t count = std::min(chunkIndices, indexCount_ - offset);
@@ -1285,7 +1288,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
                 ID3D12CommandList* lists[] = {list_.Get()};
                 queue_->ExecuteCommandLists(1, lists);
                 Signal(slot);
-                WaitForFence(frameFence_[slot]);
+                WaitForFence(frameFence_[slot], offset == 0 ? firstLimitS : kChunkLimitS);
 
                 Log("WARP %s chunk complete: %.3f s, fence %llu, system commit headroom %s.", pass,
                     NowSeconds() - start, static_cast<unsigned long long>(warpLastCompletedFence_), commitHeadroom().c_str());
@@ -1300,8 +1303,8 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
                 setPass(1);
             }
         };
-        drawChunks("opaque depth", psoScenePrepass_.Get(), 0);
-        drawChunks("opaque shaded", psoScene_.Get(), reversedStart_);
+        drawChunks("opaque depth", psoScenePrepass_.Get(), 0, kChunkLimitS);
+        drawChunks("opaque shaded", psoScene_.Get(), reversedStart_, kFirstUseLimitS);
     }
     else if (indexCount_)
     {
@@ -1541,7 +1544,7 @@ void Renderer::Signal(uint32_t slot)
     frameFence_[slot] = fenceCounter_;
 }
 
-void Renderer::WaitForFence(uint64_t value)
+void Renderer::WaitForFence(uint64_t value, uint32_t warpLimitS)
 {
     if (desc_.warp && value != 0)
     {
@@ -1554,17 +1557,17 @@ void Renderer::WaitForFence(uint64_t value)
         };
         if (completed() >= value) return;
         CheckDeviceRemoved(fence_->SetEventOnCompletion(value, fenceEvent_), "WARP fence SetEventOnCompletion");
-        const DWORD result = WaitForSingleObject(fenceEvent_, 90000);
+        const DWORD result = WaitForSingleObject(fenceEvent_, warpLimitS * 1000u);
         const uint64_t observed = completed();
         if (result != WAIT_OBJECT_0 || observed < value)
-            CheckDeviceRemoved(E_FAIL, result == WAIT_TIMEOUT ? "WARP fence wait (90 s timeout)" : "WARP fence wait");
+            CheckDeviceRemoved(E_FAIL, result == WAIT_TIMEOUT ? ("WARP fence wait (" + std::to_string(warpLimitS) + " s timeout)").c_str()
+                                                              : "WARP fence wait");
         return;
     }
     if (value == 0 || fence_->GetCompletedValue() >= value) return;
     SW_CHECK(fence_->SetEventOnCompletion(value, fenceEvent_));
-    const DWORD timeout = desc_.warp ? 90000 : 10000;
-    if (WaitForSingleObject(fenceEvent_, timeout) != WAIT_OBJECT_0)
-        CheckDeviceRemoved(E_FAIL, desc_.warp ? "WARP fence wait (90 s timeout)" : "GPU fence wait (10 s timeout)");
+    if (WaitForSingleObject(fenceEvent_, 10000) != WAIT_OBJECT_0)
+        CheckDeviceRemoved(E_FAIL, "GPU fence wait (10 s timeout)");
 }
 
 void Renderer::DrainBeforeRelease() noexcept

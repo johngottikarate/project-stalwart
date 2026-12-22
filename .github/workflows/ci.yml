@@ -71,7 +71,11 @@ jobs:
           $p = Start-Process -FilePath "$smoke\stalwart.exe" -WorkingDirectory $smoke -WindowStyle Hidden -Wait -PassThru -ArgumentList @(
             '--adapter', 'warp', '--width', '320', '--height', '180', '--warmup', '1', '--out', ('"' + $frame + '"'))
           $log = Join-Path $smoke stalwart.log
+          if (Test-Path $log) {   # how close the first use of the scene shader comes to its limit, on every run
+            Select-String -Path $log -Pattern 'BuildScene:|opaque shaded chunk complete' | Select-Object -First 2 | ForEach-Object { $_.Line }
+          }
           if ($p.ExitCode -ne 0 -or !(Test-Path $log) -or !(Select-String -Path $log -Pattern 'startup complete' -Quiet) -or !(Test-Path $frame)) {
+            if (Test-Path $log) { Get-Content $log -Tail 12 }
             throw "WARP smoke failed (exit $($p.ExitCode))"
           }
           Add-Type -AssemblyName System.Drawing

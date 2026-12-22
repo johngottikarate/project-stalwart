@@ -99,7 +99,7 @@ private:
     void Transition(ID3D12Resource* res, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after);
     void FlushBarriers();
     void Signal(uint32_t slot);
-    void WaitForFence(uint64_t value);
+    void WaitForFence(uint64_t value, uint32_t warpLimitS = 90);   // the limit on hardware is 10 s
     void DrainBeforeRelease() noexcept;
     void CollectTimings(uint32_t slot);
     std::vector<uint8_t> LoadShader(const std::wstring& name) const;
