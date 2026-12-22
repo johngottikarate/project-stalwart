@@ -890,15 +890,18 @@ void FinishStreetPlan(const Config& cfg, const std::vector<BlockInfo>& blocks, c
         int piece = 0;
         auto emit = [&](float u0, float u1) {
             if (u1 - u0 < 2.5f) return;
-            const bool cut0 = u0 > 0.01f, cut1 = u1 < len - 0.01f;   // ends at a gap were dug through
+            const float high = rng.Range(hMin, hMax);
+            // No two pieces alike: each keeps its own distance from the gap, its own width, and every third is only a ridge.
+            const uint64_t id = static_cast<uint64_t>(u0 * 8.0f) + static_cast<uint64_t>(len * 8.0f) * 4096;
+            if (u0 > 0.01f) u0 += 0.9f * Hash01(id, 1);
+            if (u1 < len - 0.01f) u1 -= 0.9f * Hash01(id, 2);
+            if (u1 - u0 < 2.5f) return;
             StreetPlan::Pile p;
             p.name = name + "_" + std::to_string(piece++);
             p.a = a + dir * u0;
             p.b = a + dir * u1;
-            p.width = width;
-            p.height = rng.Range(hMin, hMax);
-            p.shovel0 = cut0;
-            p.shovel1 = cut1;
+            p.width = width * (0.8f + 0.2f * Hash01(id, 3));
+            p.height = high * (Hash01(id, 4) < 0.33f ? 0.55f : 1.0f);
             P.snow.push_back(p);
         };
         for (const Gap& g : gaps)
@@ -964,8 +967,8 @@ void FinishStreetPlan(const Config& cfg, const std::vector<BlockInfo>& blocks, c
             p.low = true;
             P.snow.push_back(p);
         };
-        ridge("pile_mouth_s", {fS.c.x + 0.85f, 0, fS.c.z + 3.6f}, 4.2f, 2.0f, 0.42f);
-        ridge("pile_mouth_n", {fN.c.x + 0.85f, 0, fN.c.z - 2.4f}, 4.0f, 1.9f, 0.36f);
+        ridge("pile_mouth_s", {fS.c.x + 0.85f, 0, fS.c.z + 3.6f}, 4.2f, 2.0f, 0.36f);
+        ridge("pile_mouth_n", {fN.c.x + 0.85f, 0, fN.c.z - 2.4f}, 4.0f, 1.9f, 0.32f);
         // Against the turning area's west corners, lying along its edges.
         ridge("pile_turning_nw", {ta.area.x0 + 4.2f, 0, ta.area.z1 - 1.3f}, 3.0f, 2.2f, 0.8f);
         ridge("pile_turning_sw", {ta.area.x0 + 4.0f, 0, ta.area.z0 + 1.25f}, 2.8f, 2.1f, 0.65f);

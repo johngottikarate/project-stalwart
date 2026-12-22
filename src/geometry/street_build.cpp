@@ -765,7 +765,7 @@ private:
         float cut = 1;                   // +1: the plough-cut face looks along +v
         float sun = 0;                   // cos of the angle between +v and the sun's azimuth
         bool low = false;                // a low ridge: no lip, no cut face, ends running out
-        bool shovel0 = false, shovel1 = false;   // the end at s = 0 / s = len was cut by a shovel
+        float run0 = 1, run1 = 1;        // how far each end takes to run out (m)
         uint64_t key = 0;
         float rc = 1, rs = 0;            // the relief noise's domain rotation (no lattice direction along the bank)
         struct Bump { float s, w, a; };  // centre, half length (m), strength
@@ -826,8 +826,6 @@ private:
         m.v = {-m.u.z, 0, m.u.x};
         m.hw = R;
         m.H = pl.height;
-        m.shovel0 = pl.shovel0;
-        m.shovel1 = pl.shovel1;
         const V3 mid = m.a + m.u * (0.5f * m.len);
         // The cut face is on the side nearer the carriageway (the plough came from there).
         m.cut = P_.HardDist(mid.x + m.v.x * m.hw * 2.0f, mid.z + m.v.z * m.hw * 2.0f) <
@@ -840,6 +838,8 @@ private:
         m.key = HashU(static_cast<uint64_t>(mid.x * 10 + 5000), static_cast<uint64_t>(mid.z * 10 + 5000), 0u);
         m.rc = std::cos(6.2831853f * Hash01(m.key, 99));
         m.rs = std::sin(6.2831853f * Hash01(m.key, 99));
+        m.run0 = std::min(1.0f + 0.5f * Hash01(m.key, 60), 0.4f * m.len);
+        m.run1 = std::min(1.0f + 0.5f * Hash01(m.key, 61), 0.4f * m.len);
         if (m.low) return m;
         int n = 0;
         for (float s = -0.3f * Hash01(m.key, 30); s < m.len + 0.8f; ++n)   // loads
@@ -881,6 +881,19 @@ private:
         if (m.low) return 0.0f;
         return 0.08f * Noise1(m.key ^ 0x2fu, s / 0.9f) + 0.04f * Noise1(m.key ^ 0x30u, s / 0.4f);
     }
+    // A bank's ends: 1 along it, running out to 0 over 1 to 1.5 m. Whether the blade lifted there or a path was dug through,
+    // three weeks of slumping and feet leave no cut face.
+    static float EndF(const Mound& m, float s) { return Smooth(0.0f, m.run0, s) * Smooth(0.0f, m.run1, m.len - s); }
+    // The share of its footprint a bank fills at s, narrower where little was pushed and toward its ends, and where that
+    // narrower section lies (m). Inside the footprint always.
+    static float Wide(const Mound& m, float s)
+    {
+        return (0.2f + 0.8f * EndF(m, s)) * (0.76f + 0.24f * Noise1(m.key ^ 0x71u, s / 3.1f));
+    }
+    static float Aside(const Mound& m, float s, float wide)
+    {
+        return m.hw * (1.0f - wide) * 0.8f * (Noise1(m.key ^ 0x72u, s / 2.3f) - 0.5f);
+    }
     // The cross-section's two parts at (s, x): x 0 at the back foot, 1 at the road-side foot (from the cut line).
     static void Profile(const Mound& m, float s, float x, float& shoulder, float& face)
     {
@@ -919,22 +932,31 @@ private:
         if (m.low) return m.hw * (2.0f * c - 1.0f);
         const float xl = LipX(m, s);
         const float x = c <= kLipC ? c / kLipC * xl : xl + (c - kLipC) / (1.0f - kLipC) * (1.0f - xl);
-        return m.hw * m.cut * (2.0f * x * (1.0f - Wander(m, s) / (2.0f * m.hw)) - 1.0f);
+        const float wide = Wide(m, s);
+        return wide * m.hw * m.cut * (2.0f * x * (1.0f - Wander(m, s) / (2.0f * m.hw)) - 1.0f) + Aside(m, s, wide);
     }
 
     // Height above the ground (m) of a mound at (s, t).
+    // Loose snow slumps to a foot that runs out flat: `fillet` (m) is how much of the height over the ground (h - 0.04)
+    // bends into it. The sun stands 9 degrees high ([sun]), so a foot that is steeper at once loses it along a drawn outline.
+    static float Foot(float h, float H, float fillet)
+    {
+        const float y = h - 0.04f, top = std::max(H - 0.04f, 0.05f);
+        return y > 0.0f ? 0.04f + y * y / (y + fillet) * (top + fillet) / top : h;
+    }
     float MoundH(const Mound& m, float s, float t) const
     {
-        const float tn = Clamp(t / m.hw, -1.0f, 1.0f);
+        const float wide = m.low ? 1.0f : Wide(m, s);
+        const float tn = Clamp((m.low ? t : (t - Aside(m, s, wide)) / wide) / m.hw, -1.0f, 1.0f);
         if (m.low)
         {   // spilled off the blade's end: a bell across, both ends running out in a point, the crest wandering and lumpy
             const float e = Clamp(std::min(s, m.len - s) / (0.4f * m.len), 0.0f, 1.0f), run = e * (2.0f - e);
-            const float wide = (0.35f + 0.65f * run) * (0.82f + 0.18f * Noise1(m.key ^ 0x41u, s / 0.6f));
+            const float broad = (0.35f + 0.65f * run) * (0.82f + 0.18f * Noise1(m.key ^ 0x41u, s / 0.6f));
             const float off = 0.16f * (1.0f - run) * (2.0f * Hash01(m.key, 62) - 1.0f) + 0.1f * (Noise1(m.key ^ 0x42u, s / 0.9f) - 0.5f);
-            const float q = (tn - off) / wide;
-            const float bell = std::pow(std::max(0.0f, 1.0f - q * q), 1.6f);
+            const float q = (tn - off) / broad;
+            const float bell = std::pow(std::max(0.0f, 1.0f - q * q), 3.0f);   // a long foot, see Foot
             const float lumps = 0.7f + 0.6f * Noise2(m.key ^ 0x43u, s / 0.55f, t / 0.45f, m.rc, m.rs);
-            return m.H * bell * run * lumps;
+            return Foot(m.H * bell * run * lumps, m.H, 0.1f);
         }
         const float slump = Bumps(m.slumps, s), brk = Bumps(m.breaks, s);
         // 0 at the back foot, 1 at the road-side foot: the section is squeezed toward the back by the wandering cut
@@ -950,21 +972,18 @@ private:
         const float fan = brk * 0.2f * std::max(0.0f, 1.0f - fx * fx) * std::max(0.0f, 1.0f - fx * fx);
         across = -SMin(-across, -fan, 0.04f);
         across *= 1.0f - 0.15f * Clamp(m.sun * tn, 0.0f, 1.0f);
-        // Ends: a plough tail tapers over up to 0.7 m; a shovel cut stands steep (~70 degrees) with a rounded top.
-        auto endF = [&](float d, bool shovel) {
-            if (shovel) return Smooth(-0.02f, 0.22f, d);
-            const float e = std::min(0.7f, 0.3f * m.len);
-            const float q = Clamp(d / e, 0.0f, 1.0f);
-            return q * (2.0f - q);
-        };
-        const float ends = endF(s, m.shovel0) * endF(m.len - s, m.shovel1);
-        // Along: the loads' crest heights and the slumps.
-        const float along = Table(m.alongT, s) * (1.0f - 0.28f * slump);
+        // Ends run out unevenly, in lumps the size of a shovelful.
+        const float end = EndF(m, s), loose = 4.0f * end * (1.0f - end);
+        const float clod = loose > 0.0f ? Noise2(m.key ^ 0x73u, s / 0.32f, t / 0.32f, m.rc, m.rs) : 0.5f;
+        const float ends = end * std::sqrt(end) * (1.0f + 0.9f * loose * (clod - 0.5f));
+        // Along: the loads' crest heights and the slumps, and over several metres how much the blade carried.
+        const float along = Table(m.alongT, s) * (1.0f - 0.28f * slump) * (0.55f + 0.55f * Noise1(m.key ^ 0x74u, s / 3.7f));
         // Relief the grid can carry (~0.7 and ~1.4 m): settled, uneven snow. Finer than that is the scans' job.
         const float relief = 0.03f * (Noise2(m.key ^ 0x9au, s / 0.7f, t / 0.7f, m.rc, m.rs) - 0.5f) +
                              0.05f * (Noise2(m.key ^ 0x9bu, s / 1.4f, t / 1.4f, m.rs, m.rc) - 0.5f);
         const float top = Smooth(0.15f, 0.5f, across) * (1.0f - Smooth(0.82f, 0.9f, x));   // not on the face
-        return std::max(0.0f, m.H * across * ends * along * (1.0f + relief * top));
+        const float h = std::max(0.0f, m.H * across * ends * along * (1.0f + relief * top));
+        return Foot(h, m.H, 0.05f * (1.0f - Smooth(0.7f, 0.85f, x) * end));   // the cut face keeps its sharp foot
     }
 
     V3 MoundPos(const Mound& m, float s, float t, float h) const
@@ -1058,7 +1077,7 @@ private:
         }
         const std::vector<float> ss = ChordLines(0.0f, m.len, 13, [&](int i, float s) {
             return MoundH(m, s, TOf(m, Clamp(s, 0.0f, m.len), static_cast<float>(i) / 12.0f));
-        }, 1.0f, 0.03f, 0.6f, kSnowChordAlong);   // along: nothing is sharper than a shovel cut
+        }, 1.0f, 0.03f, 0.6f, kSnowChordAlong);
         const size_t ns = ss.size(), nt = ts.size();
         G.ns = ns, G.nt = nt, G.key = m.key;
         G.u0 = 17.0f * Hash01(m.key, 81);   // per-store offset along (the scans' crop comes from the seed)
@@ -1101,7 +1120,7 @@ private:
             // Road spray: exp(-distance to the carriageway / 0.6 m), linear across the row between its ends.
             const V3 e0 = m.a + m.u * ss[i] + m.v * tv[i * nt], e1 = m.a + m.u * ss[i] + m.v * tv[i * nt + nt - 1];
             const float d0 = P_.HardDist(e0.x, e0.z), d1 = P_.HardDist(e1.x, e1.z);
-            float arc = 0;
+            float arc = m.hw + (m.low ? 1.0f : m.cut) * tv[i * nt];   // from the footprint's edge: the foot moves along the bank
             for (size_t j = 0; j < nt; ++j)
             {
                 const size_t k = i * nt + j;
@@ -1119,8 +1138,6 @@ private:
                 const float w = nt > 1 ? static_cast<float>(j) / static_cast<float>(nt - 1) : 0.0f;
                 G.nrm[k] = nrm, G.tan[k] = T, G.s[k] = s, G.arc[k] = arc;
                 G.spray[k] = std::exp(-(d0 + (d1 - d0) * w) / 0.6f);   // road spray
-                // A spilled ridge is scrapings of the drive: grit melts out of it and gathers at its foot.
-                if (m.low) G.spray[k] = std::max(G.spray[k], 1.0f - Smooth(0.35f, 0.85f, MoundH(m, s, t) / m.H));
             }
         }
         return G;

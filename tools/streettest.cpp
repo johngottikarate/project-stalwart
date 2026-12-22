@@ -1147,12 +1147,12 @@ int main(int argc, char** argv)
             const auto& s = plan.snow[k];
             const float len = std::hypot(s.b.x - s.a.x, s.b.z - s.a.z);
             if (s.low || len < 3.0f) continue;
-            const int nb = static_cast<int>((len - 1.4f) / 0.5f);
+            const int nb = static_cast<int>((len - 3.0f) / 0.5f);
             if (nb < 3) continue;
             std::vector<float> top(static_cast<size_t>(nb), 0.0f);
             for (const auto& [u, h] : crest[k])
             {
-                const int bin = static_cast<int>((u - 0.7f) / 0.5f);
+                const int bin = static_cast<int>((u - 1.5f) / 0.5f);
                 if (bin >= 0 && bin < nb) top[static_cast<size_t>(bin)] = std::max(top[static_cast<size_t>(bin)], h);
             }
             const double cv = spread(top);
@@ -1163,6 +1163,18 @@ int main(int argc, char** argv)
         std::printf("    %zu banks over 3 m, least crest variation %.1f %%\n", banks, 100.0 * worst);
         Check(banks > 0 && flat == 0, "every bank's crest varies along it (>= 3 % of its height)", eFlat);
         Check(spread(std::vector<float>(20, 0.6f)) < 0.03, "the crest check catches a uniform extrusion (mutation)");
+        // (c2) no bank ends in a cut: 0.3 m from its end the crest is under half its height (a shovel cut stood at 100 %)
+        size_t blunt = 0;
+        std::string eBlunt;
+        for (size_t k = 0; k < plan.snow.size(); ++k)
+        {
+            const auto& s = plan.snow[k];
+            const float len = std::hypot(s.b.x - s.a.x, s.b.z - s.a.z);
+            float end = 0, top = 0;
+            for (const auto& [u, h] : crest[k]) (u < 0.3f || u > len - 0.3f ? end : top) = std::max(u < 0.3f || u > len - 0.3f ? end : top, h);
+            if (end > 0.5f * top && !blunt++) eBlunt = Fmt("%s: %.2f of %.2f m", s.name.c_str(), end, top);
+        }
+        Check(blunt == 0, "every bank runs out at its ends", eBlunt);
         // (d) the slush ring: ground vertices carry the ramp (extra.y > 0) only within reach of a store
         size_t ring = 0, far = 0;
         std::string eFar;
