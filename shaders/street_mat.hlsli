@@ -5,7 +5,7 @@
 //   from the generator (VF_ALBEDO_OVERRIDE: windowRect.rgb albedo, windowRect.a roughness). Paint chips off to rust
 //   in patches, rust streaks run down from them, and road grime splashes up the lowest 0.6 m (extra.x = height above
 //   the ground). panelSize.y < 0 picks a factory finish instead (FINISH_COATED_STEEL, FINISH_PLASTIC): dishes, air
-//   conditioners, intercoms, cables.
+//   conditioners, intercoms, cables. YARD_ENAMEL and below: brushed paint on refuse containers and tyre swans.
 // MAT_SNOW; extra.y selects the kind (street_build.cpp):
 //   0 ploughed bank or pile: shaded by ApplySnow in shaders/snow.hlsli from the snow scans (not VF_NO_SNOW; the
 //     shape's attributes: panelPos = (road spray, height above the ground), uv in metres, seed per store);
@@ -144,8 +144,94 @@ void ShadeOutdoorPlastic(PixelIn pin, inout float3 albedo, inout float rough, in
     metal = 0.0;
 }
 
+// Yard enamel (scenery_life.cpp, which mirrors YARD_ENAMEL): refuse containers and tyre swans, brushed over in
+// whatever the housing office had. One finish for both: old paint chalks, flakes where the piece stands proud or is
+// knocked (extra.y, a sheet's rim, its foot), and shows what it was brushed on: galvanised steel, then rust, or rubber.
+//   panelSize.x = sheet width (m), 0 a small part, -1 rubber; panelSize.y = YARD_ENAMEL - sheet height (m).
+static const float  YARD_ENAMEL = -3.0;
+static const float3 YARD_ZINC   = float3(0.23, 0.235, 0.24);
+static const float3 YARD_RUBBER = float3(0.105, 0.104, 0.102);
+
+void ShadeYardEnamel(PixelIn pin, inout float3 albedo, inout float rough, inout float metal, inout float3 N)
+{
+    metal = 0.0;
+    bool rubber = pin.panelSize.x < -0.5;
+    bool sheet = pin.panelSize.x > 0.0;
+    bool upright = abs(pin.Ng.y) < 0.75;
+    float fold = saturate(pin.extra.y);
+    float ground = pin.extra.x;
+    float2 size = float2(pin.panelSize.x, YARD_ENAMEL - pin.panelSize.y);
+    float2 at = pin.panelPos;
+    float2 q = sheet || rubber ? at : pin.uv;
+    float2 s = q + pin.seed * float2(37.0, 19.0);
+
+    float rim = 0.0, foot = 0.0;
+    if (sheet)
+    {
+        float2 e = min(at, size - at);
+        rim = 1.0 - smoothstep(0.0, 0.055, min(e.x, e.y));
+        foot = upright ? 1.0 - smoothstep(0.02, 0.24, at.y) : 0.0;
+    }
+    // Chalk: the binder has gone from the face of the paint, unevenly; rain has drawn it down in runs.
+    float cloud = Fbm(s * 2.6, 3);
+    float runs = VNoise(float2(s.x * 16.0, s.y * 0.8)) * (upright ? 1.0 : 0.3);
+    float lum = dot(albedo, float3(0.2126, 0.7152, 0.0722));
+    albedo = lerp(albedo, lum * 1.12 + 0.02, 0.34 * smoothstep(0.30, 0.75, cloud));
+    albedo *= lerp(1.06, 0.84, runs * (rubber ? 0.5 : 1.0));
+
+    // Flakes: islands with ragged edges, more of them the more the place is worn.
+    float wear = saturate(max(max(0.75 * fold, 0.80 * rim), 0.85 * foot));
+    float freq = rubber ? 48.0 : 15.0;
+    float field = 0.72 * Fbm(s * freq, 3) + 0.28 * VNoise(s * freq * 5.3 + 3.0);
+    float cut = rubber ? lerp(0.80, 0.50, wear) : lerp(0.76, 0.42, wear);
+    float soft = max(fwidth(field), rubber ? 0.05 : 0.02);   // brushed thin over rubber: worn through, not flaked off
+    float bare = smoothstep(cut - soft, cut + soft, field);
+    float lifted = smoothstep(cut - 0.07, cut, field) * (1.0 - bare);   // paint about to go: dirt under its edge
+    albedo *= 1.0 - 0.22 * lifted;
+
+    float3 under;
+    float underRough;
+    if (rubber)
+    {
+        under = YARD_RUBBER * lerp(0.75, 1.35, VNoise(s * 60.0)) + 0.03 * cloud;   // perished, greyed by weather
+        underRough = 0.88;
+    }
+    else
+    {
+        // Steel: dull zinc where the flake is fresh, rust (the car's scan) where the wear or the flake is deep.
+        ScanFrame fr = ScanUvFrame(pin.seed * 5.3 + 0.29, SCAN_UPRIGHT);
+        float2 tuv = ScanApply(fr, float2(q.x, -q.y) / 1.1);
+        float3 scan = TexSetAlbedo(TEXSET_RUSTY_PAINT, tuv);
+        float3 rust = lerp(STREET_RUST, scan * float3(1.25, 1.0, 0.85), 0.55) * lerp(0.8, 1.35, VNoise(s * 48.0));
+        float deep = smoothstep(cut + 0.02, cut + 0.10, field + 0.16 * wear);
+        under = lerp(YARD_ZINC * lerp(0.75, 1.1, cloud), rust, deep);
+        underRough = lerp(0.62, 0.92, deep);
+        // Rust water: from the rim and the folds down over the paint, and up out of the wet foot.
+        float below = sheet && upright ? exp(-(size.y - at.y) / 0.30) : 0.0;
+        float weep = smoothstep(0.50, 0.85, VNoise(float2(s.x * 21.0, s.y * 1.1) + 7.0)) * saturate(0.75 * below + 0.45 * fold + 0.55 * foot);
+        albedo = lerp(albedo, STREET_RUST * 1.5, 0.62 * weep);
+    }
+    albedo = lerp(albedo, under, bare);
+    rough = lerp(rough, underRough, bare);
+
+    // Splash and ground dirt: an uneven tide line, thick at the bottom.
+    float tide = (rubber ? 0.10 : 0.34) * lerp(0.55, 1.3, VNoise(float2(s.x * 7.0, 1.7)));
+    float dirt = (1.0 - smoothstep(0.02, max(tide, 0.03), ground)) * lerp(0.60, 0.95, VNoise(s * 31.0));
+    albedo = lerp(albedo, STREET_GRIME, (rubber ? 0.80 : 0.62) * dirt);
+    rough = lerp(rough, 0.92, dirt);
+
+    float d = 0.006;
+    float2 slope = float2(Fbm((s + float2(d, 0)) * freq, 3), Fbm((s + float2(0, d)) * freq, 3)) - Fbm(s * freq, 3);
+    N = BumpNormal(N, pin.T, pin.B, -slope / d * saturate(lifted + 0.5 * bare), 0.0012);
+}
+
 void ShadePaintedMetal(PixelIn pin, inout float3 albedo, inout float rough, inout float metal, inout float3 N)
 {
+    if (pin.panelSize.y < -2.5)
+    {
+        ShadeYardEnamel(pin, albedo, rough, metal, N);
+        return;
+    }
     if (pin.panelSize.y < -1.5)
     {
         ShadeOutdoorPlastic(pin, albedo, rough, metal);
