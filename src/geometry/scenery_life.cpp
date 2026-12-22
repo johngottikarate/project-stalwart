@@ -16,7 +16,9 @@
 //     existing triangle that reaches above 0.16 m and starts below 2.6 m into an occupancy grid;
 //   - in a cell taken by an object placed earlier here.
 #include "geometry/car_model.h"
+#include "geometry/hung_cloth.h"
 #include "geometry/scenery_parts.h"
+#include "shared/cloth_shared.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -484,19 +486,37 @@ private:
                 Quad(F, {xa, h(xa, za), za}, {xb, h(xb, za), za}, {xb, h(xb, zb), zb}, {xa, h(xa, zb), zb}, {0, 1, 0});
             }
     }
-    // Double-sided sheet over a grid of points pts[j][i] (cloth). offset separates the two faces.
+    // Double-sided sheet over a grid of points pts[j][i] (cloth). offset separates the two faces. One vertex per grid
+    // point and smooth normals: separate flat cells, each pushed out along its own normal, show as darker rectangles
+    // with slits along their seams.
     void Sheet(const Frame& F, const std::vector<std::vector<V3>>& g, V3 frontHint, float offset)
     {
-        for (size_t j = 0; j + 1 < g.size(); ++j)
-            for (size_t i = 0; i + 1 < g[j].size(); ++i)
-            {
-                V3 a = g[j][i], bq = g[j][i + 1], cq = g[j + 1][i + 1], d = g[j + 1][i];
-                V3 n = Normalize(Cross(cq - a, d - bq));
-                if (Dot(n, frontHint) < 0) n = -n;
-                V3 o = n * (0.5f * offset);
-                Quad(F, a + o, bq + o, cq + o, d + o, n);
-                Quad(F, a - o, bq - o, cq - o, d - o, -n);
-            }
+        const int nr = static_cast<int>(g.size()), nc = static_cast<int>(g[0].size());
+        auto at = [&](int i, int j) { return g[static_cast<size_t>(std::clamp(j, 0, nr - 1))][static_cast<size_t>(std::clamp(i, 0, nc - 1))]; };
+        // The hint is for the first row: over a bar the front turns away from it.
+        const float hand = Dot(Cross(at(1, 0) - at(0, 0), at(0, 1) - at(0, 0)), frontHint) < 0 ? -1.0f : 1.0f;
+        for (float sg : {1.0f, -1.0f})
+        {
+            std::vector<uint32_t> id;
+            std::vector<V3> p;
+            for (int j = 0; j < nr; ++j)
+                for (int i = 0; i < nc; ++i)
+                {
+                    const V3 du = at(i + 1, j) - at(i - 1, j), dv = at(i, j + 1) - at(i, j - 1);
+                    const V3 n = Normalize(Cross(du, dv)) * (hand * sg), T = Normalize(du) * sg;
+                    const V3 q = at(i, j) + n * (0.5f * offset);
+                    p.push_back(F.P(q));
+                    id.push_back(b_.Emit(F.P(q), F.D(n), F.D(T), F.D(Normalize(-dv))));
+                }
+            for (int j = 0; j + 1 < nr; ++j)
+                for (int i = 0; i + 1 < nc; ++i)
+                {
+                    const size_t a = static_cast<size_t>(j * nc + i), bq = a + 1, d = a + static_cast<size_t>(nc), cq = d + 1;
+                    const V3 hint = Cross(p[cq] - p[a], p[d] - p[bq]) * (hand * sg);
+                    b_.Tri(id[a], id[bq], id[cq], p[a], p[bq], p[cq], hint);
+                    b_.Tri(id[a], id[cq], id[d], p[a], p[cq], p[d], hint);
+                }
+        }
     }
 
     // ---------------------------------------------------------- cars
@@ -663,7 +683,7 @@ private:
         Quad(F, B[0], B[1], B[2], B[3], {0, -1, 0});
         // Rubbish heaped inside (bags, cardboard).
         b_.material = MAT_CLOTH;
-        b_.seed = Hash01(key, 2);
+        b_.seed = ClothSeed(CLOTH_REFUSE, Hash01(key, 2));
         const float fill = 0.55f + 0.4f * Hash01(key, 3);
         HeightPatch(F, -0.52f, 0.52f, -0.36f, 0.36f, 4, 3, [&](float x, float z) {
             return hb + H * fill + 0.12f * Hash01(key, static_cast<uint64_t>((x + 2) * 7), static_cast<uint64_t>((z + 2) * 7)) +
@@ -686,7 +706,7 @@ private:
         Frame F = At(p, 360.0f * Hash01(key, 9));
         Begin(name, p, 0, {r, 0.7f * r, r}, 2u);
         b_.material = MAT_CLOTH;
-        b_.seed = Hash01(key, 1);
+        b_.seed = ClothSeed(CLOTH_REFUSE, Hash01(key, 1));
         const int seg = 7, rows = 4;
         auto P = [&](int i, int j) {
             float ph = 2 * kPi * static_cast<float>(i % seg) / static_cast<float>(seg);
@@ -849,21 +869,23 @@ private:
         // A rug thrown over the top bar, hanging down both sides with soft folds.
         Begin("rug_on_carpet_frame", F.P({0, H, 0}), yaw, {0.85f, 0.6f, 0.15f}, 2u);
         b_.material = MAT_CLOTH;
-        b_.seed = rng_.Uniform();
+        b_.seed = ClothSeed(CLOTH_RUG, rng_.Uniform());
         const float rw = 0.82f, dropF = 1.05f, dropB = 0.82f;
         std::vector<std::vector<V3>> g;
         const int nu = 9, nv = 14;
         for (int j = 0; j <= nv; ++j)
         {
-            float t = static_cast<float>(j) / static_cast<float>(nv); // 0 front hem .. 1 back hem
+            // Rows from the front hem over the bar to the back hem: five down each side, four round the bar.
+            const float r = 0.045f, fj = static_cast<float>(j);
+            const float s = j <= 5 ? dropF * fj / 5.0f : (j <= 9 ? dropF + kPi * r * (fj - 5.0f) / 4.0f : dropF + kPi * r + dropB * (fj - 9.0f) / 5.0f);
+            const float t = s / (dropF + dropB + kPi * r);
             std::vector<V3> row;
             for (int i = 0; i <= nu; ++i)
             {
                 float x = -rw + 0.03f + 2 * rw * static_cast<float>(i) / static_cast<float>(nu);
-                float wave = 0.025f * std::sin(x * 7.0f + t * 2.0f);
+                const float off = std::max(dropF - s, s - dropF - kPi * r);   // metres below the bar on either side
+                float wave = 0.025f * std::sin(x * 7.0f + t * 2.0f) * Clamp(off / 0.4f, 0.0f, 1.0f);   // held flat by the bar
                 V3 p;
-                const float r = 0.045f;
-                float s = t * (dropF + dropB + kPi * r);
                 if (s < dropF) p = {x, H - dropF + s, r + 0.02f * (1 - s / dropF) + wave};
                 else if (s < dropF + kPi * r)
                 {
@@ -879,7 +901,19 @@ private:
             }
             g.push_back(row);
         }
+        const size_t rugV = scene_.mesh.vertices.size();
         Sheet(F, g, {0, 0, 1}, 0.012f);
+        // The carpet's own coordinates: metres across, and minus metres along it from the front hem over the bar.
+        const float over = kPi * 0.045f, rugLen = dropF + dropB + over;
+        for (size_t k = rugV; k < scene_.mesh.vertices.size(); ++k)
+        {
+            Vertex& v = scene_.mesh.vertices[k];
+            const V3 p = F.InvP({v.pos.x, v.pos.y, v.pos.z});
+            const float s = p.y > H ? dropF + 0.045f * std::acos(Clamp(p.z / 0.045f, -1.0f, 1.0f))
+                                    : (p.z > 0 ? p.y - (H - dropF) : dropF + over + H - p.y);
+            v.uv = {p.x + rw, -s};
+            v.panelSize = {2 * rw, rugLen};
+        }
         End();
         Stamp(c, yaw, 1.5f, 0.45f, 0.6f);
     }
@@ -900,7 +934,7 @@ private:
         Begin("laundry_poles", c, yaw, {0.5f * span, 1.2f, 0.8f}, 0u);
         b_.material = MAT_RUST_METAL;
         b_.seed = rng_.Uniform();
-        const float H = 2.3f, arm = 0.75f;
+        const float H = 2.3f, arm = 0.75f, kPoleCord = 0.0025f;
         float lean[2] = {rng_.Range(-2.0f, 2.0f), rng_.Range(-4.0f, -1.0f)};
         V3 tips[2][4];
         for (int p = 0; p < 2; ++p)
@@ -919,7 +953,7 @@ private:
         }
         // Lines with sag.
         b_.material = MAT_CLOTH;
-        b_.seed = 0.21f;
+        b_.seed = ClothSeed(CLOTH_ROPE, 0.21f);
         std::vector<std::vector<V3>> lines(4);
         for (int k = 0; k < 4; ++k)
         {
@@ -932,46 +966,45 @@ private:
                 V3 q = Lerp(tips[0][k], tips[1][k], t);
                 q.y -= sag * 4 * t * (1 - t);
                 pts.push_back(q);
-                rs.push_back(0.006f);
+                rs.push_back(kPoleCord);
             }
             lines[static_cast<size_t>(k)] = pts;
             if (k == 2 && rng_.Chance(0.4f)) continue; // one line snapped
-            Tube(F, pts, rs, 4, false, false);
+            Tube(F, pts, rs, 5, false, false);
         }
         End();
-        // A few things left out on the lines, frozen stiff.
-        struct Item { int line; float t0, t1, drop; };
-        const Item items[] = {{1, 0.12f, 0.42f, 0.95f}, {1, 0.5f, 0.62f, 0.55f}, {3, 0.3f, 0.45f, 0.5f}};
+        // A few things left out on the lines: the balconies' generator, in the open yard's wind.
+        struct Item { int line; float t0, t1, drop; Washing kind; };
+        const Item items[] = {{1, 0.12f, 0.42f, 0.95f, Washing::Sheet}, {1, 0.5f, 0.62f, 0.55f, Washing::Shirt}, {3, 0.3f, 0.45f, 0.5f, Washing::Towel}};
         int idx = 0;
         for (const Item& it : items)
         {
             const auto& L = lines[static_cast<size_t>(it.line)];
             auto OnLine = [&](float t) {
-                float f = t * 10.0f;
+                float f = Clamp(t, 0.0f, 1.0f) * 10.0f;
                 size_t i = std::min<size_t>(9, static_cast<size_t>(f));
                 return Lerp(L[i], L[i + 1], f - static_cast<float>(i));
             };
             char nm[32];
             std::snprintf(nm, sizeof(nm), "laundry_item_%d", idx++);
+            const float len = Length(L[10] - L[0]);
+            HungSpec h;
+            h.kind = it.kind;
+            h.w = std::min(len * (it.t1 - it.t0), it.kind == Washing::Sheet ? 2.1f : 0.54f);
+            h.len = it.drop;
+            h.maxLen = it.drop + 0.15f;
+            h.seed = ClothSeed(CLOTH_LAUNDRY, rng_.Uniform());
+            h.side = Normalize(F.D({0, 0, 1}));
+            h.lineRadius = kPoleCord;
+            h.wind = 1.6f;
+            h.roomFront = h.roomBack = 0.4f;
+            h.cell = 0.045f;
             V3 mid = F.P(OnLine(0.5f * (it.t0 + it.t1)));
-            Begin(nm, mid, yaw, {0.5f * span * (it.t1 - it.t0), 0.5f * it.drop, 0.05f}, 2u);
-            b_.material = MAT_CLOTH;
-            b_.seed = rng_.Uniform();
-            std::vector<std::vector<V3>> g;
-            for (int j = 0; j <= 3; ++j)
-            {
-                std::vector<V3> row;
-                float v = static_cast<float>(j) / 3.0f;
-                for (int i = 0; i <= 4; ++i)
-                {
-                    float t = LerpF(it.t0, it.t1, static_cast<float>(i) / 4.0f);
-                    V3 q = OnLine(t) - V3{0, 0.01f + v * it.drop, 0};
-                    q.z += 0.03f * std::sin(t * 40.0f + v * 3.0f) * v;
-                    row.push_back(q);
-                }
-                g.push_back(row);
-            }
-            Sheet(F, g, {0, 0, 1}, 0.01f);
+            Begin(nm, mid, yaw, {0.5f * h.w, 0.5f * it.drop, 0.12f}, 2u);
+            const uint32_t flags = b_.flags;
+            b_.flags |= VF_NO_SNOW;
+            HangPiece(b_, [&](float s) { return F.P(OnLine(s / len)); }, len, it.t0 * len, h);
+            b_.flags = flags;
             End();
         }
         Stamp(c, yaw, 0.5f * span + 0.3f, 0.9f, 0.4f);
@@ -1081,7 +1114,7 @@ private:
         Frame F = At(p, 360.0f * Hash01(key, 1));
         Begin(name, p, 0, {0.4f, 0.12f, 0.4f}, 2u);
         b_.material = MAT_CLOTH;  // painted rubber: colour per object from the cloth shader
-        b_.seed = Hash01(key, 2);
+        b_.seed = ClothSeed(CLOTH_PAINTED, Hash01(key, 2));
         Torus(F, {0, 0.05f, 0}, 0.3f, 0.105f, 16, 8, [](V3 q, float, float) { return V3{q.x, std::max(q.y, -0.02f), q.z}; });
         b_.material = MAT_DIRT;
         b_.seed = Hash01(key, 3);
@@ -1114,7 +1147,7 @@ private:
         std::vector<V3> neck = {{0.26f, 0.14f, 0}, {0.34f, 0.32f, 0}, {0.28f, 0.52f, 0}, {0.3f, 0.68f, 0}, {0.4f, 0.72f, 0}};
         Tube(F, neck, {0.06f, 0.05f, 0.04f, 0.04f, 0.035f}, 7, false, true);
         b_.material = MAT_CLOTH;
-        b_.seed = 0.97f;
+        b_.seed = ClothSeed(CLOTH_PAINTED, 0.97f);
         Tube(F, {{0.42f, 0.72f, 0}, {0.52f, 0.69f, 0}}, {0.022f, 0.004f}, 5, false, false);
         (void)key;
         End();
@@ -1200,7 +1233,7 @@ private:
                 int np = 3 + static_cast<int>(Hash01(key, 3) * 3.0f);
                 for (int k = 0; k < np; ++k)
                 {
-                    b_.seed = Hash01(key, 10, static_cast<uint64_t>(k)) * 0.3f + 0.05f;
+                    b_.seed = ClothSeed(CLOTH_PAPER, Hash01(key, 10, static_cast<uint64_t>(k)));
                     float pw = 0.07f + 0.04f * Hash01(key, 11, static_cast<uint64_t>(k)), ph = 0.09f + 0.04f * Hash01(key, 12, static_cast<uint64_t>(k));
                     float px = -0.15f + 0.3f * Hash01(key, 13, static_cast<uint64_t>(k)), py = -0.2f + 0.4f * Hash01(key, 14, static_cast<uint64_t>(k));
                     float rot = 10.0f * (Hash01(key, 15, static_cast<uint64_t>(k)) - 0.5f);
@@ -1281,7 +1314,7 @@ private:
         b_.seed = rng_.Uniform();
         Box(F, {0, y0 + H + 0.04f, 0.1f}, {hx + 0.18f, 0.04f, hz + 0.3f});
         b_.material = MAT_CLOTH;
-        b_.seed = rng_.Uniform();
+        b_.seed = ClothSeed(CLOTH_PAINTED, rng_.Uniform());
         Box(F, {0, y0 + 2.1f, hz + 0.02f}, {hx - 0.15f, 0.17f, 0.015f}, F_NZ);
         End();
         Stamp(c, yaw, hx + 0.2f, hz + 0.3f, 0.6f);
@@ -1374,7 +1407,7 @@ private:
             // Cardboard box shelter against the plinth, opening facing out.
             Begin("cat_box", F.P({-0.35f, 0, 0}), 0, {0.24f, 0.17f, 0.2f}, 2u);
             b_.material = MAT_CLOTH;
-            b_.seed = 0.11f;
+            b_.seed = ClothSeed(CLOTH_REFUSE, 0.11f);
             Frame Bx = F.Child({-0.35f, 0.0f, 0}, rng_.Range(-8.0f, 8.0f));
             Box(Bx, {0, 0.17f, 0}, {0.24f, 0.17f, 0.2f}, FaceBitOf({0, 0, sgn}));
             Quad(Bx, {-0.24f, 0.34f, sgn * 0.2f}, {0.24f, 0.34f, sgn * 0.2f}, {0.24f, 0.36f, sgn * 0.38f}, {-0.24f, 0.36f, sgn * 0.38f}, {0, 1, 0});

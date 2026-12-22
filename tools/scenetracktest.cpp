@@ -109,7 +109,8 @@ bool ValidCloth(const LaundryCloth& cloth, const Mesh& mesh, Start start)
     if (cloth.rest.size() != particles || cloth.pinned.size() != columns || cloth.lineT.size() != columns ||
         !cloth.pinned.front() || !cloth.pinned.back() || !std::ranges::is_sorted(cloth.lineT) ||
         !std::ranges::all_of(cloth.lineT, [](float u) { return u >= -1e-5f && u <= 1.0f + 1e-5f; }) ||
-        cloth.vertexCount != 2 * particles || cloth.indexCount != 12 * (columns - 1) * (rows - 1) ||
+        cloth.vertexCount != 2 * particles || cloth.openCells < 0 || cloth.lineRow < 0 || cloth.lineRow > cloth.rows ||
+        cloth.indexCount != 12 * ((columns - 1) * (rows - 1) - static_cast<size_t>(cloth.openCells)) ||
         !HasMeshRange(mesh, start, cloth.firstVertex, cloth.vertexCount, cloth.firstIndex, cloth.indexCount))
         return false;
 

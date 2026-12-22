@@ -75,6 +75,8 @@ struct Surface
     float  sheen;     // cloth sheen weight 0..1; > 0 replaces the GGX highlight of the base
     float  sheenRough;// sheen lobe roughness (velvet ~0.3, cotton ~0.6)
     float3 edgeTint;  // metals: reflectance at 82 degrees relative to Schlick's (1 = plain Schlick)
+    float3 through;   // thin cloth: diffuse albedo for light that falls on the far face and shines through (0 = opaque)
+    float  occlBack;  // ambient occlusion of the far face
 };
 
 Surface DefaultSurface()
@@ -83,7 +85,7 @@ Surface DefaultSurface()
     s.albedo = 0.5; s.rough = 0.8; s.metal = 0.0; s.f0 = 0.04;
     s.N = float3(0, 1, 0); s.occl = 1.0; s.diffuseEnvBoost = 1.0; s.indoor = false; s.bake = 0;
     s.specAA = 0.0; s.coat = 0.0; s.coatRough = 0.05; s.coatF0 = 0.02; s.coatN = float3(0, 1, 0);
-    s.sheen = 0.0; s.sheenRough = 0.5; s.edgeTint = 1.0;
+    s.sheen = 0.0; s.sheenRough = 0.5; s.edgeTint = 1.0; s.through = 0.0; s.occlBack = 1.0;
     return s;
 }
 
@@ -291,6 +293,20 @@ ShadowCoord MakeShadowCoord(float3 wpos, float3 Ngeo)
 }
 
 // Wide soft PCF: 16 Poisson taps over a disc of g.sunShadowSoftness texels, rotated per pixel.
+// The same plane from a smooth normal instead of the triangle. On curved cloth the per-triangle slope steps at every
+// edge, and with a wide filter that prints the mesh as hard-edged darker triangles. The shadow projection is
+// orthographic, so its columns are the light's axes: a plane with normal N has dz/dx = -(N.x' / |x|) (|z| / N.z').
+float2 ShadowPlaneOf(float3 N)
+{
+    float3 c0 = float3(g.sunViewProj[0][0], g.sunViewProj[1][0], g.sunViewProj[2][0]);
+    float3 c1 = float3(g.sunViewProj[0][1], g.sunViewProj[1][1], g.sunViewProj[2][1]);
+    float3 c2 = float3(g.sunViewProj[0][2], g.sunViewProj[1][2], g.sunViewProj[2][2]);
+    float l2 = max(length(c2), 1e-6);
+    float n2 = dot(N, c2) / l2;
+    float k = l2 / (n2 < 0.0 ? min(n2, -0.15) : max(n2, 0.15));   // grazing: the clamp in SunShadow takes over
+    return 2.0 * k * float2(-dot(N, c0) / max(dot(c0, c0), 1e-12), dot(N, c1) / max(dot(c1, c1), 1e-12));
+}
+
 float SunShadow(ShadowCoord sc, float2 pixel)
 {
     float3 p = sc.uvz;
@@ -423,6 +439,12 @@ float3 AmbientLight(Surface s, float3 V, float3 Ngeo)
         spec = spec * through + c.env * c.E * c.k;
         diffuse *= through;
     }
+    if (any(s.through > 0.0))
+    {   // the sky and ground the far face looks at; the bake belongs to the near face
+        float3 back = normalize(float3(-s.N.x, max(-s.N.y, 0.05), -s.N.z));
+        diffuse += s.through * s.occlBack
+                 * lerp(g.groundColor, SkyRadiance(back, max(levels - 5.0, 0.0)), saturate(0.5 - 0.5 * s.N.y));
+    }
     return diffuse * DebugDiffuseScale() + spec;
 }
 
@@ -469,6 +491,9 @@ float3 MirrorLights(Surface s, float3 wpos, float3 V, bool indoorLights, int exc
     return c;
 }
 
+// The normal of the face of a thin cloth that looks at the light.
+float3 LitFace(float3 Ngeo, float3 toLight) { return dot(Ngeo, toLight) < 0.0 ? -Ngeo : Ngeo; }
+
 float3 ShadeLit(Surface s, float3 wpos, float3 Ngeo, float3 V, float sunShadow, float2 pixel = float2(0, 0))
 {
     float3 c = 0;
@@ -476,8 +501,14 @@ float3 ShadeLit(Surface s, float3 wpos, float3 Ngeo, float3 V, float sunShadow, 
     {
         // Sun (no light from behind the geometric surface). A disc of 0.27 degrees.
         // Interiors are behind solid walls: no sun and no sky ambient (indoor ambient comes from the caller).
+        // A lamp or the sun lights one face of a thin cloth: the near one through LightBRDF, or the far one, whose light
+        // comes through as diffuse. One loop and one shadow lookup serve both (sunShadow is for the lit face, LitFace).
+        // A second ShadeLit for the far face made the scene shader too slow to compile on WARP (2026-12-21).
+        bool thin = any(s.through > 0.0);
         if (!s.indoor && dot(Ngeo, g.sunDir) > 0.0)
             c += LightBRDF(s, V, g.sunDir, g.sunColor * sunShadow, 0.0047, 0.0);
+        else if (!s.indoor && thin)
+            c += s.through * saturate(-dot(s.N, g.sunDir)) * g.sunColor * (sunShadow * DebugDiffuseScale());
 
         StructuredBuffer<PointLight> lights = ResourceDescriptorHeap[SLOT_LIGHTS];
         [loop] for (uint i = LightLoopBegin(s.indoor); i < LightLoopEnd(s.indoor); ++i)
@@ -494,7 +525,8 @@ float3 ShadeLit(Surface s, float3 wpos, float3 Ngeo, float3 V, float sunShadow, 
             float level = LightLevel(L);
             float3 E = L.color * (L.intensity * level * fall * shade);
             if (L.shadowSlot > 0.5)
-                E *= LampShadow(wpos, Ngeo, pixel);
+                E *= LampShadow(wpos, thin ? LitFace(Ngeo, toL) : Ngeo, pixel);
+            if (thin) c += s.through * saturate(-dot(s.N, Ldir)) * E * DebugDiffuseScale();
             c += LightBRDF(s, V, toL, E, LightSourceRadius(L, LIGHT_SOURCE_RADIUS), LightEmitCap(L, level, shade),
                            LightSeenTransmit(L));
         }

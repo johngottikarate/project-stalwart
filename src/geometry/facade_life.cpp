@@ -11,6 +11,7 @@
 // window / loggia cell as panelOrigin + right * x + up * y - normal * d (d > 0 into the building).
 // Clearances: at least 1.2 cm off any panel face; nothing deeper than the window reveal or loggia void.
 #include "geometry/facade_life.h"
+#include "geometry/hung_cloth.h"
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -152,6 +153,8 @@ public:
 private:
     MeshBuilder& b_;
     std::vector<LaundryLine>* lines_;
+    float maxLen_ = 1.0f;   // of the line being hung
+    static constexpr float kNearZ = 40.0f, kRearZ = 6.0f, kThirdFloorTop = 10.0f;
     Rng rng_;
     uint64_t seed_ = 1972;
     float glazeChance_, laundryChance_;
@@ -1229,17 +1232,18 @@ private:
     }
 
     // ------------------------------------------------------------------ 2. laundry
-    struct Garment { float w, len; };
+    struct Garment { float w, len; Washing kind; };
     Garment PickGarment(Rng& rr, float maxLen)
     {
         float k = rr.Uniform();
         Garment g;
-        if (k < 0.22f) g = {rr.Range(0.45f, 0.6f), rr.Range(0.7f, 0.95f)};        // towel
-        else if (k < 0.34f) g = {rr.Range(1.0f, 1.5f), rr.Range(0.8f, 1.1f)};    // sheet / duvet cover
-        else if (k < 0.52f) g = {rr.Range(0.45f, 0.55f), rr.Range(0.6f, 0.75f)}; // shirt
-        else if (k < 0.66f) g = {rr.Range(0.36f, 0.44f), rr.Range(0.85f, 1.05f)}; // trousers by the cuffs
-        else if (k < 0.78f) g = {rr.Range(0.55f, 0.7f), rr.Range(0.45f, 0.55f)}; // pillowcase
-        else g = {rr.Range(0.1f, 0.25f), rr.Range(0.15f, 0.32f)};                // socks, underwear
+        if (k < 0.22f) g = {rr.Range(0.45f, 0.6f), rr.Range(0.7f, 0.95f), Washing::Towel};
+        else if (k < 0.34f) g = {rr.Range(1.0f, 1.5f), rr.Range(0.8f, 1.1f), Washing::Sheet};       // or a duvet cover
+        else if (k < 0.52f) g = {rr.Range(0.45f, 0.55f), rr.Range(0.6f, 0.75f), Washing::Shirt};    // pegged by the hem
+        else if (k < 0.66f) g = {rr.Range(0.36f, 0.44f), rr.Range(0.85f, 1.05f), Washing::Trousers};
+        else if (k < 0.78f) g = {rr.Range(0.55f, 0.7f), rr.Range(0.45f, 0.55f), Washing::Pillowcase};
+        else g = {rr.Range(0.1f, 0.25f), rr.Range(0.15f, 0.32f), Washing::Small};
+        if (g.kind == Washing::Small && g.w < 0.16f) g.kind = Washing::Sock;
         g.len = std::min(g.len, maxLen);
         return g;
     }
@@ -1256,9 +1260,11 @@ private:
         return pts.back();
     }
 
-    // Hangs garments along a line. `side` is the horizontal unit normal of the front side; `drop` = offset
-    // of the cloth top below the line centre; maxLen limits the garment length.
-    void HangLine(std::vector<V3> pts, float radius, bool ownTube, V3 side, float drop, float maxLen, float fill,
+    // Hangs garments along a line. `side` is the horizontal unit normal of the front side;
+    // maxLen limits the garment length. wind (m/s) and the free depth in front
+    // and behind (m) limit how far a piece leans.
+    struct Air { float wind, front, back; };
+    void HangLine(std::vector<V3> pts, float radius, bool ownTube, V3 side, Air air, float maxLen, float fill,
                   uint32_t flags, Rng& rr, float ropeSeed)
     {
         LaundryLine line;
@@ -1271,10 +1277,11 @@ private:
             line.firstVertex = static_cast<uint32_t>(m.vertices.size());
             line.firstIndex = static_cast<uint32_t>(m.indices.size());
             Mat(MAT_CLOTH, ropeSeed, flags | VF_NO_SNOW);
-            Tube(pts, radius, 4);
+            Tube(pts, radius, pts.front().z > kNearZ ? 3 : 5);
             line.vertexCount = static_cast<uint32_t>(m.vertices.size()) - line.firstVertex;
             line.indexCount = static_cast<uint32_t>(m.indices.size()) - line.firstIndex;
         }
+        maxLen_ = maxLen;
         std::vector<float> acc{0};
         for (size_t i = 1; i < pts.size(); ++i) acc.push_back(acc.back() + Length(pts[i] - pts[i - 1]));
         const float total = acc.back();
@@ -1285,7 +1292,7 @@ private:
             if (sPos + g.w > total - 0.04f) g.w = total - 0.04f - sPos;
             if (g.w < 0.09f) break;
             if (rr.Uniform() < fill)
-                line.cloths.push_back(Garment3D(pts, acc, total, sPos, g, side, drop + radius, flags, rr));
+                line.cloths.push_back(Garment3D(pts, acc, total, sPos, g, side, radius, air, flags, rr));
             sPos += g.w + rr.Range(0.03f, 0.14f);
         }
         st_.cloths += static_cast<int>(line.cloths.size());
@@ -1294,86 +1301,38 @@ private:
     }
 
     LaundryCloth Garment3D(const std::vector<V3>& pts, const std::vector<float>& acc, float total, float s0, Garment g,
-                           V3 side, float drop, uint32_t flags, Rng& rr)
+                           V3 side, float radius, Air air, uint32_t flags, Rng& rr)
     {
-        LaundryCloth c;
-        c.cols = std::clamp(static_cast<int>(std::lround(g.w / 0.14f)), 2, 8);
-        c.rows = std::clamp(static_cast<int>(std::lround(g.len / 0.17f)), 2, 6);
-        c.width = g.w;
-        c.length = g.len;
-        c.seed = LaundrySeed(rr);
-        c.side = side;
-        const int nc = c.cols + 1, nr = c.rows + 1;
-        // Pegs at both corners, plus the middle on wide pieces; the top edge sags a little between pegs.
-        bool midPeg = g.w > 0.7f;
-        float topSag = std::min(0.04f, g.w * 0.04f);
-        float bulge = rr.Range(0.006f, 0.02f) * (rr.Chance(0.5f) ? 1.0f : -1.0f);
-        float swing = rr.Range(-0.015f, 0.015f);
-        for (int i = 0; i < nc; ++i)
-        {
-            float t = static_cast<float>(i) / static_cast<float>(c.cols);
-            float sArc = s0 + g.w * t;
-            c.lineT.push_back(sArc / total);
-            bool pin = i == 0 || i == c.cols || (midPeg && i == c.cols / 2);
-            c.pinned.push_back(pin);
-        }
-        for (int j = 0; j < nr; ++j)
-            for (int i = 0; i < nc; ++i)
-            {
-                float t = static_cast<float>(i) / static_cast<float>(c.cols);
-                float v = static_cast<float>(j) / static_cast<float>(c.rows);
-                V3 top = Along(pts, acc, s0 + g.w * t) - kUp * drop;
-                float between = midPeg ? std::fabs(std::sin(2.0f * kPi * t)) : std::sin(kPi * t);
-                float sagHere = c.pinned[static_cast<size_t>(i)] ? 0.0f : topSag * between;
-                V3 p = top - kUp * (sagHere * (1.0f - v) + g.len * v * (1.0f - 0.04f * between));
-                p += side * (bulge * std::sin(kPi * t) * std::sin(kPi * std::min(1.0f, v * 1.3f)) + swing * v * v);
-                c.rest.push_back(p);
-            }
-        // Emit both sides (front: +side, back: -side), 1 mm off the mid-surface.
-        Mesh& m = b_.mesh();
-        c.firstVertex = static_cast<uint32_t>(m.vertices.size());
-        c.firstIndex = static_cast<uint32_t>(m.indices.size());
-        Mat(MAT_CLOTH, c.seed, flags | VF_NO_SNOW);
-        auto at = [&](int i, int j) { return c.rest[static_cast<size_t>(std::clamp(j, 0, c.rows) * nc + std::clamp(i, 0, c.cols))]; };
-        std::vector<V3> nrm(c.rest.size());
-        for (int j = 0; j < nr; ++j)
-            for (int i = 0; i < nc; ++i)
-            {
-                V3 du = at(i + 1, j) - at(i - 1, j), dv = at(i, j + 1) - at(i, j - 1);
-                V3 n = Normalize(Cross(du, dv));
-                if (Dot(n, side) < 0) n = -n;
-                nrm[static_cast<size_t>(j * nc + i)] = n;
-            }
-        for (int sd = 0; sd < 2; ++sd)
-        {
-            float sg = sd == 0 ? 1.0f : -1.0f;
-            uint32_t base = static_cast<uint32_t>(m.vertices.size());
-            for (int j = 0; j < nr; ++j)
-                for (int i = 0; i < nc; ++i)
-                {
-                    size_t k = static_cast<size_t>(j * nc + i);
-                    V3 n = nrm[k] * sg;
-                    V3 T = Normalize(at(i + 1, j) - at(i - 1, j)) * sg;
-                    V3 B = Normalize(Cross(n, T));
-                    if (B.y < 0) B = -B;
-                    b_.EmitUV(c.rest[k] + n * 0.001f, n, T, B, g.w * static_cast<float>(i) / static_cast<float>(c.cols),
-                              -g.len * static_cast<float>(j) / static_cast<float>(c.rows));
-                }
-            for (int j = 0; j < c.rows; ++j)
-                for (int i = 0; i < c.cols; ++i)
-                {
-                    uint32_t a = base + static_cast<uint32_t>(j * nc + i), bq = a + 1, cc = a + static_cast<uint32_t>(nc) + 1,
-                             d = a + static_cast<uint32_t>(nc);
-                    V3 pa = m.vertices[a].pos.x * V3{1, 0, 0} + m.vertices[a].pos.y * V3{0, 1, 0} + m.vertices[a].pos.z * V3{0, 0, 1};
-                    auto PV = [&](uint32_t id) { return V3{m.vertices[id].pos.x, m.vertices[id].pos.y, m.vertices[id].pos.z}; };
-                    V3 hint = nrm[static_cast<size_t>(j * nc + i)] * sg;
-                    b_.Tri(a, bq, cc, pa, PV(bq), PV(cc), hint);
-                    b_.Tri(a, cc, d, pa, PV(cc), PV(d), hint);
-                }
-        }
-        c.vertexCount = static_cast<uint32_t>(m.vertices.size()) - c.firstVertex;
-        c.indexCount = static_cast<uint32_t>(m.indices.size()) - c.firstIndex;
-        return c;
+        HungSpec h;
+        h.kind = g.kind;
+        // A narrow remnant at the end of the line cannot be a sheet or a shirt: it is whatever fits there.
+        if (g.w < 0.16f) h.kind = Washing::Sock;
+        else if (g.w < 0.34f && (g.kind == Washing::Shirt || g.kind == Washing::Trousers)) h.kind = Washing::Small;
+        h.w = g.w;
+        h.len = h.kind == Washing::Sock ? std::min(g.len, 0.28f) : g.len;
+        h.maxLen = std::max(maxLen_, h.len);
+        h.seed = LaundrySeed(rr);
+        h.side = side;
+        h.lineRadius = radius;
+        h.wind = air.wind;
+        h.roomFront = air.front;
+        h.roomBack = air.back;
+        // Mesh spacing by how near anyone gets. Rows go first: the folds run down the cloth, and its smooth normals and
+        // the shader's fine folds hide missing rows, while the columns draw the folds of the top edge and the hem.
+        const V3 at = pts.front();
+        if (at.z > kNearZ) h.cell = 0.19f;                                  // the block across the yard, over 50 m
+        else if (at.z > kRearZ) { h.cell = 0.120f; h.rowAspect = 2.6f; }    // the rear facade, over 12 m from any camera with a view of it
+        else if (at.y > kThirdFloorTop) { h.cell = 0.076f; h.rowAspect = 2.4f; }
+        else h.cell = 0.060f;                                               // over the yard's walks
+        for (int i = 0; i < 3; ++i) rr.Uniform();             // the old generator's draws, so every line keeps its pieces
+        Mat(MAT_CLOTH, h.seed, flags | VF_NO_SNOW);
+        return HangPiece(b_, [&](float s) { return Along(pts, acc, s); }, total, s0, h);
+    }
+
+    // The piece's size for cloth_shared.h: the lower hem, a towel's second band, a rug's border and centre.
+    void SetClothSize(const LaundryCloth& c)
+    {
+        for (uint32_t i = 0; i < c.vertexCount; ++i) b_.mesh().vertices[c.firstVertex + i].panelSize = {c.width, c.length};
     }
 
     void Laundry()
@@ -1393,12 +1352,8 @@ private:
                 {
                     float d = 0.25f + 0.2f * static_cast<float>(k);
                     if (k > 0 && rr.Chance(0.35f)) continue;
-                    // Same V-shaped polyline the block's rod tube follows.
-                    std::vector<V3> pts{P(s, s.x0, s.rackY, d), P(s, 0.5f * (s.x0 + s.x1), s.rackY - s.rackSag, d), P(s, s.x1, s.rackY, d)};
-                    std::vector<V3> dense;
-                    Append(dense, Sag(pts[0], pts[1], 0.0f, 4));
-                    Append(dense, Sag(pts[1], pts[2], 0.0f, 4));
-                    HangLine(dense, 0.008f, false, side, 0.003f, std::min(1.0f, s.rackY - s.rackSag - floorClear - 0.05f), 0.75f,
+                    const std::vector<V3> dense = CordPoints(P(s, s.x0, s.rackY, d), P(s, s.x1, s.rackY, d), s.rackSag, 4);   // the block's cord
+                    HangLine(dense, kRackCord, false, side, {0.6f, 0.17f, 0.17f}, std::min(1.0f, s.rackY - s.rackSag - floorClear - 0.05f), 0.75f,
                              VF_LOGGIA, rr, 0);
                 }
             }
@@ -1410,8 +1365,8 @@ private:
                 {
                     float d = 0.33f + 0.3f * static_cast<float>(k);
                     std::vector<V3> pts = Sag(P(s, s.x0 + 0.004f, y, d), P(s, s.x1 - 0.004f, y + rr.Range(-0.03f, 0.03f), d),
-                                              rr.Range(0.03f, 0.07f), 10);
-                    HangLine(pts, 0.004f, true, side, 0.002f, std::min(1.0f, y - 0.07f - floorClear), 0.8f, VF_LOGGIA, rr,
+                                              rr.Range(0.03f, 0.07f), 6);
+                    HangLine(pts, 0.002f, true, side, {0.6f, 0.27f, 0.27f}, std::min(1.0f, y - 0.07f - floorClear), 0.8f, VF_LOGGIA, rr,
                              RopeSeed(rr));
                 }
             }
@@ -1466,8 +1421,10 @@ private:
                 float t = (static_cast<float>(k) + 1.0f) / static_cast<float>(nl);
                 float d = -kGap - 0.01f - (reach - 0.03f) * t;
                 float yy = y - droopArm * t + 0.012f;
-                std::vector<V3> pts = Sag(P(s, xa + 0.012f, yy, d), P(s, xb - 0.012f, yy, d), rr.Range(0.01f, 0.035f), 10);
-                HangLine(pts, 0.0035f, true, s.normal, 0.002f, maxLen, 0.7f, 0, rr, RopeSeed(rr));
+                std::vector<V3> pts = Sag(P(s, xa + 0.012f, yy, d), P(s, xb - 0.012f, yy, d), rr.Range(0.01f, 0.035f), 6);
+                // nearest line first: between it and the wall there is only its own reach
+                const float step = (reach - 0.03f) / static_cast<float>(nl);
+                HangLine(pts, 0.002f, true, s.normal, {1.2f, k + 1 < nl ? step : 0.5f, step * static_cast<float>(k + 1)}, maxLen, 0.7f, 0, rr, RopeSeed(rr));
             }
             ++placed;
         }
@@ -1565,6 +1522,7 @@ private:
         }
         c.vertexCount = static_cast<uint32_t>(m.vertices.size()) - c.firstVertex;
         c.indexCount = static_cast<uint32_t>(m.indices.size()) - c.firstIndex;
+        SetClothSize(c);
         line.cloths.push_back(std::move(c));
         ++st_.cloths;
         if (lines_) lines_->push_back(std::move(line));

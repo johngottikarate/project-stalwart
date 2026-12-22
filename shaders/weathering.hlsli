@@ -35,6 +35,40 @@ WALL_FN float PanelScanContrast(uint set)
     return set == TEXSET_PRECONCRETE ? 0.74f : 0.84f;
 }
 
+// The skin scan is 2.2 m square and a panel 3.0 x 2.8 m, so one crop shows the same bolt holes twice in a panel. Two
+// seams cut the panel into four quarters, each a different crop. A panel's bare wall is larger than one scan, so some of
+// it must repeat; the two shifts below were searched (10 cm grid, window and loggia openings cut out) for the least:
+// 1.34 m2 on a window panel, where 1.16 is the floor and one crop gives 3.12. No repeat sits level beside its twin.
+#define PANEL_SKIN_M 2.2f
+#define PANEL_SEAM_M 0.12f   // half the width over which the crops cross
+#define PANEL_SIDE_SHIFT float2(0.6364f, 0.5f)   // the right half's shift, in scan sizes, right and up
+#define PANEL_UP_SHIFT   float2(0.0f, 0.7273f)   // the upper half's; the upper right quarter gets both
+
+// Where a seam lies across an extent (the panel's width or height), `along` metres down its length. Each panel has its own
+// place for it and it wanders widely, so cracks do not all end on one level. Two rules bound it (albedotest checks both):
+// a scan size either way must cross it, and it repeats every scan size along itself, or a step sideways could change
+// both halves at once.
+WALL_FN float PanelSeam(float extent, float along, float seed, uint axis)
+{
+    float room = PANEL_SKIN_M - PANEL_SEAM_M - 0.5f * extent;
+    room = room < 0.0f ? 0.0f : (room > 0.68f ? 0.68f : room);
+    // One hash per seam: 8 bits for the panel's own place, 8 for the phase of each wave. Whole waves per scan size.
+    uint key = TexHash(TexAsUint(seed) ^ (0x5ea30000u + axis));
+    float own = float(key & 255u) / 127.5f - 1.0f;
+    float turn = 6.2831853f / PANEL_SKIN_M * along, phase = 6.2831853f / 256.0f;
+    float wander = 0.50f * sin(2.0f * turn + phase * float((key >> 8u) & 255u)) +
+                   0.32f * sin(5.0f * turn + phase * float((key >> 16u) & 255u)) +
+                   0.18f * sin(11.0f * turn + phase * float(key >> 24u));
+    return 0.5f * extent + room * (0.36f * own + 0.62f * wander);
+}
+
+// Shares (0..1) of the right half (x) and the upper half (y) at u, v metres from the panel's lower left corner.
+WALL_FN float2 PanelHalves(float u, float v, float width, float height, float seed)
+{
+    return float2(TexSat((u - PanelSeam(width, v, seed, 0u)) / (2.0f * PANEL_SEAM_M) + 0.5f),
+                  TexSat((v - PanelSeam(height, u, seed, 1u)) / (2.0f * PANEL_SEAM_M) + 0.5f));
+}
+
 WALL_FN ScanFrame PanelScanFrame(float seed, float across, float base, float width, float height)
 {
     ScanFrame frame = ScanUvFrame(seed, SCAN_UPRIGHT);
@@ -214,6 +248,26 @@ float2 FacadeScanDelta(ScanFrame frame, float2 delta)
     return ScanApply(frame, delta) - float2(frame.ox, frame.oy);
 }
 
+// A shift of the wall's picture (right, up; in scan sizes) in the frame's texture axes, whose v runs down.
+float2 ScanShift(ScanFrame frame, float2 shift)
+{
+    return ScanApply(frame, float2(shift.x, -shift.y)) - float2(frame.ox, frame.oy);
+}
+
+// The panel's two scans at one place: the cast skin (set 9) and the crushed-stone facing under it (set 3).
+struct PanelLayer { float3 skin, agg, skinN, aggN; float skinH, aggH; };
+PanelLayer SamplePanelLayer(ScanFrame frame, float2 skinUv, float2 sdx, float2 sdy, float2 aggUv, float2 adx, float2 ady)
+{
+    PanelLayer l;
+    l.skin = TexSetMap(TEXSET_CONCRETE_006, TEXMAP_ALBEDO).SampleGrad(sWrap, skinUv, sdx, sdy).rgb;
+    l.skinH = TexSetMap(TEXSET_CONCRETE_006, TEXMAP_HEIGHT).SampleGrad(sWrap, skinUv, sdx, sdy).r;
+    l.skinN = ScanNormal(frame, TexSetNormalMapGrad(TEXSET_CONCRETE_006, skinUv, sdx, sdy));
+    l.agg = TexSetMap(TEXSET_ASPHALT, TEXMAP_ALBEDO).SampleGrad(sWrap, aggUv, adx, ady).rgb;
+    l.aggH = TexSetMap(TEXSET_ASPHALT, TEXMAP_ARM).SampleGrad(sWrap, aggUv, adx, ady).r;   // no disp: AO as height
+    l.aggN = ScanNormal(frame, TexSetNormalMapGrad(TEXSET_ASPHALT, aggUv, adx, ady));
+    return l;
+}
+
 void ShadePanelScan(inout PixelIn pin, uint set, float tileMeters, out float3 alb, out float3 normal, out float3 arm)
 {
     float across = dot(pin.wpos, pin.T) - pin.panelPos.x;
@@ -263,30 +317,52 @@ void ShadePanelScan(inout PixelIn pin, uint set, float tileMeters, out float3 al
         // Each panel its own crop of both scans (a seeded offset on top of the frame), so set 9's one long crack
         // cannot line up on neighbouring panels.
         float2 own = float2(PanelExposure(pin.seed + 0.37), PanelExposure(pin.seed + 0.53)) * 7.0;
-        float2 skinUv = ScanApply(frame, surfaceUv * (2.71 / 2.2) + own);
+        float2 skinUv = ScanApply(frame, surfaceUv * (2.71 / PANEL_SKIN_M) + own);
         float2 aggUv = ScanApply(frame, surfaceUv * (2.71 / 1.4) + own.yx);
-        float2 sdx = uvDx * (2.71 / 2.2), sdy = uvDy * (2.71 / 2.2);
+        float2 sdx = uvDx * (2.71 / PANEL_SKIN_M), sdy = uvDy * (2.71 / PANEL_SKIN_M);
         float2 adx = uvDx * (2.71 / 1.4), ady = uvDy * (2.71 / 1.4);
-        float3 skin = TexSetMap(TEXSET_CONCRETE_006, TEXMAP_ALBEDO).SampleGrad(sWrap, skinUv, sdx, sdy).rgb;
+        // One loop pass inside a quarter, two on a seam, four only where the seams cross (behind the window on most
+        // panels). Each crop's share grows with its own relief, which roughens the seam; the rest is a fade, so a crack
+        // thins out instead of stopping.
+        float2 halves = PanelHalves(pin.panelPos.x, pin.panelPos.y, pin.panelSize.x, pin.panelSize.y, pin.seed);
+        float2 side = ScanShift(frame, PANEL_SIDE_SHIFT), up = ScanShift(frame, PANEL_UP_SHIFT);
+        PanelLayer lay = (PanelLayer)0;
+        float total = 0.0;
+        [loop] for (uint crop = 0u; crop < 4u; ++crop)
+        {
+            float right = float(crop & 1u), upper = float(crop >> 1u);
+            float share = lerp(1.0 - halves.x, halves.x, right) * lerp(1.0 - halves.y, halves.y, upper);
+            [branch] if (share <= 0.0) continue;
+            float2 at = right * side + upper * up;
+            PanelLayer one = SamplePanelLayer(frame, skinUv + at, sdx, sdy, aggUv + at.yx, adx, ady);
+            share *= exp2(4.0 * one.skinH);
+            lay.skin += share * one.skin;
+            lay.agg += share * one.agg;
+            lay.skinN += share * one.skinN;
+            lay.aggN += share * one.aggN;
+            lay.skinH += share * one.skinH;
+            lay.aggH += share * one.aggH;
+            total += share;
+        }
+        float each = 1.0 / total;
+        lay.skin *= each; lay.agg *= each; lay.skinN *= each; lay.aggN *= each; lay.skinH *= each; lay.aggH *= each;
+        float3 skin = lay.skin, agg = lay.agg, skinN = lay.skinN, aggN = lay.aggN;
+        float skinH = lay.skinH, aggH = lay.aggH;
         float3 skinMean = TexSetMap(TEXSET_CONCRETE_006, TEXMAP_ALBEDO).SampleLevel(sWrap, skinUv, 16.0).rgb;
-        float3 agg = TexSetMap(TEXSET_ASPHALT, TEXMAP_ALBEDO).SampleGrad(sWrap, aggUv, adx, ady).rgb;
         float3 aggMean = TexSetMap(TEXSET_ASPHALT, TEXMAP_ALBEDO).SampleLevel(sWrap, aggUv, 16.0).rgb;
-        float skinH = TexSetMap(TEXSET_CONCRETE_006, TEXMAP_HEIGHT).SampleGrad(sWrap, skinUv, sdx, sdy).r;
-        float aggH = TexSetMap(TEXSET_ASPHALT, TEXMAP_ARM).SampleGrad(sWrap, aggUv, adx, ady).r;   // no disp: AO as height
         float3 lw = float3(0.218, 0.714, 0.068);
         float gSkin = dot(skin, lw) / max(dot(skinMean, lw), 1e-3);
         float gAgg = dot(agg, lw) / max(dot(aggMean, lw), 1e-3);
         // How much skin is gone: the panel's own exposure (cast batch, orientation), more toward its foot where
         // splash and frost work hardest.
-        float base01 = saturate(base / max(pin.panelSize.y, 0.5));
+        // Height inside the panel. It was the foot's height above the street, so only ground-floor panels were worn at the foot.
+        float base01 = saturate(pin.panelPos.y / max(pin.panelSize.y, 0.5));
         float worn = saturate(lerp(0.45, 0.85, PanelExposure(pin.seed + 0.29)) + 0.2 * (1.0 - base01));
         float facing = HeightBlend(skinH, aggH, worn, 0.35);
         // Facing stones at half their scan contrast (crushed granite, lighter than road stone), skin at 0.8.
         float gFacing = lerp(1.0, gAgg, 0.55) * 1.02;
         float gSkinC = lerp(1.0, gSkin, 0.8);
         grain = lerp(gSkinC, gFacing, facing);
-        float3 skinN = ScanNormal(frame, TexSetNormalMapGrad(TEXSET_CONCRETE_006, skinUv, sdx, sdy));
-        float3 aggN = ScanNormal(frame, TexSetNormalMapGrad(TEXSET_ASPHALT, aggUv, adx, ady));
         // The facing is relief, not only colour: its stones (4-8 mm at this scale) catch a low sun. The two slopes
         // add (the skin sits on the stones), the stones' weighted by how much of them shows.
         normal = normalize(float3(skinN.xy * (1.0 - 0.5 * facing) + aggN.xy * lerp(0.45, 1.1, facing), skinN.z));

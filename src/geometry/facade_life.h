@@ -11,11 +11,11 @@
 namespace sw::geo {
 
 // ---- Laundry, laid out for a later cloth simulation (additive; BuildScene does not need it) ----
-// One garment: a regular grid of (cols + 1) x (rows + 1) particles, row-major, row 0 along the line.
+// One garment: a regular grid of (cols + 1) x (rows + 1) particles, row-major, row lineRow along the line.
 // The mesh holds it twice, back to back: vertices [firstVertex, +n) are the front side (normal = +side),
 // [firstVertex + n, +n) the back side (normal = -side), both in the same particle order, each 1 mm off the
 // cloth's mid-surface along its own normal. Particle i is the mid-point of the two copies.
-// pinned[c] is true for top-row particles held by a peg; lineT[c] is their arc-length parameter (0..1) on
+// pinned[c] is true for the particles of lineRow held by a peg; lineT[c] is their arc-length parameter (0..1) on
 // the line, so a simulation can move them with the line.
 struct LaundryCloth
 {
@@ -26,7 +26,11 @@ struct LaundryCloth
     V3 side;                                   // unit normal of the front side at rest (horizontal)
     std::vector<V3> rest;                      // (cols + 1) * (rows + 1) rest positions (mid-surface, world)
     std::vector<bool> pinned;                  // per top-row column
-    std::vector<float> lineT;                  // per top-row column: arc parameter on the line
+    std::vector<float> lineT;                  // per column of lineRow: arc parameter on the line
+    int lineRow = 0;                           // the row held by the line (not 0 when the piece is thrown over it)
+    int openCells = 0;                         // grid cells without cloth: between trouser legs, beside a sleeve
+    int pegs = 0;                              // wooden pegs, meshed after the cloth
+    uint32_t firstPegIndex = 0, pegIndexCount = 0;
 };
 
 // One line (rope, wire or rack rod): a sagging polyline between two fixed anchors.

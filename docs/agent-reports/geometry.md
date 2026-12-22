@@ -249,6 +249,14 @@ The street porch is to call `BuildPorchSteps` too, as a [street] commit (patch r
 `Ground()` drops steep triangles, so the ray passes through a chipped arris. The fix in progress is a [coordinator] hook:
 a steep first hit counts as ground when it lies within a few cm of the walkable surface below.
 
+## Hung washing (2026-12-21, claude-2, branch `specular/cloth`)
+
+`hung_cloth.*` replaces the flat garments of `facade_life.cpp` and the yard's `Sheet()` boards: `HangPiece` cuts, folds and
+pegs one piece on any line, `CordPoints` is the sagging cord that `block_gen.cpp` draws and `facade_life.cpp` hangs from.
+References, method, the causes of the old artefacts and all numbers: `docs/agent-reports/specular.md` "Cloth shape".
+`LaundryCloth` gained `lineRow`, `openCells`, `pegs` and the pegs' index range for a later simulation; the grid contract
+is otherwise the same. Lines keep their pieces: the random draws are the old ones.
+
 ## Ingenuity (entrance steps)
 - **Reuse:** the steps' `PanelMap` attributes carry (across, toNosing, halfWidth, going, traffic, element, kind), so the
   shader, the snow and the geometry all evaluate the same `Footfall`. `RecordSolid` and the footprint are unchanged, so

@@ -2,6 +2,9 @@
 
 ## Restart point
 
+**Cloth (2026-12-21): look passed at r3, on `specular/cloth`, not pushed.** Triangles and `BuildScene` are in
+budget; the GPU cost is not proven, see "Cloth: washing, lines, rugs, refuse", "Rounds and checks".
+
 **Mirrored puddles, specular half (2026-12-18):** committed locally on `specular/ppr-tags` (`../stalwart-ppr-tags`), not
 pushed. It is waiting for the coordinator's 21-view byte-identical render. The section "Mirrored puddles: HDR alpha tags"
 below has the DXIL diff and the checks. The engine's resolve uses `StillWaterSky(V)` from `weathering.hlsli`.
@@ -350,13 +353,129 @@ Both within noise, and the noise is larger than the budget, so this shows no sig
 **Left as it is.** `Surface.coat` is still max(coat, film), not their union. The 2.5 %-wide rim of a puddle still mixes by coverage.
 The canopy's underside still carries a rain film it should not have: only the doors write the rain shelter.
 
+## Cloth: washing, lines, rugs, refuse (2026-12-21, claude-2, branch `specular/cloth`)
+
+`ShadeCloth` was the coordinator's placeholder: one pink-beige per object. Now `src/shared/cloth_shared.h` says what a
+piece of cloth is and how it is dyed (compiled by HLSL and C++), and `shaders/life.hlsli` shades it.
+
+### References
+
+- White cotton: L* 84.9 as woven, 90.6 to 92.4 bleached (Table 3), which is Y 0.66 and 0.78 to 0.81. Strong for the
+  fabric (measured; 97 % cotton, 3 % spandex). [UVA-assisted bleaching of cotton/spandex](https://pmc.ncbi.nlm.nih.gov/articles/PMC8985145)
+- Whites were boiled with soda or soap against yellowing and a grey film, then blued in the last rinse. This sets the
+  three ends of the white range: blue-white, yellowed, greyed. Good for the practice, a guess for the amounts.
+  [Glavred](https://glavred.net/life/amp-nastoyashchee-nakazanie-a-ne-stirka-zachem-v-sssr-na-samom-dele-varili-i-podsinivali-bele-10771427.html),
+  [Russia Beyond on Soviet washing](https://www.rbth.com/history/333917-soviet-washing-laundry/amp) (bed linen, shirts, towels)
+- Bed linen dried on ropes between poles in the yard, near the carpet frame. Good.
+  [Gateway to Russia on the Soviet courtyard](https://www.gw2ru.com/lifestyle/234631-typical-soviet-courtyard)
+- Soviet workshop carpet, 1951: rows of octagonal Tekke guls, red ground, ivory, burgundy, navy and ochre, fine
+  borders. Good for the pattern and colours; it is a seller's listing, and the origin rests on its seal.
+  [Chairish](https://www.chairish.com/product/31228694/tekke-pattern-rug-1951-with-factory-seal)
+- **Not found:** a measured albedo for dyed household cotton, and a free photo of washing on a Soviet balcony. The dyed
+  colours, the 60 % white share and the waffle towels are judgement, not measurement.
+
+### What was built
+
+- `ClothKindOf`: laundry, rope, rug, refuse, tarpaulin, paper, painted, flower. Facade cloth follows the seed ranges;
+  it is the only `VF_NO_SNOW` cloth above 2.45 m (lowest facade garment 2.52 m, highest such courtyard cloth 2.32 m).
+  Car cloth goes by `VF_VEHICLE`. The wreath's seed search in `scenery_statue.cpp` still gets its red.
+- `ClothDyeOf` and `ClothWeave`: 60 % white or off-white, then washed-out blue, grey, navy, red, ochre, green, brown;
+  plain, stripe, check, towel bands, waffle; a stitched hem. Every pattern is box-filtered by the pixel footprint and
+  fades to its own average, because 4x MSAA cannot smooth an edge inside a triangle.
+- `ClothRug`: guls on madder red. With the rug's size it is centred and gets a lozenge border; without, the field runs on.
+- The cotton_jersey scan (set 20) gives the loops: normal, and shade around its own mean, so the dye sets the colour.
+- Washing is wetter toward the hem, per piece. Light passes through it: `ClothThrough` sets `Surface.through` and
+  `ShadeLit` adds the far face's diffuse light in the same loop over the lamps. A lamp or the sun lights one face only, so one
+  shadow lookup, for the face that looks at the light (`LitFace`), serves both. The first version called `ShadeLit` twice.
+- Cotton and pile no longer carry the glossy rain film that `ApplyWetness` puts on walls.
+- Courtyard cloth now says what it is (`ClothSeed`), so the rug on the carpet frame is a rug and the pole lines are cord.
+
+### Cloth shape (`src/geometry/hung_cloth.*`, after the r1 verdict "stiff boards")
+
+Photos read on their Wikimedia Commons pages, nothing downloaded, and what was taken from each:
+
+- [Clothes lines in Sergievsky (Tula Oblast)](https://commons.wikimedia.org/wiki/File:Clothes_lines_in_Sergievsky_(Tula_Oblast).jpg),
+  a Russian yard with T-posts: pieces pegged at two points, tops scalloped between pegs, tops pegged by the hem with
+  sleeves hanging lowest, trousers by the waist, the line itself barely visible.
+- [Washing line (6053908942)](https://commons.wikimedia.org/wiki/File:Washing_line_(6053908942).jpg): a sheet's folds
+  leaving the peg at an angle, a small shirt and sleepsuit thrown over the line, pegs leaning at different angles.
+- [Clothes pegs on line](https://commons.wikimedia.org/wiki/File:Clothes_pegs_on_line_20170903.jpg): a sprung peg stands
+  mostly above the line, its two legs spread at the top; the line is a twisted cord, thin beside the peg.
+
+One cause makes the shape. The cloth between two pegs is 3 to 10 percent longer than the gap (`ClothSlack`). That slack
+sags the top edge (a parabola of sag d is 8/3 (d/g)^2 longer than its span g) and sets the depth of the folds (a wave L
+that takes up slack e has amplitude L sqrt(e)/pi). Folds fan from each peg (`ClothFold`) and run out into a swell at the
+hem (`ClothSwell`). Each row is then laid out so that its length along the folds stays the cloth's width, so the sides
+draw in by what the folds take up. The lean is wind drag over the piece's own weight, wet or dry, along
+`SCENE_WIND_TO_X/Z`. The slack range, the wind speeds (0.6 m/s in a loggia, 1.2 outside, 1.6 in the yard) and the
+0.16 to 0.48 kg/m2 are estimates.
+
+Kinds: sheets, towels and pillowcases (some thrown over the line), shirts by the hem, trousers by the waist, socks. A shirt
+hangs upside down: its sleeves leave the body at the armpit, slope out to the shoulder and fall from there, and the collar is
+lowest. Trousers are one curve from seat to cuff, each leg with its own bend, turn and tilted cuff. Socks have a round heel
+and toe, and are never wider than their bend is round, or the inside of the bend would fold over itself.
+Wooden pegs; loggia racks and pole lines are 4 to 5 mm cord instead of 12 to 16 mm rusty rod.
+
+**What the artefacts were**
+
+- *Yard sheet, dark rectangles and black specks:* not the bake. `Sheet()` in `scenery_life.cpp` gave every grid cell its
+  own four vertices and flat normal, and pushed each cell out along that normal. Neighbours therefore differed in shade
+  with a hard border and stood apart by a slit. It now shares vertices and has smooth normals; the carpet-frame rug
+  used the same function.
+- *Hard-edged dark triangles (r1, r2):* the sun shadow's filter. Two views were rendered four times with only the scene
+  pixel shader changed (`review/cloth/proof`): as is; no sun shadow on cloth (shards gone); no vertex bake on cloth
+  (shards stay); smooth receiver plane (shards gone, real shadow kept). `MakeShadowCoord` takes the receiver's slope from
+  each flat triangle, so with a wide filter the depth it compares steps at every edge of curved cloth. `ShadowPlaneOf`
+  (`lighting.hlsli`) works the same slope out of the interpolated normal. Only `MAT_CLOTH` uses it; other curved meshes
+  could. It is safe where the normal follows the surface, and clamps at grazing light.
+
+### Rounds and checks
+
+| Round | Verdict (coordinator) | What changed for the next |
+|---|---|---|
+| r1 | shape fails: stiff boards | mesh rebuilt in `hung_cloth.*`, cord for rods, pegs |
+| r2 | not yet: dark triangles, straight-cut outlines | `ShadowPlaneOf`, curved sleeves, legs and socks |
+| r3 | **look pass** (2026-12-21) | collar corners eased; then the triangle cut, old beside new in `sidebyside/cut_near.png` and `cut_far.png` |
+
+Renders are in `review/cloth/r1` to `r5` and `sidebyside` of the shared checkout, not committed. The laundry photos
+were read on their Commons pages and not saved; the photo on disk (`tomsk_panel_khrushchyovka.jpg`) shows no washing, so no side-by-side with a
+photo exists.
+
+After the cut round (2026-12-21); triangles and startup are measured against main 9ccb920, with the same code but the cloth:
+
+- Whole scene 1,430,094 triangles against 1,400,142: **+29,952**, with yard, loggia cords and pegs (+59,558 before the cut).
+  Where the triangles went is decided by how near anyone gets: the rear facade (over 12 m from any camera with a view of
+  it; two roof cameras are nearer but stand above its edge) and the block across the yard (over 50 m) lost rows, columns and the pegs' second slat; the front above the third
+  floor lost only rows. Folds run down the cloth, so rows cost little shape. Coarse columns sit on the pegs and midway
+  between them, because a grid that missed the midpoint lost the scallops (`spectest` caught that).
+- Rows keep their length: mean error 0.55 %, worst 3.4 %. 330 pieces, 640 pegs, 40 pieces thrown over the line.
+- **`BuildScene`: +0.12 s** (limit +0.15 s), median of seven interleaved pair differences, 9.17 s against 9.04 s. The margin
+  is thin: two pairs were over (+0.23, +0.25 s), and a slow main run spoiled one (-1.44 s). Before the cut it was +0.32 s in
+  the same test, and the stages said why: generation +0.02 s, AO bake +0.21 s, light bake +0.12 s.
+- **GPU at 1600x900: not proven** (limit +0.05 ms). `steadyab`, three rounds: `street_overview` 4.213 to 4.305 ms, +0.092,
+  noise 0.369 (rounds +0.131, +0.092, +0.016); `street_entry` 2.602 to 2.731 ms, +0.129, noise 0.247 (+0.041, +0.141, +0.015).
+  Every round is positive, so some cost is likely. Before the cut the same views gave +0.168 and +0.035: `street_entry` rose
+  with fewer triangles, so the run cannot resolve 0.05 ms.
+
+**Next step for anything with many smooth vertices (not built):** let the bakers cast a few given points and blend.
+`BakePoint {pos, normal, flags}` and `BakeBlend {vertex, point[4], weight[4]}` in `SceneGeometry`; a blended vertex is not ray
+cast. AO blends the value, the light bake blends the unpacked groups and packs per vertex as now, so `bake.hlsli` and the GPU
+do not change. Empty lists must give a byte-identical bake; weights that do not sum to 1 and a vertex named twice must fail.
+
+**What still gives it away:** at 0.7 m the collar is still a tab with three straight edges, and shoulder seams and cuffs are
+straight segments; cloth does not move in the wind; a shirt has no buttons, placket or cuffs, and is one layer; every
+sheet is ironed flat between its folds, with no creases from wringing; the rug's guls are cleaner than a real worn rug's.
+
 ## Ingenuity
 
 - **Rain film (2026-12-21).** Reuse: one share drives roughness, f0 and normal, for walls, cars, asphalt and glaze alike, and the
   damp ring uses it too. Shortcut: one coat lobe stands for glaze and film together, so a half-glazed wet tile shows one
   averaged highlight instead of a sharp and a broad one; it breaks on chipped wet tiles seen close to a lamp. How did they:
   the disc was measured before it was touched; a lobe that falls to a fifth in half a degree could not come from the enamel.
-- **Reuse:** two shared expressions keep what you see directly and what you see in a reflection from drifting apart.
+- **Reuse:** `src/shared/cloth_shared.h` (2026-12-21) is one palette and weave function of a seed and metres:
+  `ClothDyeOf` and `ClothWeave` dye the washing today and can dye the interior track's curtains, flags or upholstery,
+  `ClothSeed(kind, u)` lets any generator say what its cloth is, and `ClothPegU`/`ClothFold` give the mesh its
+  broad folds and the shader its fine ones from the same pegs. `HangPiece` hangs both the balconies and the yard. From the lighting work, two shared expressions keep what you see directly and what you see in a reflection from drifting apart.
   `LightSeenTransmit` (`light_desc.h`) is "the radiance you see" of a lamp. The visible emitter uses it
   (`LightEmitterRadiance`, `scene.hlsl`, through `BulbEnvelopeProfile`, whose disc average is exactly that value), and
   so does every reflection of a point light: the GGX, coat and sheen lobes, the reflection cap, window panes through
@@ -366,7 +485,9 @@ The canopy's underside still carries a rain film it should not have: only the do
   projected reflection replaces it (#39 merged; the engine passes are in review). The puddle keeps a bulb as the
   analytic `LightSeenTransmit` lobe and the projection skips emitter-tagged pixels. So a bulb seen directly and in the
   water cannot disagree, and the sky the swap removes is exactly the sky it added: no energy gained or lost.
-- **Shortcut:** I avoided three shortcuts that fail up close or from another angle. One was making the brass
+- **Shortcut:** For cloth (2026-12-21) I avoided a texture per garment and a front-only sheet; both faces share their
+  uv, so stripes match through the cloth. Taken on purpose: a shirt or a trouser leg is one sheet
+  bent into a half tube, not front and back, which breaks when you look straight into a cuff or a waistband. For lamps, I avoided three shortcuts that fail up close or from another angle. One was making the brass
   rougher or darker. That fixes one camera and breaks the material everywhere else. The second was a per-light
   "specular scale" knob, which Epic itself labels as not physical. The third was a tighter cap, which only moves the
   plateau. The shortcut I took on purpose: the shade's own glow is not a reflection source. It breaks for a mirror
@@ -378,7 +499,11 @@ The canopy's underside still carries a rain film it should not have: only the do
   reflection carries the fog of its own sightline rather than of the mirrored path, so it looks a little too clear.
   The emitter tag goes by `EmitterRadiance > 0`, so a switched-off lamp is a (dark) source and not an
   emitter, which is correct but untested on the GPU.
-- **How did they:** The approach was to measure before building. The 50× figure came from reading the light
+- **How did they:** For cloth: `spectest` hangs the shipped scene's own 327 garments on the CPU, reads each with the
+  shader's code and shows each rule a planted mistake it must refuse. No cloth simulation runs: folds, sag and
+  narrowing all follow from one number, the slack, and a test measures that no row stretches. The dark triangles were
+  traced by rendering four shaders that differ in one switch, not by argument. A sheet glows with what lies behind it because its
+  far face is lit in the same `ShadeLit`. For lamps, the approach was to measure before building. The 50× figure came from reading the light
   contract, not from tuning. The fix is one multiplication by a value that already existed. In the specular view
   from one bulb, clipped arm and stem pixels went from 506 to 0, and from the second angle from 623 to 84. Every
   remaining pixel is a true mirror glint of a clipped bulb. Street-lamp reflections on wet paving are byte-identical,

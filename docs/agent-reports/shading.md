@@ -1012,3 +1012,28 @@ bias`, and it is gone for the ground: every `VF_GROUND` pixel now reads its dept
   asphalt and barely show. r6 smooths snow_03's trampled marks on shovelled paving, and snow_02's narrow cracks stay as faint
   relief within a few metres. The heating rim still uses the raw scan height, so its islands repeat every 2 m along the line.
 - **Task log line:** 2026-12-21, claude-3, ground snow from its causes: baked depth map, heating mains, desire lines, no 2 m tile.
+
+## Wall panels: four crops, wandering seams, foot wear on every storey (claude-2, then claude-3, 2026-12-21, branch `shading/panel-repeat`)
+
+**Fault 1, a repeat inside one panel.** The concrete skin scan is 2.2 m square and a panel 3.0 x 2.8 m, so the panel in the hero view carried the same bolt holes and crack left and right of its window. The first fix (claude-2) laid two crops in a checkerboard. It had two faults of its own: its level seam ran at mid-height on every panel and cut vertical cracks off on one line (`panel-repeat/foot_wall2m.png` (883,337), `foot_high10m.png` (1056,518) and (1161,512)), and one scan size sideways and up landed on the same crop again. An earlier version of this section said a crack ends at a ridge there; at those places it did not.
+
+**Now** two seams cut a panel into four quarters, each its own crop (`PanelHalves`, `PanelSeam`, `weathering.hlsli`).
+- Each panel has its own seam heights and the seams wander, so cracks end at different heights. The wander is whole waves per 2.2 m: a step of one scan size sideways then never changes both halves at once.
+- The crops cross by a fade over 24 cm, weighted by relief, so a crack thins out.
+- A panel's bare wall is larger than one scan, so some of it has to repeat. The shifts were searched on a 10 cm grid with the openings cut out. Bare wall that repeats on a window panel: one crop 3.12 m2, checkerboard 1.94-1.97, now 1.34 with straight seams and at most 1.47 over 256 seeds. The floor is 1.16.
+
+**Fault 2, wear at the foot of the ground floor only.** Splash and frost wear a panel most at its foot. The code measured that foot from the street, so no upper storey had it. It now uses the height inside the panel. Judged by claude-3: mean brightness at the foot of storey 2 falls gradually to 0.985-0.99, ground floor unchanged, no band at the storey lines.
+
+**Verification.** `albedotest` (`TestPanelCrops`, 256 seeds): seams stay where one scan size always crosses them, repeat every scan size, differ between panels; no crop shows twice one scan size apart, diagonals included; repeated wall at most 1.7 m2. Four planted faults (a level shift, a wave that does not close, too wide a range, one height for all) each fail it. run_tests 28/28. Pictures: `review/shading/panel-join/`, `old_` (main a6d8b5d) and `new_` from one exe, only this shader differs. Fault 1's new joins were built by claude-3 and wait for claude-2's look.
+
+**GPU cost**, RTX 5070, 1600x900, steadyab, 6 rounds, against main: hero_closeup +0.122 ms (noise 0.069, budget 0.15), entrance_approach +0.025 (noise 0.188, so not told apart from zero). A first version with four inlined fetches and hashed noise cost +0.160 and +0.258; one loop and three sines per seam replaced it.
+
+**Limits.** 1.3-1.5 m2 of a window panel still repeats, and 3.6 m2 of a blank one: only a larger scan ends that. Where a crack crosses a seam it still ends there, faded. Only walls on the cast-panel path have this (`set == TEXSET_PRECONCRETE && !band` in `ShadePanelScan`); bands such as the plinth keep one crop.
+
+- **Task log line:** 2026-12-21, claude-2 and claude-3, wall panels: four crops with wandering seams, foot wear on every storey, +0.12 ms hero_closeup.
+
+### Ingenuity (wall panels)
+
+- **Reuse:** `PanelSeam` and `PanelHalves` are compiled by the shader and by the test, so the test checks the layout that is drawn.
+- **Shortcut:** crops of one scan instead of a larger scan. It breaks on a blank panel, where 3.6 m2 repeats at a shifted place, and a sharp eye can find the same bolt hole twice.
+- **How did they:** texture bombing and hex tiling blend random crops everywhere and pay in every pixel. A panel has known edges and a known window, so the shifts can be searched once and most pixels read one crop.

@@ -105,6 +105,75 @@ bool LinearMean(const fs::path& png, float3& mean)
     return true;
 }
 
+// The four crops of a wall panel, over 256 seeds: where the seams may lie, that no step of one scan size shows the same
+// crop again (sideways, up and diagonally), and how much of a window panel's bare wall repeats at all.
+void TestPanelCrops()
+{
+    constexpr float W = 3.0f, H = 2.8f;
+    constexpr int cells = 22;   // of 10 cm in one scan
+    const float2 side = PANEL_SIDE_SHIFT, up = PANEL_UP_SHIFT;
+    float low = 9.0f, high = 0.0f, worst = 0.0f, ownLow = 9.0f, ownHigh = 0.0f;
+    bool sameCrop = false, notPeriodic = false, outside = false;
+    for (int i = 0; i < 256; ++i)
+    {
+        const float seed = (static_cast<float>(i) + 0.5f) / 256.0f;
+        float mean = 0.0f;
+        for (int k = 0; k < 60; ++k)
+        {
+            const float along = 0.05f * static_cast<float>(k);
+            const float x = PanelSeam(W, along, seed, 0u), y = PanelSeam(H, along, seed, 1u);
+            outside |= x < W - PANEL_SKIN_M + PANEL_SEAM_M || x > PANEL_SKIN_M - PANEL_SEAM_M ||
+                       y < H - PANEL_SKIN_M + PANEL_SEAM_M || y > PANEL_SKIN_M - PANEL_SEAM_M;
+            notPeriodic |= std::fabs(PanelSeam(W, along + PANEL_SKIN_M, seed, 0u) - x) > 2e-3f ||
+                           std::fabs(PanelSeam(H, along + PANEL_SKIN_M, seed, 1u) - y) > 2e-3f;
+            low = std::min(low, y);
+            high = std::max(high, y);
+            mean += y / 60.0f;
+        }
+        ownLow = std::min(ownLow, mean);
+        ownHigh = std::max(ownHigh, mean);
+        // The crop a point is on, as its shift; only points outside the seams.
+        const auto shift = [&](float u, float v, float2& s)
+        {
+            const float2 h = PanelHalves(u, v, W, H, seed);
+            s = {h.x * side.x + h.y * up.x, h.x * side.y + h.y * up.y};
+            return (h.x == 0.0f || h.x == 1.0f) && (h.y == 0.0f || h.y == 1.0f);
+        };
+        const auto whole = [](float d) { return std::fabs(d - std::round(d)) < 0.03f; };
+        for (float u = 0.0f; u <= W; u += 0.05f)
+            for (float v = 0.0f; v <= H; v += 0.05f)
+                for (const auto& [du, dv] : {std::array{1, 0}, std::array{0, 1}, std::array{1, 1}, std::array{1, -1}})
+                {
+                    const float u1 = u + PANEL_SKIN_M * static_cast<float>(du), v1 = v + PANEL_SKIN_M * static_cast<float>(dv);
+                    float2 a{}, b{};
+                    if (u1 > W || v1 < 0.0f || v1 > H || !shift(u, v, a) || !shift(u1, v1, b)) continue;
+                    sameCrop |= whole(b.x - a.x) && whole(b.y - a.y);
+                }
+        std::array<bool, cells * cells> seen{};
+        int again = 0;
+        for (int cx = 0; cx < 30; ++cx)
+            for (int cy = 0; cy < 28; ++cy)
+            {
+                if (cx >= 7 && cx < 23 && cy >= 8 && cy < 23) continue;   // the window
+                const float2 h = PanelHalves(0.1f * static_cast<float>(cx) + 0.05f, 0.1f * static_cast<float>(cy) + 0.05f, W, H, seed);
+                const float r = h.x >= 0.5f ? 1.0f : 0.0f, t = h.y >= 0.5f ? 1.0f : 0.0f;
+                const int sx = (cx + static_cast<int>(std::lround((r * side.x + t * up.x) * cells))) % cells;
+                const int sy = (cy + static_cast<int>(std::lround((r * side.y + t * up.y) * cells))) % cells;
+                bool& s = seen[static_cast<size_t>(sx + cells * sy)];
+                again += s ? 1 : 0;
+                s = true;
+            }
+        worst = std::max(worst, 0.01f * static_cast<float>(again));
+    }
+    if (outside) Fail("a wall panel's seam leaves the range in which one scan size always crosses it");
+    if (notPeriodic) Fail("a wall panel's seam does not repeat every scan size: a step sideways can change both halves");
+    if (sameCrop) Fail("a wall panel shows one crop of its skin twice, one scan size apart");
+    if (high - low < 0.9f || ownHigh - ownLow < 0.4f) Fail("wall panels' level seams lie too close to one height");
+    if (worst > 1.7f) Fail("a window panel repeats more than 1.7 m2 of its skin");
+    std::printf("  panel crops: level seam %.2f..%.2f m, panel means %.2f..%.2f m, at most %.2f m2 of a window panel repeats\n",
+                low, high, ownLow, ownHigh, worst);
+}
+
 void TestPanelWalls(const Config& cfg, const fs::path& assetRoot, bool requireAssets)
 {
     for (const uint set : {TEXSET_PRECONCRETE, TEXSET_CONCRETE_PANELS})
@@ -163,6 +232,7 @@ void TestPanelWalls(const Config& cfg, const fs::path& assetRoot, bool requireAs
             }
     }
     if (links == 0) Fail("no generated window or loggia neighbour pairs");
+    TestPanelCrops();
     for (int i = 0; i < 256; ++i)
     {
         const float seed = static_cast<float>(i) / 256.0f;

@@ -118,6 +118,7 @@
       "paths": [
         "src/geometry/block_gen.*",
         "src/geometry/facade_life.*",
+        "src/geometry/hung_cloth.*",
         "src/geometry/mesh_builder.*",
         "src/geometry/geo_util.h",
         "src/geometry/ao_bake.*",
@@ -325,6 +326,7 @@
         "shaders/street_mat.hlsli",
         "shaders/statue.hlsli",
         "shaders/life.hlsli",
+        "src/shared/cloth_shared.h",
         "tools/spectest.cpp"
       ],
       "sections": {

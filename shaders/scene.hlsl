@@ -143,7 +143,10 @@ float4 PSMain(VSOut i) : SV_Target
     float sunShadow = 1.0;
     if ((i.flags & VF_INDOOR) == 0u)
     {
-        ShadowCoord sc = MakeShadowCoord(i.wpos, Ng);
+        // cloth is thin: the lookup is for the face that looks at the sun (lighting.hlsli LitFace)
+        ShadowCoord sc = MakeShadowCoord(i.wpos, i.material == MAT_CLOTH ? LitFace(Ng, g.sunDir) : Ng);
+        if (i.material == MAT_CLOTH)
+            sc.dzduv = ShadowPlaneOf(Ng);   // folds: no triangle edges in the soft shadow
         sunShadow = SunShadow(sc, i.pos.xy);
     }
 
@@ -254,8 +257,9 @@ float4 PSMain(VSOut i) : SV_Target
             ShadeBark(pin, albedo, rough, texAO, N, V, barkRelief);
         if (i.material == MAT_STATUE)
             ShadeStatue(pin, texAlb, albedo, rough, metal, N);
+        ClothOptics cloth = NoCloth();
         if (i.material == MAT_CLOTH)
-            ShadeCloth(pin, albedo, rough);
+            cloth = ShadeCloth(pin, albedo, rough, N);
         if (i.material >= MAT_PLASTER && i.material <= MAT_BULB)
             ShadeInteriorMaterial(pin, albedo, rough, metal, N);
         if ((i.material == MAT_PAINTED_METAL && !metalScan) || i.material == MAT_SNOW)
@@ -294,11 +298,19 @@ float4 PSMain(VSOut i) : SV_Target
         s.bake = BakeDiffuse(i.bake, i.wpos, Ng);
         s.specAA = specAA;
         MaterialSpecular(pin, s, V);   // f0, glaze, sheen, metal edge (weathering.hlsli)
+        if (i.material == MAT_CLOTH)
+        {
+            s.sheen = cloth.sheen;
+            s.sheenRough = cloth.sheenRough;
+            s.f0 = cloth.sheen > 0.0 ? 0.0 : 0.04;   // polythene, rubber, paint and paper keep a plain dielectric base
+        }
         float snow = 0.0;
         if (!s.indoor)
         {
             snow = i.material == MAT_BARK ? BarkSnow(pin, s, barkRelief) : ApplySnow(pin, s);
             ApplyWetness(pin, s, snow, 1.0 - texAO);
+            if (i.material == MAT_CLOTH)
+                s.coat *= cloth.film;   // cotton and pile drink the rain film
         }
         // Mirrored puddles: the active disc's water is still while PPR is on (weathering.hlsli).
         bool receiver = pprOn && PprReceiver(pin);
@@ -309,6 +321,8 @@ float4 PSMain(VSOut i) : SV_Target
         if (g.debugView == DEBUG_ALBEDO)
             return float4(s.albedo, 1.0);
 
+        if (i.material == MAT_CLOTH && !s.indoor)
+            ClothThrough(pin, s, cloth);
         rad = ShadeLit(s, i.wpos, Ng, V, sunShadow, i.pos.xy);
         if (s.indoor && DebugKeepIndirect() && g.debugView != DEBUG_SPECULAR)
             rad += BakeIndoorAmbient(s.bake, s.albedo * (1.0 - s.metal), IndoorAmbient(s, pin, V));
