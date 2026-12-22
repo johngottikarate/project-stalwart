@@ -51,7 +51,10 @@ from pathlib import Path
 TOKEN_ENV = "STALWART_GPU_TOKEN"
 DEFAULT_ESTIMATE_MIN = 5.0
 CPU_JOBS = 2   # builds and test suites use every core: four at once (2026-12-21) made each four times slower
-GAMES = {"cs2.exe", "csgo.exe", "valorant-win64-shipping.exe", "fortniteclient-win64-shipping.exe"}
+GAMES = {"cs2.exe", "csgo.exe"}
+# Every packaged Unreal Engine game is named <Project>-Win64-Shipping.exe (or -WinGDK-), so one ending finds them all.
+# A list of names missed the owner's game on 2026-12-21: renders ran beside it for hours and every timing was noise.
+GAME_ENDINGS = ("-win64-shipping.exe", "-wingdk-shipping.exe")
 
 
 def shared_root(start: Path | str = ".") -> Path:
@@ -196,10 +199,15 @@ def writer_alive(text: str | None) -> bool:
 
 
 def games_running() -> list[str]:
-    if os.name != "nt":
+    if os.name != "nt" or os.environ.get("STALWART_GPU_SELFTEST"):   # the self-test's own children, on a temporary marker
         return []
     out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout.lower()
-    return sorted(g for g in GAMES if f'"{g}"' in out)
+    return games_in(out)
+
+
+def games_in(tasks_csv: str) -> list[str]:
+    names = {line.split('"')[1] for line in tasks_csv.lower().splitlines() if line.count('"') >= 2}
+    return sorted(n for n in names if n in GAMES or n.endswith(GAME_ENDINGS))
 
 
 def describe(marker: Path) -> str:
@@ -215,6 +223,9 @@ def describe(marker: Path) -> str:
 def board(marker: Path) -> str:
     """Who holds the GPU and who is queued, with expected start times."""
     lines = [f"GPU {describe(marker)}"]
+    playing = games_running()
+    if playing:
+        lines.append(f"  the owner is playing ({', '.join(playing)}): GPU work waits until the game closes")
     text = read_marker(marker)
     ahead = remaining_min(text) if text else 0.0
     if text:
@@ -279,6 +290,8 @@ def acquire(marker: Path, who: str, max_wait_min: float | None = None, poll_s: f
             ahead = (remaining_min(text) if text else 0.0) + sum(
                 float(field(t, "est") or DEFAULT_ESTIMATE_MIN) for p, t, ok in tickets(marker) if ok and p.name < ticket.name)
             limit = max(max_wait_min, ahead + 15.0) if max_wait_min >= 1.0 else max_wait_min
+            if blockers and max_wait_min >= 1.0:
+                since = time.time()   # the owner may play for hours: that is no stall, and patience starts after it
             if time.time() - since > limit * 60.0:
                 print(f"{now_ct()} STALLED: waited over {limit:.0f} min for the GPU ({who}); games: {blockers}. "
                       f"Exit 3; rerun the same command to resume.\n{board(marker)}", flush=True)
@@ -403,6 +416,7 @@ def selftest() -> int:
     me = [sys.executable, "-I", os.path.abspath(__file__)]
     no_games = lambda: []  # noqa: E731
     os.environ.pop(TOKEN_ENV, None)
+    os.environ["STALWART_GPU_SELFTEST"] = "1"   # the owner may be playing while this runs
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         marker = marker_path(root)
@@ -454,6 +468,8 @@ def selftest() -> int:
         check(read_marker(marker) is not None, "the foreign marker was not deleted")
         marker.unlink()
 
+        listed = games_in('"Marvel-Win64-Shipping.exe","5"\n"cs2.exe","6"\n"stalwart.exe","7"\n"win64-shipping-notes.exe","8"\n')
+        check(listed == ["cs2.exe", "marvel-win64-shipping.exe"], "games are found by name and by their engine's ending")
         # 6. a game counts as busy
         try:
             acquire(marker, "selftest", max_wait_min=0.002, poll_s=0.01, busy=lambda: ["cs2.exe"])
