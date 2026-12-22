@@ -122,6 +122,8 @@ and a concise final message.
 | MSVC `/W4` build with zero warnings, shaders through DXC | Windows | `cmd //c "tools\\build.cmd build-<track>"` |
 | Every test tool in `tools/tests.cfg` | Windows | `python -I tools/run_tests.py build-<track>` |
 
+A pull request that changes only notes (Markdown under `docs/` and `handoff/`, and the four files at the top of the repository) skips the Windows build and tests; `tools/ci/notes_only.py` decides and anything it cannot judge gets the full check (owner, 2026-12-22). Every push to `main` still runs everything.
+
 Hosted runners have no GPU. Render captures, the determinism hash (`tools/rendertest.py`) and CPU/GPU pass timings run on the owner's PC. Record them in the PR and the track report. CI cannot judge whether something looks real. The review track and the owner do that with close-range captures.
 
 ## Changing the rules
