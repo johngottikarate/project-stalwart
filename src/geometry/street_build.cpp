@@ -611,8 +611,11 @@ private:
         struct Chip { float a, y, r, d; };
         std::vector<Chip> chips;
         for (uint64_t k = 0; k < 7; ++k)   // five from the lip, two from the foot
-            chips.push_back({2.0f * kPi * Hash01(key, 10 + k), k < 5 ? 0.605f : 0.05f, 0.022f + 0.035f * Hash01(key, 20 + k),
-                             0.008f + 0.014f * Hash01(key, 30 + k)});
+        {
+            // At most 0.28 of its reach deep: a steeper chip folds the lip over itself (geomtest winding).
+            const float reach = 0.026f + 0.034f * Hash01(key, 20 + k);
+            chips.push_back({2.0f * kPi * Hash01(key, 10 + k), k < 5 ? 0.605f : 0.05f, reach, reach * (0.16f + 0.12f * Hash01(key, 30 + k))});
+        }
         auto cast = [&](V3 q, float a) {
             const float r = std::hypot(q.x, q.z);
             float out = 0.0015f * std::sin(3.0f * a + 1.0f + 6.0f * q.y) + 0.001f * std::sin(7.0f * a - 11.0f * q.y);
@@ -621,7 +624,7 @@ private:
             {
                 const float da = std::remainder(a - h.a, 2.0f * kPi) * r, dy = q.y - h.y;
                 const float t = std::max(0.0f, 1.0f - (da * da + dy * dy) / (h.r * h.r));
-                const float depth = h.d * std::sqrt(t) * (h.y > 0.5f ? Clamp((r - 0.21f) / 0.025f, 0.0f, 1.0f) : 1.0f);   // the lip's inside is out of the cart's way
+                const float depth = h.d * std::min(1.0f, 1.4f * t) * (h.y > 0.5f ? Clamp((r - 0.205f) / 0.045f, 0.0f, 1.0f) : 1.0f);   // the lip's inside is out of the cart's way
                 out -= depth;
                 if (h.y > 0.5f) down += 0.7f * depth * Clamp((q.y - 0.56f) / 0.05f, 0.0f, 1.0f);
             }
