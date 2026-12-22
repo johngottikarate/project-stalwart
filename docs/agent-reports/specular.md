@@ -2,8 +2,8 @@
 
 ## Restart point
 
-**Cloth (2026-12-21): look passed at r3, on `specular/cloth`, not pushed.** Open: the GPU and `BuildScene` timing, see
-"Cloth: washing, lines, rugs, refuse", "Rounds and checks".
+**Cloth (2026-12-21): look passed at r3, on `specular/cloth`, not pushed.** Open: `BuildScene` is over budget and the GPU cost is
+not proven, see "Cloth: washing, lines, rugs, refuse", "Rounds and checks".
 
 **Mirrored puddles, specular half (2026-12-18):** committed locally on `specular/ppr-tags` (`../stalwart-ppr-tags`), not
 pushed. It is waiting for the coordinator's 21-view byte-identical render. The section "Mirrored puddles: HDR alpha tags"
@@ -441,7 +441,7 @@ Wooden pegs; loggia racks and pole lines are 4 to 5 mm cord instead of 12 to 16 
 |---|---|---|
 | r1 | shape fails: stiff boards | mesh rebuilt in `hung_cloth.*`, cord for rods, pegs |
 | r2 | not yet: dark triangles, straight-cut outlines | `ShadowPlaneOf`, curved sleeves, legs and socks |
-| r3 | **look pass** (2026-12-21) | collar corners rounded afterwards, seen in a CPU preview only |
+| r3 | **look pass** (2026-12-21) | collar corners eased afterwards; the close-up `r4/collar_cloth.png` is not judged |
 
 Renders are in `review/cloth/r1` to `r3` and `sidebyside` of the shared checkout, not committed. The laundry photos
 were read on their Commons pages and not saved; the photo on disk (`tomsk_panel_khrushchyovka.jpg`) shows no washing, so no side-by-side with a
@@ -453,10 +453,16 @@ On `origin/main` 9ccb920 (2026-12-21):
 - Whole scene 1,459,700 triangles against 1,400,142 on main: **+59,558** (limit +60,000), with yard, loggia cords and pegs.
   Only 442 are left, so more detail has to come from pieces that are far away. Mesh buffers grow by 7.0 MB.
 - Rows keep their length: mean error 0.55 %, worst 3.4 %. 330 pieces, 640 pegs, 40 pieces thrown over the line.
-- **Pending:** GPU cost (target main + 0.05 ms) and `BuildScene` (target + 0.15 s). No valid number exists yet; the run is
-  queued (`review/cloth/timing.sh`, log `timing2.log`) and waits until the GPU is free.
+- **Timing**, 2026-12-21 about 8:20 PM CT, the branch against main, both on 9cc7712 (before the roofs):
+  - `BuildScene`: **over budget.** Seven interleaved pairs, median 9.38 s against 9.03 s; median of the pair differences
+    +0.41 s (limit +0.15 s), six of seven positive (-0.07 to +1.02 s). Likely the bakes: the branch has 59,324 more
+    vertices, 8,876 more of them light-baked. The stages were not timed apart in this run, so that is not proven.
+  - GPU at 1600x900, `steadyab`, three rounds (limit +0.05 ms). `street_overview` 4.071 to 4.239 ms, **+0.168**, noise 0.403:
+    not proven, but probably over, as all three rounds agree (+0.172, +0.168, +0.133), all of it in the scene pass.
+    `street_entry` 2.638 to 2.673 ms, **+0.035**, noise 0.218: not proven (rounds +0.122, +0.035, +0.038).
 
-**What still gives it away:** cloth does not move in the wind; a shirt has no buttons, placket or cuffs, and is one layer; every
+**What still gives it away:** at 0.7 m the collar is still a tab with three straight edges, and shoulder seams and cuffs are
+straight segments; cloth does not move in the wind; a shirt has no buttons, placket or cuffs, and is one layer; every
 sheet is ironed flat between its folds, with no creases from wringing; the rug's guls are cleaner than a real worn rug's.
 
 ## Ingenuity
