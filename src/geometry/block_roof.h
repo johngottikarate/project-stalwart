@@ -101,4 +101,26 @@ void BuildRoofDetails(MeshBuilder& b, const RoofSite& r, bool splitBeads = true)
 // axis, so those ends are not edges.
 void RoofLedgeBox(MeshBuilder& b, V3 p, V3 q, V3 windLocal, bool joinX = false, bool joinZ = false);
 
+// ---- Snow lying on narrow ledges: window sills, loggia rails, entrance canopies (real caps, not the shader's cover).
+// Settled depth (m) on a ledge at the foot of a wall, from the roof's causes. facing: 1 the wind blows straight onto the
+// wall, -1 straight away from it (the building then takes most of the slanting fall itself). height01: 0 at the ground,
+// 1 at the roof (more wind). cover: share of the fall a slab above keeps off. melt: heat through the window. snow:
+// [weather] snow.
+float LedgeSnowDepth(float facing, float height01, float cover, float melt, float snow);
+
+struct SnowLedge
+{
+    V3 back;                      // the ledge's top plane at its left end, against the wall or sash
+    V3 right, out;                // unit; along the ledge, and from the wall to the drip edge
+    float width = 0, depth = 0;   // along right, along out (m)
+    float settled = 0;            // LedgeSnowDepth; the cap's crown is lower where the ledge is too narrow to hold it
+    float gap0 = 0, gap1 = 0;     // a span along `right` cleared by an opened sash (none when equal)
+    bool openBack = false;        // a rail: the snow rounds off on both long sides
+    bool coarse = false;          // seen across the yard only: 12 triangles
+    float seed = 0;
+};
+// One rounded cap (MAT_SNOW): full height at the wall, thinner toward the drip edge, down to the ledge at every open edge.
+// Nothing under 8 mm of crown. Returns its triangles; leaves material / seed / flags as they were.
+size_t BuildLedgeCap(MeshBuilder& b, const SnowLedge& l);
+
 } // namespace sw::geo

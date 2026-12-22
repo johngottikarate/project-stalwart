@@ -824,6 +824,146 @@ void RoofLedgeBox(MeshBuilder& b, V3 p, V3 q, V3 windLocal, bool joinX, bool joi
     b.panel = old;
 }
 
+float LedgeSnowDepth(float facing, float height01, float cover, float melt, float snow)
+{
+    const float shelter = 0.6f * RfSat(facing);                               // the foot of a windward face
+    const float exposure = 0.15f + 0.35f * RfSat(height01);                   // the wind grows with height
+    const float shaded = 0.65f * (1.0f - RfSmooth(-0.6f, 0.2f, facing));      // the wall upwind takes the slanting fall
+    const float rel = SnowDepthUnderCover(SnowDepthUnderCover(SnowDepthFromCauses(shelter, exposure, melt, 0.0f), shaded), cover);
+    return rel * SNOW_FALL_DEPTH_M * RfSat(snow);
+}
+
+size_t BuildLedgeCap(MeshBuilder& b, const SnowLedge& l)
+{
+    constexpr float kLift = 0.001f, kTau = 6.2831853f;
+    // Settled snow stands at most about three quarters as high as its ledge is deep before it slides off.
+    const float lim = 0.75f * l.depth, crown = lim * (1.0f - std::exp(-l.settled / std::max(lim, 1e-3f)));
+    if (crown < 0.008f || l.width < 0.1f || l.depth < 0.03f) return 0;
+    const uint64_t key = static_cast<uint64_t>(l.seed * 16777216.0f);
+    const float p0 = kTau * Hash01(key, 1), p1 = kTau * Hash01(key, 2), p2 = kTau * Hash01(key, 3);
+    const float round = std::min(0.5f * l.depth, std::max(0.6f * crown, 0.012f));   // reach of the blunt, rounded shoulder
+    const float endRound = std::min(0.25f * l.width, 0.8f * crown + 0.01f);
+    auto shoulder = [](float t) { t = 1.0f - RfSat(t); return std::sqrt(std::max(0.0f, 1.0f - t * t)); };
+
+    std::vector<float> us, vs;   // along the ledge; from the wall out
+    if (l.coarse) us = {0.0f, endRound, l.width - endRound, l.width};
+    else
+    {
+        us = {0.0f, 0.12f * endRound, 0.45f * endRound, endRound,
+              l.width - endRound, l.width - 0.45f * endRound, l.width - 0.12f * endRound, l.width};
+        const float inner = l.width - 2.0f * endRound;
+        const int n = std::max(1, static_cast<int>(std::lround(inner / 0.3f)));
+        for (int i = 1; i < n; ++i) us.push_back(endRound + inner * static_cast<float>(i) / static_cast<float>(n));
+    }
+    constexpr float kGapEdge = 0.06f;
+    const bool gap = l.gap1 > l.gap0;
+    if (gap)
+        for (float g : {l.gap0 - kGapEdge, l.gap0, l.gap1, l.gap1 + kGapEdge})
+            if (g > 0.0f && g < l.width) us.push_back(g);
+    if (l.openBack) vs = l.coarse ? std::vector<float>{0.0f, 0.5f * l.depth} : std::vector<float>{0.0f, 0.15f * round, 0.5f * l.depth};
+    else vs = {0.0f};
+    if (!l.openBack || round < 0.49f * l.depth) vs.push_back(l.depth - round);
+    if (!l.coarse)
+    {
+        if (!l.openBack) vs.push_back(l.depth - 0.45f * round);
+        vs.push_back(l.depth - 0.12f * round);
+        const float flat = l.depth - round;      // a canopy's open middle
+        const int n = static_cast<int>(flat / 0.35f);
+        for (int i = 1; i < n; ++i) vs.push_back(flat * static_cast<float>(i) / static_cast<float>(n));
+    }
+    vs.push_back(l.depth);
+    auto tidy = [](std::vector<float>& x) {
+        std::sort(x.begin(), x.end());
+        std::vector<float> y{x.front()};
+        for (float c : x)
+            if (c - y.back() > 0.004f) y.push_back(c);
+        y.back() = x.back();
+        x = y;
+    };
+    tidy(us);
+    tidy(vs);
+
+    auto height = [&](float u, float v) {
+        float h = crown * shoulder((l.depth - v) / round) * shoulder(std::min(u, l.width - u) / endRound);
+        if (l.openBack) h *= shoulder(v / round);
+        else h *= 1.0f - 0.12f * v / l.depth;    // a little thinner toward the drip edge
+        if (!l.openBack) h *= 0.7f + 0.3f * std::sin(0.5f * kTau * u / l.width);   // mounded: the jambs shelter the ends
+        h *= 0.86f + 0.09f * std::sin(kTau * (u + 0.4f * v) / 0.93f + p0) + 0.05f * std::sin(kTau * (u - 0.7f * v) / 0.41f + p1);
+        if (gap)
+        {
+            const float away = std::max(l.gap0 - u, u - l.gap1);
+            h *= RfSmooth(0.0f, kGapEdge, away);
+        }
+        return h;
+    };
+    const size_t nu = us.size(), nv = vs.size();
+    std::vector<V3> pos(nu * nv), nrm(nu * nv, V3{0, 0, 0});
+    std::vector<float> hs(nu * nv), arc(nu * nv, 0.0f);   // arc: metres over the cap from the wall, so the scan never stretches
+    const float wander = std::min(0.012f, 0.08f * l.depth);
+    for (size_t i = 0; i < nu; ++i)
+    {
+        const float pull = 1.0f - wander / l.depth * (0.5f + 0.5f * std::sin(kTau * us[i] / 0.57f + p2));   // the front edge wavers
+        for (size_t j = 0; j < nv; ++j)
+        {
+            const size_t k = i * nv + j;
+            hs[k] = height(us[i], vs[j]);
+            pos[k] = l.back + l.right * us[i] + l.out * (vs[j] * pull) + V3{0, kLift + hs[k], 0};
+            if (j > 0) arc[k] = arc[k - 1] + Length(pos[k] - pos[k - 1]);
+        }
+    }
+    struct T3 { size_t a, b, c; };
+    std::vector<T3> tris;
+    for (size_t i = 0; i + 1 < nu; ++i)
+        for (size_t j = 0; j + 1 < nv; ++j)
+        {
+            const size_t a = i * nv + j, c = a + 1, e = a + nv, f = e + 1;
+            if (std::max({hs[a], hs[c], hs[e], hs[f]}) < 0.002f) continue;   // swept bare
+            const bool diagAF = std::fabs(hs[a] - hs[f]) <= std::fabs(hs[c] - hs[e]);
+            if (diagAF) { tris.push_back({a, c, f}); tris.push_back({a, f, e}); }
+            else { tris.push_back({a, c, e}); tris.push_back({c, f, e}); }
+        }
+    for (const T3& t : tris)
+    {
+        V3 n = Cross(pos[t.b] - pos[t.a], pos[t.c] - pos[t.a]);
+        if (n.y < 0) n = -n;
+        for (size_t k : {t.a, t.b, t.c}) nrm[k] += n;
+    }
+    const uint32_t mat = b.material, flags = b.flags;
+    const float seed = b.seed;
+    const PanelMap* const panel = b.panel;
+    const bool facade = b.facade;
+    b.material = MAT_SNOW;
+    b.flags = 0;
+    b.seed = l.seed;
+    b.panel = nullptr;
+    b.facade = false;
+    std::vector<uint32_t> ids(nu * nv, ~0u);
+    auto id = [&](size_t k) {
+        if (ids[k] == ~0u)
+        {
+            const V3 n = Normalize(nrm[k]), t = Normalize(l.right - n * Dot(l.right, n));
+            ids[k] = b.EmitUV(pos[k], n, t, Cross(n, t), us[k / nv], arc[k]);
+            Vertex& vx = b.mesh().vertices[ids[k]];
+            vx.panelPos = {0.0f, 1.0f};            // SnowBank: no road spray, far above any slush
+            vx.panelSize = {l.width, l.depth};     // marks a cap on a ledge; a street bank's is zero
+        }
+        return ids[k];
+    };
+    for (const T3& t : tris)
+    {
+        V3 n = Cross(pos[t.b] - pos[t.a], pos[t.c] - pos[t.a]);
+        if (n.y < 0) n = -n;
+        const uint32_t ia = id(t.a), ib = id(t.b), ic = id(t.c);
+        b.Tri(ia, ib, ic, pos[t.a], pos[t.b], pos[t.c], n);
+    }
+    b.material = mat;
+    b.flags = flags;
+    b.seed = seed;
+    b.panel = panel;
+    b.facade = facade;
+    return tris.size();
+}
+
 void BuildRoofDetails(MeshBuilder& b, const RoofSite& r, bool splitBeads)
 {
     b.material = MAT_ROOF;

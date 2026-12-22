@@ -11,6 +11,8 @@
 // window / loggia cell as panelOrigin + right * x + up * y - normal * d (d > 0 into the building).
 // Clearances: at least 1.2 cm off any panel face; nothing deeper than the window reveal or loggia void.
 #include "geometry/facade_life.h"
+#include "geometry/block_roof.h"
+#include "shared/roof_shared.h"
 #include "geometry/hung_cloth.h"
 #include <cstdio>
 #include <cstring>
@@ -83,12 +85,14 @@ enum Use : uint32_t
     U_INSIDE = 64,     // laundry inside the loggia
     U_GLAZED = 128,    // enclosed (by the block or here)
     U_FRONT = 256,     // glazing pushed out in front of the loggia (bump-out)
+    U_LINE = 512,      // washing hung out of the window: the sill itself is free
 };
 
 struct Stats
 {
     int glazed = 0, bumpOut = 0, cladding = 0, pvc = 0, lines = 0, cloths = 0, rugs = 0, dishes = 0, ac = 0, boxes = 0,
-        antennas = 0, cables = 0;
+        antennas = 0, cables = 0, caps = 0, capsBroken = 0;
+    size_t capTris = 0;
 };
 
 class Life
@@ -110,6 +114,7 @@ public:
         boxes_ = cfg.Int(s, "flower_boxes", 14);
         antennas_ = cfg.Int(s, "roof_antennas", 5);
         cables_ = cfg.Int(s, "cables", 5);
+        snow_ = cfg.Num("weather", "snow", 0.0f);
     }
 
     void Run(const std::vector<BlockInfo>& blocks)
@@ -137,6 +142,7 @@ public:
         FlowerBoxes();
         Laundry();
         Cables();
+        SnowCaps();   // last: snow lies on what the residents left free
 
         // Undersides never take snow.
         Mesh& m = b_.mesh();
@@ -147,6 +153,7 @@ public:
                     "%d rugs, %d dishes, %d AC units, %d flower boxes, %d antennas, %d cables; %zu verts, %zu tris\n",
                     st_.glazed, st_.bumpOut, st_.cladding, st_.pvc, st_.lines, st_.cloths, st_.rugs, st_.dishes, st_.ac,
                     st_.boxes, st_.antennas, st_.cables, m.vertices.size() - v0, (m.indices.size() - i0) / 3);
+        std::printf("[facade_life] %d snow caps on sills and rails (%d broken by an opened sash), %zu tris\n", st_.caps, st_.capsBroken, st_.capTris);
         std::fflush(stdout);
     }
 
@@ -159,6 +166,7 @@ private:
     uint64_t seed_ = 1972;
     float glazeChance_, laundryChance_;
     int outsideLines_, rugs_, dishes_, acUnits_, boxes_, antennas_, cables_;
+    float snow_ = 0;
     V3 aim_;
     const std::vector<BlockInfo>* blocks_ = nullptr;
     std::vector<SlotRef> windows_, loggias_;
@@ -1129,6 +1137,61 @@ private:
         }
     }
 
+    // ------------------------------------------------------------------ 3e. snow on the sills and the open loggias' rails
+    void SnowCaps()
+    {
+        const V3 wind{SCENE_WIND_TO_X, 0.0f, SCENE_WIND_TO_Z};
+        for (size_t bi = 0; bi < blocks_->size(); ++bi)
+            for (size_t si = 0; si < (*blocks_)[bi].slots.size(); ++si)
+            {
+                const SlotRef r{static_cast<int>(bi), si};
+                const FacadeSlot& s = S(r);
+                const float facing = -Dot(s.normal, wind), up = (s.panelOrigin.y + s.y0) / std::max(Blk(r).roofY, 1.0f);
+                SnowLedge l;
+                l.right = s.right;
+                l.out = s.normal;
+                l.seed = H(r, 120);
+                l.coarse = bi != 0;
+                float cover = 0.0f, melt = 0.0f;
+                if (s.kind == FacadeSlot::kLoggia)
+                {
+                    // The rail top, 8 cm wide. The slab above is flush with it: only a slanting fall reaches it.
+                    if (!Free(r, U_GLAZED | U_FRONT | U_PARAPET)) continue;
+                    l.back = P(s, s.x0, s.parapetY, s.parapetT - 0.004f);
+                    l.width = s.x1 - s.x0;
+                    l.depth = s.parapetT - 0.008f;
+                    l.openBack = true;
+                    cover = 1.0f - 0.65f * Clamp(1.2f * facing, 0.0f, 1.0f);
+                }
+                else
+                {
+                    const bool washing = !Free(r, U_LINE);
+                    if (!Free(r, U_SILL) && !washing) continue;   // a flower box stands there
+                    // From the frame's face to just short of the drip edge (PvcWindows fits its own steel sill).
+                    const float back = s.pvc ? 0.028f : s.frameD - 0.001f, drip = s.pvc ? -0.099f : -0.069f;
+                    l.back = P(s, s.x0, s.y0 + (s.pvc ? kGap + 0.008f : 0.0f), back);
+                    l.width = s.x1 - s.x0;
+                    l.depth = back - drip;
+                    // Every flat is heated and leaks a little through its window, a warm lit room most.
+                    const bool warm = s.lit || s.hero;
+                    melt = s.kind == FacadeSlot::kStair ? 0.1f : (warm ? 0.45f : 0.0f) + 0.25f * H(r, 121);
+                    if (s.kind == FacadeSlot::kWindow && (washing || H(r, 122) < 0.22f))
+                    {   // aired since the last fall, or leaned over to hang the washing: one sash's half of the sill is swept
+                        const float half = 0.5f * l.width, w = half * (0.6f + 0.3f * H(r, 123));
+                        l.gap0 = (H(r, 124) < 0.5f ? 0.0f : half) + 0.5f * (half - w);
+                        l.gap1 = l.gap0 + w;
+                    }
+                }
+                l.settled = LedgeSnowDepth(facing, up, cover, melt, snow_);
+                const size_t n = BuildLedgeCap(b_, l);
+                if (n == 0) continue;
+                ++st_.caps;
+                st_.capsBroken += l.gap1 > l.gap0 ? 1 : 0;
+                st_.capTris += n;
+            }
+        Reset();
+    }
+
     // ------------------------------------------------------------------ 3d. flower boxes
     void FlowerBoxes()
     {
@@ -1392,7 +1455,7 @@ private:
                 xb = s.x1 - 0.08f;
                 y = s.y0 - 0.1f;
                 maxLen = 0.7f;
-                UseOf(r) |= U_BELOW | U_SILL;
+                UseOf(r) |= U_BELOW | U_SILL | U_LINE;
             }
             else
             {

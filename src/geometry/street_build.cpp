@@ -15,6 +15,7 @@
 #include "geometry/block_roof.h"
 #include "geometry/slab_shade.h"
 #include "shared/light_desc.h"
+#include "shared/roof_shared.h"
 #include "geometry/street.h"
 #include "geometry/street_snow.h"
 #include "shared/cloth_shared.h"
@@ -381,6 +382,18 @@ private:
         AxisBoxW(W(-cHalf, cu, p.towerFront), W(cHalf, cu + ct, p.canopyOut));
         b_.material = MAT_ROOF;
         AxisBoxW(W(-cHalf + 0.02f, cu + ct, p.towerFront), W(cHalf - 0.02f, cu + ct + 0.012f, p.canopyOut - 0.02f));
+        {   // the snow lying on it, inside the drip edge
+            SnowLedge cap;
+            cap.back = W(-cHalf + 0.02f, cu + ct + 0.012f, p.towerFront);
+            cap.right = Normalize(W(1, 0, 0) - W(0, 0, 0));
+            cap.out = Normalize(W(0, 0, 1) - W(0, 0, 0));
+            cap.width = 2.0f * cHalf - 0.04f;
+            cap.depth = p.canopyOut - 0.02f - p.towerFront;
+            cap.settled = LedgeSnowDepth(-(cap.out.x * SCENE_WIND_TO_X + cap.out.z * SCENE_WIND_TO_Z), 0.0f, 0.0f, 0.0f,
+                                         cfg_.Num("weather", "snow", 0.0f));
+            cap.seed = 0.37f;
+            BuildLedgeCap(b_, cap);
+        }
         {
             const size_t v0 = V0();
             b_.material = MAT_PAINTED_METAL;
