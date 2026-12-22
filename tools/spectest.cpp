@@ -682,8 +682,8 @@ void CheckClothScene(const sw::Config& cfg)
     std::printf("spectest cloth: %zu pegs, %zu pieces thrown over the line, %zu shirts and trousers; %zu triangles\n", pegs, overLine, cut, tris);
     Check(pegged && pegs > garments.size() && overLine > 5 && cut > 30, "cloth: one to four pegs a piece, some thrown over the line, shirts and trousers among them");
     Check(thick == 0, "cloth: every washing line is a cord of 5 mm or less");
-    // 60k over the flat boards (25.5k) for everything; the loggia cords and the yard take 5k of it.
-    Check(tris <= 80500, "cloth: washing, lines and pegs stay within the triangle budget");
+    // 30k over the flat boards (25.5k) for everything; the loggia cords and the yard take 5.5k of it.
+    Check(tris <= 50500, "cloth: washing, lines and pegs stay within the triangle budget");
     Check(RuleKeepsWidth(lines), "cloth: a row of cloth keeps its width through every fold");
     Check(!RuleKeepsWidth(lines, 1.08f), "cloth: planted mistake, cloth stretched by 8 percent, is caught");
     Check(RuleDrapes(lines), "cloth: the top edge sags between the pegs and the hem waves in depth");
