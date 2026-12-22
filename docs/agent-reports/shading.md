@@ -1239,3 +1239,10 @@ bias`, and it is gone for the ground: every `VF_GROUND` pixel now reads its dept
 - **Limits:** at the shipped grid the slabs are soft lumps, not sharp blocks (`w3_x_bankend.png` shows them at 1.2 million triangles). No loose lumps lie beside the bank. No reference photo was used; the shape follows claude-2's description.
 - **Pictures:** `review/shading/walk-snow/`: w7_ is the final state, w1_ to w6_ the steps, `review/walk/` before.
 - **Task log line:** 2026-12-22, claude-3, street banks as one low ploughed ridge, corner heaps removed, no boot prints in the flower beds.
+## Window glare (claude-1, 2026-12-22, branch `shading/walk-interior`; lands in a coordinator PR)
+
+White glare on panes (`street_porch`, ground-floor windows, the loggia pane in `qa_hero_grazing`) was the sun: `[sun]` stands
+behind overcast and is the light of a whole bright cloud region gathered into a 0.27 degree disc. Panes mirrored the disc itself
+and the grime spread it, while the sky picture they also mirror already holds that light. The sun highlight is gone from
+`ShadeGlass` and `ShadeTransparent`; lamps, the mirrored sky and the sun's light on pane dust stay. Breaks if the scene
+ever gets a clear sky with a visible sun: the panes would then miss its glint. GPU: within noise. Coordinator: PASS.

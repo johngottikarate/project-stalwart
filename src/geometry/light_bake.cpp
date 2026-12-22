@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <thread>
+#include <unordered_map>
 
 namespace sw::geo {
 namespace {
@@ -54,6 +55,88 @@ V3 Diffuse(const Vertex& v, const std::vector<V3>& albedos)
     return Min(Max(colour, {}), {0.9f, 0.9f, 0.9f});
 }
 
+V3 Unpack(uint32_t packed)   // BakeUnpack in bake.hlsli
+{
+    const float scale = std::exp2(static_cast<float>(packed >> 27) - 24.0f);
+    return V3{static_cast<float>(packed & 511u), static_cast<float>((packed >> 9) & 511u),
+              static_cast<float>((packed >> 18) & 511u)} * scale;
+}
+
+// Indoor vertices whose triangles are wide (walls, ceilings, floors in 25 cm cells): one unlucky sample there is a
+// smudge as large as a hand, so they get [bake] wide_rays. Props with small triangles average their noise away.
+std::vector<uint8_t> WideCells(const Mesh& mesh)
+{
+    constexpr float kArea = 0.01f;   // m2, a third of a 25 cm cell's triangle
+    std::vector<uint8_t> wide(mesh.vertices.size(), 0);
+    for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3)
+    {
+        const Vertex& a = mesh.vertices[mesh.indices[i]];
+        if (!Indoor(a)) continue;
+        const V3 p = Vec(a.pos);
+        const float twice = Length(Cross(Vec(mesh.vertices[mesh.indices[i+1]].pos) - p, Vec(mesh.vertices[mesh.indices[i+2]].pos) - p));
+        if (twice > 2.0f * kArea)
+            for (int k = 0; k < 3; ++k) wide[mesh.indices[i+k]] = 1;
+    }
+    return wide;
+}
+
+// A wall runs on behind the furniture and into the next wall, and its vertices there lie inside them: no light reaches
+// them, and interpolation carried that black up to a cell (25 cm) out onto the wall one sees, as sooty smudges
+// (2026-12-22). Such a vertex takes the mean of the exposed vertices of its own surface it shares a triangle with.
+// Where there is none (a strip of wall between a door frame and the corner has both edges buried) it takes the light at the
+// middle of its own triangles: middle(triangle, groups) gathers there, false when that is buried too.
+template <class Middle>
+void FillBuried(SceneGeometry& scene, const std::vector<uint32_t>& offsets, std::vector<uint8_t>& buried, const Middle& middle)
+{
+    const Mesh& mesh = scene.mesh;
+    std::vector<size_t> touched;   // triangles with a buried vertex
+    for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3)
+        if (buried[mesh.indices[i]] || buried[mesh.indices[i+1]] || buried[mesh.indices[i+2]]) touched.push_back(i);
+    struct Sum { Groups light{}; float n = 0; };
+    for (int ring = 0; ring < 2; ++ring)   // the second reaches the point where two buried edges cross
+    {
+        std::unordered_map<uint32_t, Sum> sums;
+        for (const size_t i : touched)
+            for (int to = 0; to < 3; ++to)
+            {
+                const uint32_t target = mesh.indices[i + to];
+                if (!buried[target]) continue;
+                for (int step = 1; step < 3; ++step)
+                {
+                    const uint32_t from = mesh.indices[i + (to + step) % 3];
+                    if (buried[from] || offsets[from] == 0 ||
+                        Dot(Vec(mesh.vertices[from].normal), Vec(mesh.vertices[target].normal)) < 0.9f) continue;
+                    Sum& s = sums[target];
+                    for (unsigned g = 0; g < kGroups; ++g)
+                        s.light[g] += Unpack(std::bit_cast<uint32_t>((&scene.bake[offsets[from] + g / 4].x)[g % 4]));
+                    s.n += 1.0f;
+                }
+            }
+        for (const auto& [target, s] : sums)
+        {
+            for (unsigned g = 0; g < kGroups; ++g)
+                (&scene.bake[offsets[target] + g / 4].x)[g % 4] = Bits(Pack(s.light[g] * (1.0f / s.n)));
+            buried[target] = 0;
+        }
+    }
+    std::unordered_map<uint32_t, Sum> sums;
+    for (const size_t i : touched)
+    {
+        if (!buried[mesh.indices[i]] || !buried[mesh.indices[i+1]] || !buried[mesh.indices[i+2]]) continue;
+        Groups light{};
+        if (!middle(i, light)) continue;
+        for (int k = 0; k < 3; ++k)
+        {
+            Sum& s = sums[mesh.indices[i+k]];
+            for (unsigned g = 0; g < kGroups; ++g) s.light[g] += light[g];
+            s.n += 1.0f;
+        }
+    }
+    for (const auto& [target, s] : sums)
+        for (unsigned g = 0; g < kGroups; ++g)
+            (&scene.bake[offsets[target] + g / 4].x)[g % 4] = Bits(Pack(s.light[g] * (1.0f / s.n)));
+}
+
 float RadicalInverse(uint32_t n)
 {
     n = ((n & 0x55555555u) << 1) | ((n >> 1) & 0x55555555u);
@@ -65,9 +148,11 @@ float RadicalInverse(uint32_t n)
 }
 
 Groups Gather(const SceneGeometry& scene, const MeshRayCaster& rays, const std::vector<V3>& albedos,
-              const Vertex& receiver, unsigned count, V3 sky, float reach, uint32_t droppedCircuit)
+              const Vertex& receiver, unsigned count, V3 sky, float reach, uint32_t droppedCircuit,
+              bool& buried)
 {
     Groups sum{};
+    unsigned backs = 0;   // rays that meet a back face first: they started inside something
     const V3 pos = Vec(receiver.pos), n = Normalize(Vec(receiver.normal));
     const V3 t = AnyPerp(n), b = Cross(n, t);
     const V3 origin = pos + n * kBias;
@@ -92,7 +177,11 @@ Groups Gather(const SceneGeometry& scene, const MeshRayCaster& rays, const std::
         const Vertex& v = mesh.vertices[mesh.indices[index+1]];
         const Vertex& w = mesh.vertices[mesh.indices[index+2]];
         const V3 facing = Normalize(Cross(Vec(v.pos) - Vec(a.pos), Vec(w.pos) - Vec(a.pos)));
-        if (Dot(facing, direction) >= 0.0f) continue;
+        if (Dot(facing, direction) >= 0.0f)
+        {
+            ++backs;
+            continue;
+        }
         const float aw = 1.0f - hit.u - hit.v;
         const V3 albedo = Diffuse(a, albedos) * aw + Diffuse(v, albedos) * hit.u + Diffuse(w, albedos) * hit.v;
         const V3 p = origin + direction * hit.distance;
@@ -120,6 +209,7 @@ Groups Gather(const SceneGeometry& scene, const MeshRayCaster& rays, const std::
         }
     }
     for (auto& light : sum) light = light * (1.0f / static_cast<float>(count));
+    buried = Indoor(receiver) && backs * 4 > count;
     return sum;
 }
 } // namespace
@@ -143,6 +233,7 @@ void BuildLightBake(SceneGeometry& scene, const Config& cfg, uint32_t droppedCir
     if (!cfg.Int("bake", "enabled", 1) || scene.mesh.vertices.empty() || scene.mesh.indices.empty()) return;
     const auto started = std::chrono::steady_clock::now();
     const unsigned count = static_cast<unsigned>(std::clamp(cfg.Int("bake", "rays", 16), 1, 128));
+    const unsigned wideCount = std::max(count, static_cast<unsigned>(std::clamp(cfg.Int("bake", "wide_rays", 0), 0, 4096)));
     const float reach = std::clamp(cfg.Num("bake", "reach", 8.0f), 0.5f, 30.0f);
     const V3 sky = Vec(cfg.Vec3("bake", "sky_radiance", {0.34f, 0.42f, 0.56f}));
     const float courtyardRadius = std::clamp(cfg.Num("bake", "courtyard_radius", 20.0f), 4.0f, 100.0f);
@@ -182,6 +273,9 @@ void BuildLightBake(SceneGeometry& scene, const Config& cfg, uint32_t droppedCir
         scene.bake[1 + i / 4] = {Bits(offsets[i]), Bits(offsets[i+1]), Bits(offsets[i+2]), Bits(offsets[i+3])};
 
     const MeshRayCaster rays(scene.mesh, true);
+    std::vector<uint8_t> buried(vertices.size(), 0);
+    const std::vector<uint8_t> wide = wideCount > count ? WideCells(scene.mesh) : std::vector<uint8_t>(vertices.size(), 0);
+    std::atomic<size_t> wideDone{0};
     std::atomic<size_t> next{0};
     auto worker = [&] {
         for (;;)
@@ -191,7 +285,14 @@ void BuildLightBake(SceneGeometry& scene, const Config& cfg, uint32_t droppedCir
             for (size_t sample = start; sample < std::min(start + 64, selected.size()); ++sample)
             {
                 const Vertex& v = vertices[selected[sample]];
-                const auto groups = Gather(scene, rays, albedos, v, count, sky, reach, droppedCircuit);
+                bool inside = false;
+                auto groups = Gather(scene, rays, albedos, v, count, sky, reach, droppedCircuit, inside);
+                if (wide[selected[sample]] && !inside)
+                {
+                    groups = Gather(scene, rays, albedos, v, wideCount, sky, reach, droppedCircuit, inside);
+                    ++wideDone;
+                }
+                buried[selected[sample]] = inside;
                 const float weight = courtyardWeight(v);
                 auto at = [&](size_t i) { return Bits(Pack(groups[i] * weight)); };
                 const size_t row = first + sample * kRecords;
@@ -207,8 +308,18 @@ void BuildLightBake(SceneGeometry& scene, const Config& cfg, uint32_t droppedCir
     for (unsigned i = 1; i < threads; ++i) pool.emplace_back(worker);
     worker();
     pool.clear();
+    FillBuried(scene, offsets, buried, [&](size_t i, Groups& light) {
+        const Vertex &a = vertices[scene.mesh.indices[i]], &b = vertices[scene.mesh.indices[i+1]], &c = vertices[scene.mesh.indices[i+2]];
+        Vertex v = a;
+        const V3 p = (Vec(a.pos) + Vec(b.pos) + Vec(c.pos)) * (1.0f / 3.0f);
+        v.pos = {p.x, p.y, p.z};
+        bool inside = false;
+        light = Gather(scene, rays, albedos, v, std::min(count, 16u), sky, reach, droppedCircuit, inside);   // most are buried
+        if (!inside) light = Gather(scene, rays, albedos, v, count, sky, reach, droppedCircuit, inside);
+        return !inside;
+    });
     const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-    std::printf("[light bake] %zu/%zu vertices, %u rays, %.2f MB, %.2f s\n", selected.size(), vertices.size(),
-                count, static_cast<double>(scene.bake.size() * sizeof(float4)) / 1e6, elapsed);
+    std::printf("[light bake] %zu/%zu vertices, %u rays (%u on %zu wide cells), %.2f MB, %.2f s\n", selected.size(), vertices.size(),
+                count, wideCount, wideDone.load(), static_cast<double>(scene.bake.size() * sizeof(float4)) / 1e6, elapsed);
 }
 } // namespace sw::geo
