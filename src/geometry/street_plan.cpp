@@ -891,7 +891,7 @@ void FinishStreetPlan(const Config& cfg, const std::vector<BlockInfo>& blocks, c
         auto emit = [&](float u0, float u1) {
             if (u1 - u0 < 2.5f) return;
             const float high = rng.Range(hMin, hMax);
-            // No two pieces alike: each keeps its own distance from the gap, its own width, and every third is only a ridge.
+            // No two pieces alike: each keeps its own distance from the gap, its own width and height.
             const uint64_t id = static_cast<uint64_t>(u0 * 8.0f) + static_cast<uint64_t>(len * 8.0f) * 4096;
             if (u0 > 0.01f) u0 += 0.9f * Hash01(id, 1);
             if (u1 < len - 0.01f) u1 -= 0.9f * Hash01(id, 2);
@@ -901,7 +901,7 @@ void FinishStreetPlan(const Config& cfg, const std::vector<BlockInfo>& blocks, c
             p.a = a + dir * u0;
             p.b = a + dir * u1;
             p.width = width * (0.8f + 0.2f * Hash01(id, 3));
-            p.height = high * (Hash01(id, 4) < 0.33f ? 0.55f : 1.0f);
+            p.height = high;
             P.snow.push_back(p);
         };
         for (const Gap& g : gaps)
@@ -926,7 +926,7 @@ void FinishStreetPlan(const Config& cfg, const std::vector<BlockInfo>& blocks, c
     {
         const float zc = farZ - 0.15f - 0.85f;
         const float x0 = drive.area.x0 + 1.0f, x1 = fS.c.x - 0.5f;
-        bank("bank_drive_far", {x0, 0, zc}, {x1, 0, zc}, 1.5f, 0.45f, 0.75f, pocketGaps(x0));
+        bank("bank_drive_far", {x0, 0, zc}, {x1, 0, zc}, 1.5f, 0.36f, 0.48f, pocketGaps(x0));
     }
     // 2. The west lawn strip of the street (gaps at lamps), and the east lawn behind the sidewalk.
     {
@@ -936,13 +936,13 @@ void FinishStreetPlan(const Config& cfg, const std::vector<BlockInfo>& blocks, c
         for (float z = street.area.z0 + 30.0f; z < street.area.z1; z += 28.0f)
             g.push_back({z - street.area.z0 - 4.0f - 0.8f, z - street.area.z0 - 4.0f + 0.8f});   // people climb through
         const float zs0 = street.area.z0 + 4.0f;
-        bank("bank_street_strip_s", {sx, 0, zs0}, {sx, 0, fS.c.z - 1.0f}, 1.35f, 0.5f, 0.85f, g);
+        bank("bank_street_strip_s", {sx, 0, zs0}, {sx, 0, fS.c.z - 1.0f}, 1.35f, 0.38f, 0.5f, g);
         std::vector<Gap> g2;
         for (const StreetPlan::Lamp& l : P.lamps) g2.push_back({l.base.z - fN.c.z - 1.0f - 1.2f, l.base.z - fN.c.z - 1.0f + 1.2f});
         for (float z = fN.c.z + 26.0f; z < street.area.z1; z += 28.0f) g2.push_back({z - fN.c.z - 1.0f - 0.8f, z - fN.c.z - 1.0f + 0.8f});
-        bank("bank_street_strip_n", {sx, 0, fN.c.z + 1.0f}, {sx, 0, street.area.z1 - 4.0f}, 1.35f, 0.5f, 0.85f, g2);
+        bank("bank_street_strip_n", {sx, 0, fN.c.z + 1.0f}, {sx, 0, street.area.z1 - 4.0f}, 1.35f, 0.38f, 0.5f, g2);
         const float ex = P.sidewalks.back().rect.x1 + 0.08f + 0.75f;
-        bank("bank_street_east", {ex, 0, street.area.z1 - 4.0f}, {ex, 0, street.area.z0 + 4.0f}, 1.2f, 0.3f, 0.5f, {});
+        bank("bank_street_east", {ex, 0, street.area.z1 - 4.0f}, {ex, 0, street.area.z0 + 4.0f}, 1.2f, 0.3f, 0.42f, {});
     }
     // 3. Shovelled off the frontage sidewalk onto the front lawn: low, broken at every entrance path.
     {
@@ -953,10 +953,9 @@ void FinishStreetPlan(const Config& cfg, const std::vector<BlockInfo>& blocks, c
         if (P.porch.valid) g.push_back({P.porch.door.x - x0 - 4.2f, P.porch.door.x - x0 + 4.2f});
         bank("bank_front_lawn", {x0, 0, zc}, {x1, 0, zc}, 0.8f, 0.22f, 0.32f, g);
     }
-    // 4. Ridges where the plough turns: the mouth corners and the turning area's free corners.
+    // 4. Ridges where the plough turns: the turning area's free corners.
     {
-        // Mouth corners (lawn side of the fillets, clear of the sidewalk): what the blade pushed off the drive as it turned,
-        // a wide low ridge along the drive, not a heap (a dome of 1.6 m read as a boulder).
+        // What the blade pushed ahead as it turned: a wide low ridge, not a heap (a dome of 1.6 m read as a boulder).
         auto ridge = [&](const std::string& n, V3 end, float len, float width, float h) {
             StreetPlan::Pile p;
             p.name = n;
@@ -967,8 +966,6 @@ void FinishStreetPlan(const Config& cfg, const std::vector<BlockInfo>& blocks, c
             p.low = true;
             P.snow.push_back(p);
         };
-        ridge("pile_mouth_s", {fS.c.x + 0.85f, 0, fS.c.z + 3.6f}, 4.2f, 2.0f, 0.36f);
-        ridge("pile_mouth_n", {fN.c.x + 0.85f, 0, fN.c.z - 2.4f}, 4.0f, 1.9f, 0.32f);
         // Against the turning area's west corners, lying along its edges.
         ridge("pile_turning_nw", {ta.area.x0 + 4.2f, 0, ta.area.z1 - 1.3f}, 3.0f, 2.2f, 0.8f);
         ridge("pile_turning_sw", {ta.area.x0 + 4.0f, 0, ta.area.z0 + 1.25f}, 2.8f, 2.1f, 0.65f);

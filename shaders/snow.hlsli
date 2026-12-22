@@ -299,7 +299,8 @@ float SnowBank(PixelIn pin, inout Surface s)
     m.h = lerp(a.h, b.h, worked);
     // Grit: the road's spray and the foot, settling in the hollows first (low scan height).
     float road = saturate(3.0 * spray);
-    float gritMask = saturate(0.55 * spray + 0.7 * foot * lerp(0.3, 1.0, road) + 0.25 * (n - 0.5));
+    foot *= road;   // no slush and no grit on the side away from the road
+    float gritMask = saturate(0.55 * spray + 0.7 * foot + 0.25 * (n - 0.5));
     float grit = HeightBlend(m.h, 1.0 - m.h, gritMask, 3.0);
     // Away from the road a bank is the same snow as the ground it lies on; the plough's grey belongs to the road side.
     float lum = lerp(lerp(lerp(SNOW_ALB_LEDGE, SNOW_ALB_BANK, road), SNOW_ALB_WORN, worked), SNOW_ALB_GRIT, grit);

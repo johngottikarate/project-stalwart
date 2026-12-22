@@ -756,6 +756,7 @@ private:
     // ground in metres). Rims sink 4 cm into the ground so no edge floats.
     static constexpr float kSnowChord = 0.009f;    // largest gap between the mesh and the function (m)
     static constexpr float kSnowChordAlong = 0.014f;   // the same along the bank, where the crest is a gentle line
+    static constexpr float kSlabCell = 0.145f;      // grid step (m) that carries the broken slabs
     static constexpr float kSnowCellMax = 0.45f;   // longest grid step across (m); along 0.6 m
     static constexpr float kSnowCellMin = 0.01f;   // shortest grid step (m)
     struct Mound
@@ -838,8 +839,8 @@ private:
         m.key = HashU(static_cast<uint64_t>(mid.x * 10 + 5000), static_cast<uint64_t>(mid.z * 10 + 5000), 0u);
         m.rc = std::cos(6.2831853f * Hash01(m.key, 99));
         m.rs = std::sin(6.2831853f * Hash01(m.key, 99));
-        m.run0 = std::min(1.0f + 0.5f * Hash01(m.key, 60), 0.4f * m.len);
-        m.run1 = std::min(1.0f + 0.5f * Hash01(m.key, 61), 0.4f * m.len);
+        m.run0 = std::min(2.0f + Hash01(m.key, 60), 0.45f * m.len);
+        m.run1 = std::min(2.0f + Hash01(m.key, 61), 0.45f * m.len);
         if (m.low) return m;
         int n = 0;
         for (float s = -0.3f * Hash01(m.key, 30); s < m.len + 0.8f; ++n)   // loads
@@ -881,14 +882,14 @@ private:
         if (m.low) return 0.0f;
         return 0.08f * Noise1(m.key ^ 0x2fu, s / 0.9f) + 0.04f * Noise1(m.key ^ 0x30u, s / 0.4f);
     }
-    // A bank's ends: 1 along it, running out to 0 over 1 to 1.5 m. Whether the blade lifted there or a path was dug through,
+    // A bank's ends: 1 along it, running out to 0 over 2 to 3 m. Whether the blade lifted there or a path was dug through,
     // three weeks of slumping and feet leave no cut face.
     static float EndF(const Mound& m, float s) { return Smooth(0.0f, m.run0, s) * Smooth(0.0f, m.run1, m.len - s); }
     // The share of its footprint a bank fills at s, narrower where little was pushed and toward its ends, and where that
     // narrower section lies (m). Inside the footprint always.
     static float Wide(const Mound& m, float s)
     {
-        return (0.2f + 0.8f * EndF(m, s)) * (0.76f + 0.24f * Noise1(m.key ^ 0x71u, s / 3.1f));
+        return (0.2f + 0.8f * EndF(m, s)) * (0.86f + 0.14f * Noise1(m.key ^ 0x71u, s / 3.1f));
     }
     static float Aside(const Mound& m, float s, float wide)
     {
@@ -898,9 +899,11 @@ private:
     static void Profile(const Mound& m, float s, float x, float& shoulder, float& face)
     {
         const float slump = Bumps(m.slumps, s), brk = Bumps(m.breaks, s);
-        const float xc = 0.56f + 0.05f * (Noise1(m.key ^ 0x31u, s / 1.3f) - 0.5f) + 0.06f * slump;   // the crest
-        shoulder = std::pow(std::max(0.0f, 1.0f - std::pow(std::fabs(x - xc) / xc, 2.2f - 0.5f * slump)), 0.75f) *
-                   (1.0f - 0.12f * Smooth(0.0f, 0.5f, xc - x));
+        const float xc = 0.7f + 0.06f * (Noise1(m.key ^ 0x31u, s / 1.3f) - 0.5f) + 0.06f * slump;   // the crest
+        // The lawn side is a long flat slope: what fell over the crest and slid. The road side falls a little to the lip.
+        const float rise = Clamp(x / xc, 0.0f, 1.0f);
+        shoulder = x < xc ? 0.35f * rise + 0.65f * rise * rise * (3.0f - 2.0f * rise)
+                          : std::max(0.0f, 1.0f - (0.9f + 1.2f * slump) * (x - xc) * (x - xc) / (0.3f * 0.3f) * 0.3f);
         // The face: straight from the foot, leaning back where the bank slumped; a collapse pushes its top back.
         const float faceW = 0.12f * (1.0f + 1.4f * slump);
         face = (1.0f - x - 0.07f * brk * Smooth(0.75f, 0.95f, x)) / faceW;
@@ -944,7 +947,8 @@ private:
         const float y = h - 0.04f, top = std::max(H - 0.04f, 0.05f);
         return y > 0.0f ? 0.04f + y * y / (y + fillet) * (top + fillet) / top : h;
     }
-    float MoundH(const Mound& m, float s, float t) const
+    // slabs false: without the broken slabs, whose steep little sides must not set the grid's spacing.
+    float MoundH(const Mound& m, float s, float t, bool slabs = true) const
     {
         const float wide = m.low ? 1.0f : Wide(m, s);
         const float tn = Clamp((m.low ? t : (t - Aside(m, s, wide)) / wide) / m.hw, -1.0f, 1.0f);
@@ -977,12 +981,17 @@ private:
         const float clod = loose > 0.0f ? Noise2(m.key ^ 0x73u, s / 0.32f, t / 0.32f, m.rc, m.rs) : 0.5f;
         const float ends = end * std::sqrt(end) * (1.0f + 0.9f * loose * (clod - 0.5f));
         // Along: the loads' crest heights and the slumps, and over several metres how much the blade carried.
-        const float along = Table(m.alongT, s) * (1.0f - 0.28f * slump) * (0.55f + 0.55f * Noise1(m.key ^ 0x74u, s / 3.7f));
+        const float along = Table(m.alongT, s) * (1.0f - 0.12f * slump) * (0.76f + 0.24f * Noise1(m.key ^ 0x74u, s / 2.6f));
         // Relief the grid can carry (~0.7 and ~1.4 m): settled, uneven snow. Finer than that is the scans' job.
         const float relief = 0.03f * (Noise2(m.key ^ 0x9au, s / 0.7f, t / 0.7f, m.rc, m.rs) - 0.5f) +
                              0.05f * (Noise2(m.key ^ 0x9bu, s / 1.4f, t / 1.4f, m.rs, m.rc) - 0.5f);
         const float top = Smooth(0.15f, 0.5f, across) * (1.0f - Smooth(0.82f, 0.9f, x));   // not on the face
-        const float h = std::max(0.0f, m.H * across * ends * along * (1.0f + relief * top));
+        // Broken slabs and lumps the blade turned over, on the crest and the road side: flat tops, steep sides.
+        const float ts = t - std::max(x - 0.8f, 0.0f) * 2.0f * m.hw * m.cut * wide;   // one lump from the lip down the cut face
+        const float slab = Smooth(0.52f, 0.62f, Noise2(m.key ^ 0x75u, s / 0.36f, ts / 0.24f, m.rc, m.rs)) +
+                           0.5f * Smooth(0.5f, 0.65f, Noise2(m.key ^ 0x76u, s / 0.27f, ts / 0.2f, m.rs, m.rc));
+        const float broken = !slabs ? 0.0f : 0.055f * slab * Smooth(0.42f, 0.62f, x) * Smooth(0.05f, 0.35f, across) * end;
+        const float h = std::max(0.0f, m.H * across * ends * along * (1.0f + relief * top) + broken);
         return Foot(h, m.H, 0.05f * (1.0f - Smooth(0.7f, 0.85f, x) * end));   // the cut face keeps its sharp foot
     }
 
@@ -1066,7 +1075,7 @@ private:
                 if (b.s > 0 && b.s < m.len) st.push_back(b.s);
         std::vector<float> ts = ChordLines(0.0f, 1.0f, static_cast<int>(st.size()), [&](int i, float c) {
             const float s = st[static_cast<size_t>(i)];
-            return MoundH(m, s, TOf(m, s, Clamp(c, 0.0f, 1.0f)));
+            return MoundH(m, s, TOf(m, s, Clamp(c, 0.0f, 1.0f)), false);
         }, 2.0f * m.hw, kSnowCellMin, kSnowCellMax, kSnowChord);
         if (!m.low)
         {   // the lip on a grid line
@@ -1074,10 +1083,19 @@ private:
             if (it != ts.end() && *it - kLipC < 0.004f) *it = kLipC;
             else if (it != ts.begin() && kLipC - *(it - 1) < 0.004f) *(it - 1) = kLipC;
             else ts.insert(it, kLipC);
+            // Lines close enough for the slabs on the crest and the road side.
+            std::vector<float> fine{ts.front()};
+            for (size_t j = 1; j < ts.size(); ++j)
+            {
+                const float gap = ts[j] - ts[j - 1];
+                const int parts = ts[j] > 0.45f ? std::max(1, static_cast<int>(std::ceil(gap * 2.0f * m.hw / kSlabCell))) : 1;
+                for (int p = 1; p <= parts; ++p) fine.push_back(p == parts ? ts[j] : ts[j - 1] + gap * static_cast<float>(p) / static_cast<float>(parts));
+            }
+            ts = fine;
         }
         const std::vector<float> ss = ChordLines(0.0f, m.len, 13, [&](int i, float s) {
-            return MoundH(m, s, TOf(m, Clamp(s, 0.0f, m.len), static_cast<float>(i) / 12.0f));
-        }, 1.0f, 0.03f, 0.6f, kSnowChordAlong);
+            return MoundH(m, s, TOf(m, Clamp(s, 0.0f, m.len), static_cast<float>(i) / 12.0f), false);
+        }, 1.0f, 0.04f, m.low ? 0.6f : 1.5f * kSlabCell, kSnowChordAlong);
         const size_t ns = ss.size(), nt = ts.size();
         G.ns = ns, G.nt = nt, G.key = m.key;
         G.u0 = 17.0f * Hash01(m.key, 81);   // per-store offset along (the scans' crop comes from the seed)
@@ -1127,9 +1145,17 @@ private:
                 const float s = ss[i], t = tv[k];
                 if (j > 0) arc += Length(pos[k] - pos[k - 1]);
                 if (!used[k]) continue;
+                const float roadSide = m.low ? 1.0f : Smooth(0.35f, 0.8f, ts[j]);   // spray does not cross the crest
                 const float e = 0.01f;
-                const float dhs = (MoundH(m, s + e, t) - MoundH(m, s - e, t)) / (2.0f * e);
-                const float dht = (MoundH(m, s, t + e) - MoundH(m, s, t - e)) / (2.0f * e);
+                float dhs = (MoundH(m, s + e, t, false) - MoundH(m, s - e, t, false)) / (2.0f * e);
+                float dht = (MoundH(m, s, t + e, false) - MoundH(m, s, t - e, false)) / (2.0f * e);
+                if (!m.low)
+                {   // the slabs' slope over the grid's own step, or the normals show sides the mesh does not have
+                    auto slab = [&](float a, float c) { return MoundH(m, a, c) - MoundH(m, a, c, false); };
+                    const float r = 0.5f * kSlabCell;
+                    dhs += (slab(s + r, t) - slab(s - r, t)) / (2.0f * r);
+                    dht += (slab(s, t + r) - slab(s, t - r)) / (2.0f * r);
+                }
                 const V3 ds = m.u + kUp * (grad(i, j, true) + dhs), dt = m.v + kUp * (grad(i, j, false) + dht);
                 V3 nrm = Normalize(Cross(dt, ds));
                 if (nrm.y < 0) nrm = -nrm;
@@ -1137,8 +1163,40 @@ private:
                 T = Dot(T, T) > 1e-8f ? Normalize(T) : Normalize(Cross(m.v, nrm));
                 const float w = nt > 1 ? static_cast<float>(j) / static_cast<float>(nt - 1) : 0.0f;
                 G.nrm[k] = nrm, G.tan[k] = T, G.s[k] = s, G.arc[k] = arc;
-                G.spray[k] = std::exp(-(d0 + (d1 - d0) * w) / 0.6f);   // road spray
+                G.spray[k] = roadSide * std::exp(-(d0 + (d1 - d0) * w) / 0.6f);   // road spray
             }
+        }
+        // Where a slab's side falls between two grid lines the function's normal can point past a face of the mesh:
+        // there the vertex takes the mean normal of its faces.
+        std::vector<V3> mean(ns * nt, V3{0, 0, 0});
+        std::vector<uint8_t> past(ns * nt, 0);
+        for (int pass = 0; pass < 2; ++pass)   // the faces' mean first, then the vertices that disagree with a face
+            for (size_t i = 0; i + 1 < ns; ++i)
+                for (size_t j = 0; j + 1 < nt; ++j)
+                {
+                    const size_t a = i * nt + j, c = a + 1, d = a + nt, f = d + 1;
+                    if (buried(a)) continue;
+                    const bool diagAF = std::fabs(hs[a] - hs[f]) <= std::fabs(hs[c] - hs[d]);
+                    const size_t tris[2][3] = {{a, d, diagAF ? f : c}, {diagAF ? a : c, diagAF ? f : d, diagAF ? c : f}};
+                    for (const auto& tri : tris)
+                    {
+                        V3 face = Cross(pos[tri[1]] - pos[tri[0]], pos[tri[2]] - pos[tri[0]]);
+                        const float area = Length(face);
+                        if (area < 1e-9f) continue;
+                        face = face * ((face.y < 0 ? -1.0f : 1.0f) / area);
+                        for (size_t v : tri)
+                        {
+                            if (pass == 0) mean[v] = mean[v] + face;
+                            else if (Dot(face, G.nrm[v]) < 0.15f) past[v] = 1;
+                        }
+                    }
+                }
+        for (size_t k = 0; k < ns * nt; ++k)
+        {
+            if (!past[k] || Dot(mean[k], mean[k]) < 1e-16f) continue;
+            G.nrm[k] = Normalize(mean[k]);
+            const V3 T = m.u - G.nrm[k] * Dot(G.nrm[k], m.u);
+            G.tan[k] = Dot(T, T) > 1e-8f ? Normalize(T) : Normalize(Cross(m.v, G.nrm[k]));
         }
         return G;
     }

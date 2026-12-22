@@ -1229,12 +1229,13 @@ bias`, and it is gone for the ground: every `VF_GROUND` pixel now reads its dept
 
 ## Snow after the final walk (claude-3, 2026-12-22, branch `shading/walk-snow`; street, scenery and shading files, lands in a coordinator PR)
 
-- **Street banks:** both ends run out over 1 to 1.5 m in height and width, with lumps (`EndF`, `Wide`); the shovel-cut end, which looked like a sawn pipe, is gone from the code. Pieces differ in width, height and gap; about a third are planned at 0.55 of the height. The scan's v runs from the footprint's edge, so it does not shear where the foot moves.
-- **Corner heaps:** the blue-grey side with a drawn outline is the low sun, not the colour. The sun stands 9 degrees high, so a slope steeper than that facing away loses it at once (`dbg_sun.png`, the scene without lamps). The heaps are lower with a longer foot, and away from the road a bank has the ground's snow colour.
+- **Street banks:** one low ridge (0.3 to 0.5 m planned) instead of a row of domes: a long flat slope to the lawn, the crest at 0.7 of the width, a cut face to the road, broken slabs on the crest and the road side, ends running out over 2 to 3 m. The crest dips but reaches the ground only at a crossing. Spray and grit stay on the road side. The shovel-cut end, which looked like a sawn pipe, is gone from the code.
+- **The slabs and the mesh:** their steep sides drove the curvature-spaced grid to 1.23 million triangles. The grid now follows the shape without slabs and samples them every 0.145 m across and up to 0.22 m along; a vertex whose normal points past one of its faces takes the mean of its faces.
+- **Corner heaps at the drive mouth:** removed (claude-2). Their blue-grey side with a drawn outline was the low sun, not the colour: it stands 9 degrees high, so a steeper slope facing away loses it at once (`dbg_sun.png`, the scene without lamps).
 - **Flower beds:** the paving's shovelling reached the beds through the 0.25 m map, and trodden earth gets boot prints. The beds' earth carries a mark (`kBedEarth`) and keeps its own snow. snowtest checks that shader and scene agree on the mark.
 - **The bright path in w_kiosk** is the low sun mirrored by the snow, not a lamp: the camera looks toward its azimuth. The snow's f0 at 0.018 (ice) instead of 0.04 made no visible difference and was dropped.
 - **Test:** streettest fails a bank whose crest 0.3 m from an end is over half its height. The old shape was not run against it.
-- **Measured:** run_tests 28/28; 1,593,952 triangles against 1,637,100 before; BuildScene 9.2 s in one run. GPU cost not timed.
-- **Open after two rounds:** from the road the bank ends still look rounded and full (`w2_heap_other.png`); the heap keeps an outline on its shaded side from street_entry (`w2_street_entry.png`); the bank's foot along the sidewalk has dark blotches (`w2_x_bankend.png`), darker than before.
-- **Pictures:** `review/shading/walk-snow/`, w1_ and w2_; before: `review/walk/`.
-- **Task log line:** 2026-12-22, claude-3, street banks run out at their ends, no boot prints in the flower beds, corner heaps lower.
+- **Measured:** run_tests 28/28; against 9d0fadc over 8 rounds: street_overview +0.008 ms (noise 0.585), street_entry -0.005 (0.139), street_sidewalk +0.019 (0.260). 1,640,092 triangles against 1,637,100; BuildScene 9.44 s against 9.41 s in one run each.
+- **Limits:** at the shipped grid the slabs are soft lumps, not sharp blocks (`w3_x_bankend.png` shows them at 1.2 million triangles). No loose lumps lie beside the bank. No reference photo was used; the shape follows claude-2's description.
+- **Pictures:** `review/shading/walk-snow/`: w7_ is the final state, w1_ to w6_ the steps, `review/walk/` before.
+- **Task log line:** 2026-12-22, claude-3, street banks as one low ploughed ridge, corner heaps removed, no boot prints in the flower beds.
