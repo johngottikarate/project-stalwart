@@ -392,13 +392,17 @@ float3 SnowPrints(float2 xz)
         float2 at = (id + 0.15 + 0.7 * float2(n & 255u, (n >> 8u) & 255u) / 255.0) * CELL;
         float a = turn + ((n >> 16u) & 1u ? 0.17 : -0.17) + 0.2 * (float((n >> 17u) & 255u) / 255.0 - 0.5);
         float2 along = float2(cos(a), sin(a)), d = xz - at;
-        float2 p = float2(dot(d, along), dot(d, float2(-along.y, along.x))) / float2(0.14, 0.05);
-        float r2 = dot(p, p);
-        float deep = saturate(1.0 - r2 * r2) * lerp(0.4, 1.0, float((n >> 25u) & 127u) / 127.0);
+        // A sole: blunt at both ends, a waist, the heel narrower than the ball of the foot.
+        float2 p = float2(dot(d, along) / 0.14, dot(d, float2(-along.y, along.x)));
+        float waist = (p.x + 0.2) / 0.25;
+        float halfW = 0.05 * (0.8 + 0.2 * smoothstep(-0.1, 0.4, p.x) - 0.2 * exp(-waist * waist));
+        p.y /= halfW;
+        float2 p3 = p * p * p;
+        float deep = saturate(1.0 - dot(p3, p)) * lerp(0.4, 1.0, float((n >> 25u) & 127u) / 127.0);
         if (deep > press)
         {
             press = deep;
-            float2 dp = 4.0 * r2 * p / float2(0.14, 0.05) * 0.012;   // a 12 mm deep print: the depth's slope, metre per metre
+            float2 dp = 4.0 * p3 / float2(0.14, halfW) * 0.012;   // a 12 mm deep print: the depth's slope, metre per metre
             slope = dp.x * along + dp.y * float2(-along.y, along.x);
         }
     }
@@ -511,9 +515,23 @@ float SnowMaterialBias(uint mat)
     return 0.0;
 }
 
+// Snow on a parked car (street_mat.hlsli kind 4; car_model.cpp SnowFromField builds the sheet): settled snow from the scan,
+// a little chimney soot. One scan, no noise.
+float SnowOnCar(PixelIn pin, inout Surface s)
+{
+    SnowScan a = SnowSample(TEXSET_SNOW_02, ScanUvFrame(pin.seed + 0.31, SCAN_ALL), pin.wpos.xz, SNOW_MEAN_02);
+    s.albedo = saturate(lerp(1.0, a.alb, 0.3) * SNOW_ALB_LEDGE * float3(0.96, 0.975, 0.995));
+    s.rough = a.rough;
+    s.metal = 0.0;
+    s.N = SnowTangentNormal(pin, a.n, 0.6);
+    SnowGlints(pin, s, s.N, 0.4);
+    return 1.0;
+}
+
 // Returns snow coverage 0..1 and modifies the surface where it lies.
 float ApplySnow(PixelIn pin, inout Surface s)
 {
+    if (pin.material == MAT_SNOW && (int)round(pin.extra.y) == 4) return SnowOnCar(pin, s);   // its sheet is VF_NO_SNOW
     if ((pin.flags & VF_NO_SNOW) != 0u) return 0.0;
     if (pin.material == MAT_SNOW) return SnowBank(pin, s);   // only banks and piles reach here (the rest are VF_NO_SNOW)
     if ((pin.material == MAT_DIRT || pin.material == MAT_ASPHALT) && pin.extra.y > 0.0)
@@ -545,9 +563,20 @@ float ApplySnow(PixelIn pin, inout Surface s)
     bool roofBaked = pin.material == MAT_ROOF && pin.panelSize.y > 0.5;
     bool roofLedge = !roofBaked && pin.Ng.y > 0.9 && pin.wpos.y > FacadeRoof(pin) - 0.05 &&
                      (pin.flags & (VF_INDOOR | VF_VEHICLE)) == 0u;
-    if (roofBaked || roofLedge)
+    // Any other flat top in the open (garage and kiosk roofs, the roundabout's deck, benches, the plinth's steps) carries the
+    // same fall by depth: a noise threshold there read as camouflage. Bare only under something (its baked sky view).
+    bool flatTop = !roofBaked && !roofLedge && !ground && pin.Ng.y > 0.9 && pin.material != MAT_TREAD && pin.material != MAT_BARK &&
+                   (pin.flags & (VF_INDOOR | VF_VEHICLE | VF_FACADE)) == 0u;
+    bool byDepth = roofBaked || roofLedge || flatTop;
+    if (byDepth)
     {
         float rel = 0.45;
+        if (flatTop)   // wind moves it about at the metre scale, but nothing here scours it bare
+        {
+            rel = (0.75 + 0.4 * SnowNoise(xz.x * 0.45 + 11.0, xz.y * 0.45, 0x13u)) * smoothstep(0.08, 0.3, pin.ao);
+            // Drifting snow fills a sag nearly level: each garage roof's own sag showed as a stripe with a ruled border.
+            pin.Ng = normalize(lerp(pin.Ng, float3(0.0, 1.0, 0.0), 0.85));
+        }
         if (roofLedge && pin.material == MAT_RUST_METAL && pin.panelSize.x > 0.0)   // caps, lids: bare metal at the edges
             rel = RoofLedgeRelDepth(pin.panelPos.x, pin.panelPos.y, pin.panelSize.x, pin.panelSize.y,
                                     pin.windowRect.x, pin.windowRect.y);
@@ -580,10 +609,10 @@ float ApplySnow(PixelIn pin, inout Surface s)
     }
     if (want <= 0.0) return 0.0;
     // The snow itself, cropped per object; it fills the surface's own hollows and joints first.
-    ScanFrame f = ScanUvFrame(pin.seed + 0.31, SCAN_ALL);
+    ScanFrame f = ScanUvFrame(flatTop ? 1.31 : pin.seed + 0.31, SCAN_ALL);   // one sheet over a row of garages
     SnowScan a = SnowSample(TEXSET_SNOW_02, f, xz, SNOW_MEAN_02);
-    if (roofBaked || roofLedge) SnowScanDropTile(a, TEXSET_SNOW_02, SNOW_MEAN_02, f, xz);
-    float snow = HeightBlend(SnowSurfaceHeight(pin), a.h, want, (roofBaked || roofLedge) ? 0.9 : 2.5);   // roofs-floors: a thin crust feathers out
+    if (byDepth) SnowScanDropTile(a, TEXSET_SNOW_02, SNOW_MEAN_02, f, xz);
+    float snow = HeightBlend(SnowSurfaceHeight(pin), a.h, want, byDepth ? 0.9 : 2.5);   // roofs-floors: a thin crust feathers out
     if (snow <= 0.0) return 0.0;
     float dn = SnowNoise(xz.x * 2.1 + 5.0, xz.y * 2.1, 0x15u);
     float lum = lerp(SNOW_ALB_LEDGE, SNOW_ALB_WORN, saturate(0.25 + 0.6 * (dn - 0.5)));

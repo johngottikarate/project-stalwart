@@ -120,7 +120,7 @@ struct StreetPlan
     struct BinPad { V3 c; float yawDeg = 0; float halfW = 3.6f, halfD = 1.6f; bool valid = false; } binPad;
     // low: a ridge the turning blade spilled, without a cut face, its ends running out.
     // shovel0 / shovel1: the end at a / b was cut through by a shovel (a path, a pocket, an inlet), not left by the plough.
-    struct Pile { std::string name; V3 a, b; float width = 1.5f, height = 0.6f; bool corner = false, low = false, shovel0 = false, shovel1 = false; };
+    struct Pile { std::string name; V3 a, b; float width = 1.5f, height = 0.6f; bool low = false, shovel0 = false, shovel1 = false; };
     std::vector<Pile> snow;                  // ploughed banks (a-b along the bank) and corner piles (a = centre)
     // id names a water dip for SceneGeometry::PuddlePlane: stable for the same data/scene.cfg (FinishStreetPlan).
     // Water dips also carry their bowl shape, the design height at the centre (the bowl's floor is levelled toward

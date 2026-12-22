@@ -433,6 +433,90 @@ EntranceStats CheckEntrances(const SceneGeometry& g, const std::vector<geo::Entr
     return st;
 }
 
+// The stair tower's face above every entrance: one panel per storey, each with its own seed (its own crop of the scan,
+// or every storey shows the same cracks), 2 to 3 cm apart, with sealant behind the joint on the front and both sides.
+size_t CheckTowerJoints(const SceneGeometry& g, const std::vector<geo::EntranceFrame>& frames, Report& r)
+{
+    size_t joints = 0;
+    const Mesh& m = g.mesh;
+    const size_t nv = m.vertices.size(), triEnd = m.indices.size() - m.indices.size() % 3;
+    for (const geo::EntranceFrame& f : frames)
+    {
+        const P3 o{f.sill.x, f.sill.y, f.sill.z}, R{f.right.x, f.right.y, f.right.z}, In{-f.out.x, -f.out.y, -f.out.z};
+        struct Span { float seed, y0, y1; };
+        struct Piece { P3 lo, hi, n; };
+        std::vector<Span> panels;
+        std::vector<Piece> seals;
+        for (size_t t = 0; t < triEnd; t += 3)
+        {
+            const uint32_t i0 = m.indices[t], i1 = m.indices[t + 1], i2 = m.indices[t + 2];
+            if (i0 >= nv || i1 >= nv || i2 >= nv) continue;
+            const Vertex& v = m.vertices[i0];
+            if (v.material != MAT_PANEL && v.material != MAT_SEALANT) continue;
+            const P3 at = ToP(v.pos) - o;
+            if (std::fabs(Dot(at, R)) > f.jamb + 0.01f || Dot(at, In) < -0.03f || Dot(at, In) > geo::entrance::kTowerOut + 0.01f) continue;
+            P3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
+            for (uint32_t i : {i0, i1, i2})
+            {
+                const P3 d = ToP(m.vertices[i].pos) - o, q{Dot(d, R), d.y, Dot(d, In)};
+                lo = PMin(lo, q);
+                hi = PMax(hi, q);
+            }
+            const P3 wn = ToP(v.normal), n{Dot(wn, R), wn.y, Dot(wn, In)};
+            if (v.material == MAT_SEALANT) seals.push_back({lo, hi, n});
+            else if (n.z < -0.99f && lo.z > -0.002f && hi.z < 0.002f)
+            {
+                // Pieces of one panel share its seed and touch; the same seed further up is a repeat.
+                Span* same = nullptr;
+                for (Span& p : panels)
+                    if (p.seed == v.seed && lo.y < p.y1 + 0.001f && hi.y > p.y0 - 0.001f) same = &p;
+                if (same) same->y0 = std::min(same->y0, lo.y), same->y1 = std::max(same->y1, hi.y);
+                else panels.push_back({v.seed, lo.y, hi.y});
+            }
+        }
+        // Pieces come in any order, so spans of one panel can still be apart: join them until nothing changes.
+        for (bool again = true; again;)
+        {
+            again = false;
+            for (size_t a = 0; a < panels.size() && !again; ++a)
+                for (size_t b = a + 1; b < panels.size() && !again; ++b)
+                    if (panels[a].seed == panels[b].seed && panels[a].y0 < panels[b].y1 + 0.001f && panels[b].y0 < panels[a].y1 + 0.001f)
+                    {
+                        panels[a].y0 = std::min(panels[a].y0, panels[b].y0);
+                        panels[a].y1 = std::max(panels[a].y1, panels[b].y1);
+                        panels.erase(panels.begin() + static_cast<std::ptrdiff_t>(b));
+                        again = true;
+                    }
+        }
+        std::sort(panels.begin(), panels.end(), [](const Span& a, const Span& b) { return a.y0 < b.y0; });
+        const std::string name = Fmt("%s stair tower %d", f.block.c_str(), f.section);
+        if (panels.size() < 2)
+            r.Fail("tower_joint", "%s: %zu facade panel(s) on its face, expected one per storey", name.c_str(), panels.size());
+        for (size_t i = 0; i + 1 < panels.size(); ++i)
+        {
+            for (size_t j = i + 1; j < panels.size(); ++j)
+                if (panels[i].seed == panels[j].seed)
+                    r.Fail("tower_repeat", "%s: storeys %zu and %zu share a seed, so they show the same cracks", name.c_str(), i, j);
+            const float y0 = panels[i].y1, y1 = panels[i + 1].y0, gap = y1 - y0;
+            float width = 0;   // of the sealant behind the joint: cells of two triangles, each as wide as its cell
+            bool left = false, right = false;
+            for (const Piece& s : seals)
+            {
+                if (s.lo.y > y0 || s.hi.y < y1) continue;
+                if (s.n.z < -0.99f && s.lo.z > 0.01f && s.lo.z < 0.02f) width += 0.5f * (s.hi.x - s.lo.x);
+                if (s.n.x < -0.99f && std::fabs(s.lo.x + f.jamb - 0.015f) < 0.002f) left = true;
+                if (s.n.x > 0.99f && std::fabs(s.lo.x - f.jamb + 0.015f) < 0.002f) right = true;
+            }
+            ++joints;
+            const bool back = std::fabs(width - 2.0f * (f.jamb - 0.015f)) < 0.01f;
+            if (gap < 0.02f || gap > 0.03f || !back || !left || !right)
+                r.Fail("tower_joint", "%s: joint %zu, %.2f m above the sill, is %.1f cm wide, sealant %s, sides %s", name.c_str(), i,
+                       y0, gap * 100.0f, back ? "yes" : "MISSING", left && right ? "sealed" : "OPEN");
+        }
+    }
+    return joints;
+}
+
 // ------------------------------------------------------------------------------------------------
 // Validation
 // ------------------------------------------------------------------------------------------------
@@ -834,6 +918,8 @@ void Validate(const SceneGeometry& g, const Expect& e, Report& r)
         EntranceStats es = CheckEntrances(g, e.doorways, r);
         std::printf("  entrances: %zu doorways, %zu clear; %zu jamb rays, %zu closed by the plinth\n", es.frames, es.clear, es.rays,
                     es.closed);
+        const size_t joints = CheckTowerJoints(g, e.doorways, r);
+        std::printf("  stair towers: %zu joints between storeys\n", joints);
     }
 }
 
@@ -1490,6 +1576,31 @@ SceneGeometry DoorScene(int fault, geo::EntranceFrame& f)
     return s.g;
 }
 
+// Three storeys of a stair tower's face by hand: fault 0 clean, 1 two storeys share a seed, 2 no joint between them,
+// 3 no sealant behind the joint, 4 no sealant on one side.
+SceneGeometry TowerScene(int fault, geo::EntranceFrame& f)
+{
+    DoorScene(0, f);   // for its frame
+    const float T = geo::entrance::kTowerOut, J = f.jamb, half = fault == 2 ? 0.0f : 0.0125f;
+    Synth s;
+    const P3 nF{0, 0, -1};
+    for (int k = 0; k < 3; ++k)
+    {
+        const size_t first = s.g.mesh.vertices.size();
+        s.Rect({-J, 3.0f * k + half, -T}, {J, 3.0f * (k + 1) - half, -T}, nF, MAT_PANEL, 0, nullptr);
+        for (size_t v = first; v < s.g.mesh.vertices.size(); ++v)
+            s.g.mesh.vertices[v].seed = fault == 1 && k == 2 ? 0.2f : 0.2f + 0.1f * static_cast<float>(k);
+    }
+    for (int k = 1; k < 3; ++k)
+    {
+        const float y0 = 3.0f * k - 0.019f, y1 = 3.0f * k + 0.019f, zb = 0.015f - T;
+        if (fault != 3) s.Rect({-J + 0.015f, y0, zb}, {J - 0.015f, y1, zb}, nF, MAT_SEALANT, 0, nullptr);
+        s.Rect({-J + 0.015f, y0, zb}, {-J + 0.015f, y1, 0}, {-1, 0, 0}, MAT_SEALANT, 0, nullptr, 0.5f);
+        if (fault != 4) s.Rect({J - 0.015f, y0, zb}, {J - 0.015f, y1, 0}, {1, 0, 0}, MAT_SEALANT, 0, nullptr, 0.5f);
+    }
+    return s.g;
+}
+
 int SelfTest(bool preview, const fs::path& outDir)
 {
     int failures = 0;
@@ -1635,6 +1746,27 @@ int SelfTest(bool preview, const fs::path& outDir)
                 if (r.HardCategories()) r.Print();
                 check(r.HardCategories() == 0 && es.clear == 1 && es.closed == es.rays,
                       Fmt("%s (%zu/%zu jamb rays closed)", what[0], es.closed, es.rays));
+            }
+            else
+                check(r.HasHard(expect[fault]), Fmt("%-18s <- %s", expect[fault], what[fault]));
+        }
+    }
+
+    // The joints of the tower's face.
+    {
+        const char* expect[5] = {nullptr, "tower_repeat", "tower_joint", "tower_joint", "tower_joint"};
+        const char* what[5] = {"clean tower face passes", "two storeys share a seed", "no joint between storeys",
+                               "no sealant behind the joint", "no sealant on one side"};
+        for (int fault = 0; fault < 5; ++fault)
+        {
+            geo::EntranceFrame f;
+            SceneGeometry g = TowerScene(fault, f);
+            Report r;
+            const size_t joints = CheckTowerJoints(g, {f}, r);
+            if (fault == 0)
+            {
+                if (r.HardCategories()) r.Print();
+                check(r.HardCategories() == 0 && joints == 2, Fmt("%s (%zu joints)", what[0], joints));
             }
             else
                 check(r.HasHard(expect[fault]), Fmt("%-18s <- %s", expect[fault], what[fault]));

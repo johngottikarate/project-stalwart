@@ -348,11 +348,10 @@ float StreetPlan::FineGroundBlend(float x, float z) const
 }
 
 // Distance outside a snow store's footprint (negative inside): a bank is its a-b segment widened by half its width
-// (rounded ends, as the mound's tapered ends are), a corner pile a disc of half its width around a.
+// (rounded ends, as the mound's tapered ends are).
 static float SnowStoreDist(const StreetPlan::Pile& p, float x, float z)
 {
     const float R = 0.5f * p.width;
-    if (p.corner) return std::hypot(x - p.a.x, z - p.a.z) - R;
     const V3 ab = p.b - p.a;
     const float l2 = std::max(Dot(ab, ab), 1e-8f);
     const float t = Clamp(((x - p.a.x) * ab.x + (z - p.a.z) * ab.z) / l2, 0.0f, 1.0f);
@@ -373,7 +372,7 @@ bool StreetPlan::NeedsSnowGround(const Area& cell) const
     // The cell's nearest point to each store's centre line; a margin of one fine cell keeps the mask's support inside.
     for (const Pile& p : snow)
     {
-        const V3 a = p.a, b = p.corner ? p.a : p.b;
+        const V3 a = p.a, b = p.b;
         const float reach = 0.5f * p.width + kSnowSkirtReach + kSnowFineCell;
         // A cell well under the store (every corner 0.3 m inside its footprint) has mask 1 throughout and is hidden:
         // it stays coarse.
@@ -951,20 +950,8 @@ void FinishStreetPlan(const Config& cfg, const std::vector<BlockInfo>& blocks, c
         if (P.porch.valid) g.push_back({P.porch.door.x - x0 - 4.2f, P.porch.door.x - x0 + 4.2f});
         bank("bank_front_lawn", {x0, 0, zc}, {x1, 0, zc}, 0.8f, 0.22f, 0.32f, g);
     }
-    // 4. Corner piles where the plough turns: the mouth corners and the turning area's free corners.
-    auto pile = [&](const std::string& n, V3 c, float r, float h) {
-        StreetPlan::Pile p;
-        p.name = n;
-        p.a = p.b = c;
-        p.width = 2.0f * r;
-        p.height = h;
-        p.corner = true;
-        P.snow.push_back(p);
-    };
+    // 4. Ridges where the plough turns: the mouth corners and the turning area's free corners.
     {
-        const float3 nw = cfg.Vec3(S, "pile_ta_nw", {1.7f, 1.25f, 1.6f});   // inset x, height, inset z
-        pile("pile_turning_nw", {ta.area.x0 + nw.x, 0, ta.area.z1 - nw.z}, 1.5f, nw.y);
-        pile("pile_turning_sw", {ta.area.x0 + 1.6f, 0, ta.area.z0 + 1.5f}, 1.4f, 1.05f);
         // Mouth corners (lawn side of the fillets, clear of the sidewalk): what the blade pushed off the drive as it turned,
         // a wide low ridge along the drive, not a heap (a dome of 1.6 m read as a boulder).
         auto ridge = [&](const std::string& n, V3 end, float len, float width, float h) {
@@ -979,6 +966,9 @@ void FinishStreetPlan(const Config& cfg, const std::vector<BlockInfo>& blocks, c
         };
         ridge("pile_mouth_s", {fS.c.x + 0.85f, 0, fS.c.z + 3.6f}, 4.2f, 2.0f, 0.42f);
         ridge("pile_mouth_n", {fN.c.x + 0.85f, 0, fN.c.z - 2.4f}, 4.0f, 1.9f, 0.36f);
+        // Against the turning area's west corners, lying along its edges.
+        ridge("pile_turning_nw", {ta.area.x0 + 4.2f, 0, ta.area.z1 - 1.3f}, 3.0f, 2.2f, 0.8f);
+        ridge("pile_turning_sw", {ta.area.x0 + 4.0f, 0, ta.area.z0 + 1.25f}, 2.8f, 2.1f, 0.65f);
     }
 
     // ---- puddles in settled asphalt and asphalt repairs (block-local x, out)

@@ -12,6 +12,10 @@
 //   chip          a bare nosing loses at most 45 mm of arris, and loses more on the walked line than 0.3 m from the
 //                 ends on average (the cause, not a uniform bevel).
 //   angle_proud   on the walked line the concrete behind an angle's horizontal leg is worn below the steel's top.
+//   ledge_cap     a snow cap (sill, rail, canopy) stays on its ledge: no vertex behind the sash's face or past the drip
+//                 edge, every open edge comes down to the ledge (none floats), a swept span is bare, faces point up or out.
+//   ledge_causes  depth on a ledge: more on a windward wall than in the lee, less higher up, over a warm window and under
+//                 a slab, nothing under full cover; no fall, no cap.
 //   deterministic two builds of the same porch are bit-identical.
 #include "geometry/block_roof.h"
 #include "shared/roof_shared.h"
@@ -38,6 +42,51 @@ void Check(bool ok, const std::string& what)
 
 // Evaluates the check before reading `why` (argument order is unspecified).
 #define CHECKW(expr, label) do { why.clear(); bool ok_ = (expr); Check(ok_, std::string(label) + why); } while (0)
+
+// A cap on its ledge. Empty string: fine. `back`, `right`, `out` are the ledge's; the mesh holds only the cap.
+std::string LedgeCapFault(const Mesh& m, const SnowLedge& l)
+{
+    if (m.indices.empty()) return "no cap";
+    std::map<std::pair<uint32_t, uint32_t>, int> edges;
+    auto P = [&](uint32_t i) { const auto& p = m.vertices[i].pos; return V3{p.x, p.y, p.z} - l.back; };
+    for (size_t t = 0; t + 2 < m.indices.size(); t += 3)
+    {
+        const uint32_t v[3] = {m.indices[t], m.indices[t + 1], m.indices[t + 2]};
+        const V3 n = Cross(P(v[1]) - P(v[0]), P(v[2]) - P(v[0]));
+        for (int k = 0; k < 3; ++k)
+        {
+            const auto& vn = m.vertices[v[k]].normal;
+            if (Dot(n, V3{vn.x, vn.y, vn.z}) < 0) return "a triangle faces into the snow";
+            ++edges[{std::min(v[k], v[(k + 1) % 3]), std::max(v[k], v[(k + 1) % 3])}];
+        }
+    }
+    for (uint32_t i = 0; i < m.vertices.size(); ++i)
+    {
+        const V3 p = P(i);
+        const float u = Dot(p, l.right), v = Dot(p, l.out);
+        if (v < -1e-4f) return "it pierces the sash";
+        if (v > l.depth + l.over + 1e-4f || u < -1e-4f || u > l.width + 1e-4f) return "it hangs past the ledge";
+        if (p.y < (v > l.depth - 1e-4f ? -l.over : 0.0f)) return "it sinks into the ledge";
+        if (l.gap1 > l.gap0 && u > l.gap0 + 0.01f && u < l.gap1 - 0.01f && p.y > 0.004f) return "snow in the swept span";
+    }
+    for (const auto& [e, n] : edges)
+    {
+        if (n != 1) continue;
+        const V3 a = P(e.first), c = P(e.second);
+        const bool atWall = !l.openBack && Dot(a, l.out) < 1e-3f && Dot(c, l.out) < 1e-3f;
+        if (!atWall && std::max(a.y, c.y) > 0.004f) return "an open edge floats";
+    }
+    return "";
+}
+
+using LedgeFn = std::function<float(float, float, float, float, float)>;
+bool LedgeCausesOk(const LedgeFn& d)
+{
+    const float base = d(0.7f, 0.3f, 0, 0, 0.35f);
+    return base > 0.05f && d(-0.7f, 0.3f, 0, 0, 0.35f) < 0.5f * base && d(0.7f, 0.9f, 0, 0, 0.35f) < base &&
+           d(0.7f, 0.3f, 0, 0.5f, 0.35f) < 0.6f * base && d(0.7f, 0.3f, 0.5f, 0, 0.35f) < 0.6f * base &&
+           d(0.7f, 0.3f, 1, 0, 0.35f) == 0.0f && d(0.7f, 0.3f, 0, 0, 0) == 0.0f;
+}
 
 // Snow from its causes: each cause moves depth the way it should and nothing else does. A depth function whose
 // open-ground value is not 1, that a cause moves the wrong way, or that goes negative fails; cover must rise with depth
@@ -581,6 +630,65 @@ int main()
         for (float d = 0.0f; d < 0.1f; d += 0.002f)
             mono = mono && SnowCoverFromDepth(d + 0.002f, 0.5f) >= SnowCoverFromDepth(d, 0.5f);
         Check(mono, "snow cover: not 0 on bare roof, 1 under deep snow, and monotone in depth");
+    }
+
+    // ---- snow caps on ledges
+    {
+        SnowLedge sill;
+        sill.back = {2.0f, 5.0f, 1.0f};
+        sill.right = {0.6f, 0, 0.8f};
+        sill.out = {0.8f, 0, -0.6f};
+        sill.width = 1.5f;
+        sill.depth = 0.184f;
+        sill.settled = 0.12f;
+        sill.over = 0.014f;
+        SnowLedge broken = sill, rail = sill, canopy = sill, farSill = sill, farRail;
+        broken.gap0 = 0.85f, broken.gap1 = 1.4f;
+        rail.depth = 0.072f, rail.width = 2.7f, rail.openBack = true, rail.over = 0.0f;
+        canopy.depth = 1.5f, canopy.width = 2.8f, canopy.settled = 0.157f, canopy.over = 0.0f, canopy.wander = 0.05f;
+        farSill.coarse = true;
+        farRail = rail, farRail.coarse = true;
+        const std::pair<const char*, const SnowLedge*> cases[] = {{"sill", &sill}, {"broken sill", &broken}, {"rail", &rail},
+                                                                  {"canopy", &canopy}, {"far sill", &farSill}, {"far rail", &farRail}};
+        for (const auto& [name, l] : cases)
+            for (int k = 0; k < 40; ++k)
+            {
+                SnowLedge s = *l;
+                s.seed = (static_cast<float>(k) + 0.5f) / 40.0f;
+                Mesh m;
+                MeshBuilder mb(m);
+                const size_t n = BuildLedgeCap(mb, s);
+                const std::string f = LedgeCapFault(m, s);
+                if (k == 0) std::printf("  ledge cap, %s: %zu triangles\n", name, n);
+                if (!f.empty() || k == 0) Check(f.empty(), std::string("ledge cap, ") + name + ": " + f);
+                if (k != 0) continue;
+                Mesh up = m, in = m;
+                for (auto& v : up.vertices) v.pos.y += 0.01f;
+                for (auto& v : in.vertices) v.pos.x -= 0.02f * s.out.x, v.pos.z -= 0.02f * s.out.z;
+                Check(!LedgeCapFault(up, s).empty(), std::string("selftest ledge cap: a lifted cap passed, ") + name);
+                Check(!LedgeCapFault(in, s).empty(), std::string("selftest ledge cap: a cap pushed into the sash passed, ") + name);
+            }
+        {
+            Mesh m;
+            MeshBuilder mb(m);
+            BuildLedgeCap(mb, sill);
+            Check(!LedgeCapFault(m, broken).empty(), "selftest ledge cap: a whole cap passed as a broken one");
+            float top = 0;
+            for (const auto& v : m.vertices) top = std::max(top, v.pos.y - sill.back.y);
+            std::printf("  ledge cap: %.0f mm crown on a 184 mm sill under 120 mm of fall\n", top * 1000.0f);
+            Check(top > 0.08f && top < 0.12f, "ledge cap: 12 cm of fall does not leave a crown of 8 to 12 cm");
+            Mesh none;
+            MeshBuilder nb(none);
+            SnowLedge noFall = sill;
+            noFall.settled = 0.0f;
+            Check(BuildLedgeCap(nb, noFall) == 0 && none.vertices.empty(), "ledge cap: a cap without snow");
+        }
+        Check(LedgeCausesOk([](float f, float h, float c, float m, float s) { return LedgeSnowDepth(f, h, c, m, s, 1.0f); }) &&
+                  LedgeCausesOk([](float f, float h, float c, float m, float s) { return LedgeSnowDepth(f, h, c, m, s, 0.0f); }), "ledge causes: the depth does not follow them");
+        Check(!LedgeCausesOk([](float f, float h, float c, float m, float s) { return LedgeSnowDepth(-f, h, c, m, s); }),
+              "selftest ledge causes: a backwards wind passed");
+        Check(!LedgeCausesOk([](float f, float h, float c, float, float s) { return LedgeSnowDepth(f, h, c, 0, s); }),
+              "selftest ledge causes: no melt passed");
     }
 
     // ---- determinism

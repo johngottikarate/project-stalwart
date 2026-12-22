@@ -118,6 +118,7 @@ public:
         }
         entranceI_ = cfg.Num(sec, "entrance_light_intensity", 2.5f);
         stairI_ = cfg.Num(sec, "stair_light_intensity", 0.9f);
+        snow_ = cfg.Num("weather", "snow", 0.0f);
         nb_ = sections_ * bps_;
         L_ = static_cast<float>(nb_) * W_;
         Htop_ = plinth_ + static_cast<float>(floors_) * fh_;
@@ -307,6 +308,7 @@ private:
     // that butts against the reveal or a neighbouring member is never seen, so joinery keeps only its open edges.
     enum : uint32_t { SIDE_L = 1, SIDE_R = 2, SIDE_B = 4, SIDE_T = 8, SIDE_ALL = 15,
                     SIDE_IN = 16 };   // the face toward the room: only modelled rooms ever show it
+    float snow_ = 0.0f;      // [weather] snow
     float barCell_ = 1.6f;   // Bar's largest AO cell (m); a balcony door's bars run from the floor's dark corner, so finer
     void Bar(const Wall& w, float u0, float v0, float u1, float v1, float d0, float d1, uint32_t keep = SIDE_ALL)
     {
@@ -891,6 +893,35 @@ private:
         bnd.push_back(Ttop);
         UVRect door{cu - entrance::kHalfWidth, entrance::kSill, cu + entrance::kHalfWidth, entrance::kHead};
         const float leafD = entrance::kLeafD;
+        // One storey of the tower: a cast box of the facade's series (MAT_PANEL, its own crop, no crack twice) with half an
+        // open joint at every neighbour. The joint runs round the corners, 1.5 cm deep, to the sealant below.
+        auto towerPanel = [&](size_t i, const UVRect& hole) {
+            const float j = sw_ * 0.5f, v0 = bnd[i] + (i > 0 ? j : 0.0f), v1 = bnd[i + 1] - (i + 2 < bnd.size() ? j : 0.0f);
+            b_.Rect(At(w, tu0, v0, -P), At(w, tu1, v1, -P), w.N, {{At(w, hole.u0, hole.v0, -P), At(w, hole.u1, hole.v1, -P)}});
+            auto lips = [&](float ua, float ub, float da, float db) {
+                if (i > 0) b_.Rect(At(w, ua, v0, da), At(w, ub, v0, db), -kUp);
+                if (i + 2 < bnd.size()) b_.Rect(At(w, ua, v1, da), At(w, ub, v1, db), kUp);
+            };
+            lips(tu0, tu1, -P, kSealDepth - P);
+            // The two sides are the same casting: the front's seed (its tone), and a panel map of their own for the scan.
+            const PanelMap* front = b_.panel;
+            for (int side = 0; side < 2; ++side)
+            {
+                const float u = side ? tu1 : tu0, in = side ? tu1 - kSealDepth : tu0 + kSealDepth;
+                PanelMap sm;
+                sm.origin = At(w, u, bnd[i], side ? -P : 0.0f);
+                sm.right = side ? -w.N : w.N;   // left to right as seen from outside
+                sm.up = kUp;
+                sm.normal = side ? w.R : -w.R;
+                sm.w = P;
+                sm.h = bnd[i + 1] - bnd[i];
+                sm.wx0 = sm.wy0 = sm.wx1 = sm.wy1 = 0;
+                b_.panel = &sm;
+                b_.Rect(At(w, u, v0, -P), At(w, u, v1, 0), sm.normal);
+                lips(std::min(u, in), std::max(u, in), kSealDepth - P, 0.0f);
+            }
+            b_.panel = front;
+        };
 
         for (size_t i = 0; i + 1 < bnd.size(); ++i)
         {
@@ -900,8 +931,8 @@ private:
             {
                 PanelMap pm;
                 BeginPanel(pm, w, u0, sv0, W_, sv1 - sv0, &door, key, -P);
+                towerPanel(i, door);
                 b_.material = MAT_CONCRETE;
-                b_.Rect(At(w, tu0, sv0, -P), At(w, tu1, sv1, -P), w.N, {{At(w, door.u0, door.v0, -P), At(w, door.u1, door.v1, -P)}});
                 Reveal(w, door, -P, leafD);
                 EntranceDoor(w, door, leafD, key);
                 ResetState();
@@ -920,6 +951,20 @@ private:
                 b_.material = MAT_CONCRETE;
                 b_.seed = H(tkey, 6);
                 b_.Box(At(w, cu - canHalf, canUnder, -P - canOut), At(w, cu + canHalf, canTop, -P), FaceBitOf(-w.N) | F_NY);
+                {   // the snow lying on it
+                    SnowLedge cap;
+                    cap.back = At(w, cu - canHalf, canTop, -P);
+                    cap.right = w.R;
+                    cap.out = w.N;
+                    cap.width = 2.0f * canHalf;
+                    cap.depth = canOut;
+                    const V3 n = b_.xf.Dir(w.N);
+                    cap.settled = LedgeSnowDepth(-(n.x * SCENE_WIND_TO_X + n.z * SCENE_WIND_TO_Z), 0.0f, 0.0f, 0.0f, snow_);
+                    cap.coarse = !isMain_;
+                    cap.wander = 0.05f;
+                    cap.seed = H(tkey, 7);
+                    BuildLedgeCap(b_, cap);
+                }
                 b_.flags = VF_NO_SNOW;
                 b_.Rect(At(w, cu - canHalf, canUnder, -P - canOut), At(w, cu + canHalf, canUnder, -P), -kUp);
                 b_.material = MAT_LAMP;
@@ -943,8 +988,8 @@ private:
             UVRect win{cu - 0.6f, wv0, cu + 0.6f, wv0 + 1.2f};
             PanelMap pm;
             BeginPanel(pm, w, u0, sv0, W_, sv1 - sv0, &win, key, -P);
+            towerPanel(i, win);
             b_.material = MAT_CONCRETE;
-            b_.Rect(At(w, tu0, sv0, -P), At(w, tu1, sv1, -P), w.N, {{At(w, win.u0, win.v0, -P), At(w, win.u1, win.v1, -P)}});
             Reveal(w, win, -P, -P + 0.2f);
             Sill(w, win, -P);
             // Stairwell joinery, of the flats' profiles: a box, a mullion and two plain sashes with no fortochka, the odd
@@ -987,11 +1032,13 @@ private:
         RecordSolid(At(w, tu0, 0, -P), At(w, tu1, Ttop + 0.05f, 0));
         RecordSolid(At(w, cu - 1.25f, 0, -P - 1.7f), At(w, cu + 1.25f, 0.45f, -P));
         RecordSolid(At(w, cu - canHalf, 2.5f, -P - canOut), At(w, cu + canHalf, canTop, -P));
-        // Tower sides and flashing cap.
-        b_.material = MAT_CONCRETE;
-        b_.seed = H(tkey, 8);
-        b_.Rect(At(w, tu0, 0, -P), At(w, tu0, Ttop, 0), -w.R);
-        b_.Rect(At(w, tu1, 0, -P), At(w, tu1, Ttop, 0), w.R);
+        // The sealant at the back of the tower's joints, on the front and both sides.
+        b_.material = MAT_SEALANT;
+        b_.seed = H(tkey, 11);
+        for (size_t i = 1; i + 1 < bnd.size(); ++i)
+            b_.Box(At(w, tu0 + kSealDepth, bnd[i] - sw_ * 0.75f, kSealDepth - P), At(w, tu1 - kSealDepth, bnd[i] + sw_ * 0.75f, 0),
+                   FaceBitOf(-w.N) | F_PY | F_NY);
+        // The flashing cap.
         b_.material = MAT_RUST_METAL;
         b_.Box(At(w, tu0 - 0.03f, Ttop, -P - 0.04f), At(w, tu1 + 0.03f, Ttop + 0.05f, -0.05f), FaceBitOf(-w.N));
         ResetState();
