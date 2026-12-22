@@ -1012,3 +1012,21 @@ bias`, and it is gone for the ground: every `VF_GROUND` pixel now reads its dept
   asphalt and barely show. r6 smooths snow_03's trampled marks on shovelled paving, and snow_02's narrow cracks stay as faint
   relief within a few metres. The heating rim still uses the raw scan height, so its islands repeat every 2 m along the line.
 - **Task log line:** 2026-12-21, claude-3, ground snow from its causes: baked depth map, heating mains, desire lines, no 2 m tile.
+
+## Wall panels: no scan shown twice, foot wear on every storey (claude-2, 2026-12-21, branch `shading/panel-repeat`)
+
+**Fault 1, a repeat inside one panel.** The concrete skin scan is 2.2 m wide and a panel is 3.0 x 2.8 m, so the panel in the hero view carried the same bolt holes and the same crack left and right of its window. Two crops of the scan now lie in a checkerboard over each panel (`PanelSecondCrop`, `weathering.hlsli`): one scan width sideways or up always lands on the other crop. The seam wanders by up to 10 cm, is 24 cm wide, and the scan's own relief decides which crop shows there, so a crack ends at a ridge and two cracks never show through each other. Outside the seam the shader still reads each scan once.
+
+**Fault 2, wear at the foot of the ground floor only.** Splash and frost wear a panel most at its foot. The code measured that foot from the street, so no upper storey had it. It now uses the height inside the panel.
+
+**Verification.** `albedotest` steps over a 3.0 x 2.8 m panel every 5 cm, at three seam positions, and fails if one scan width lands on the same crop. run_tests 27/27 on the anti-aliasing base. Pictures: `review/shading/panel-repeat/` (`old_` before, `new_` fault 1 fixed, `foot_` both fixed).
+
+**GPU cost**, RTX 5070, 1600x900: hero_closeup +0.12 ms (noise 0.14, but higher in all three rounds, so probably real), entrance_approach +0.02 ms (within noise). Measured for fault 1's fix; fault 2's changes one input and was not timed.
+
+**Limits.** In `foot_wall2m` a vertical crack jumps sideways by about 30 pixels near the middle; I take it for the seam and did not hide it further. Only walls on the cast-panel path have it (`set == TEXSET_PRECONCRETE && !band` in `ShadePanelScan`); bands such as the plinth keep one crop.
+
+### Ingenuity (wall panels)
+
+- **Reuse:** `PanelSecondCrop` is one function for the shader and the test, so the test checks the layout that is drawn.
+- **Shortcut:** avoided a wider scan or a rotated copy. A rotated cast panel would show formwork marks lying on their side.
+- **How did they:** texture bombing and hex tiling blend several random crops everywhere and pay for them in every pixel. A panel has known edges, so two crops and one seam are enough.
