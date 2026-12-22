@@ -466,8 +466,29 @@ do not change. Empty lists must give a byte-identical bake; weights that do not 
 straight segments; cloth does not move in the wind; a shirt has no buttons, placket or cuffs, and is one layer; every
 sheet is ironed flat between its folds, with no creases from wringing; the rug's guls are cleaner than a real worn rug's.
 
+## White specks: a lamp behind the face (2026-12-22, claude-2, branch `specular/lamp-horizon`)
+
+Single white pixels on the sides of the stairwell window's middle bar (view in the test config only: 1.75 m in front of
+`entrance_2`, looking up at the window). They came from the direct highlight of a lamp and stayed on the same texels.
+
+- **Cause.** The stair lamp stands 0.25 m behind the glazing, on the axis of the bar, so its centre is about 3 cm
+  *behind* the bar's side face. `LightBRDF` tests only the normal-mapped normal; bumps that lean 3 cm toward the lamp got
+  its full highlight. Ruled out one at a time on the same crop: sun shadow, wet film, paint gloss, view angle.
+- **Fix.** `LampAboveHorizon` (`lighting.hlsli`) scales a lamp's falloff by the share of its sphere above the face's own
+  plane; a lamp wholly behind is skipped by the loop's existing range test. Cloth is lit from either side, as before.
+  The first try used `LIGHT_SOURCE_RADIUS` (0.18 m) and cured nothing: at 3 cm that sphere is still 42 % visible.
+- **Checked.** Specks gone. Ten review views before and after: at most 0.30 % of pixels differ by more than 4/255, all
+  slightly darker. `spectest` +7 checks. Cost at 1600x900: street_overview +0.21 ms (noise 0.35), street_entry +0.14 ms
+  (noise 0.24); it was slower in every comparison, so treat about 0.15 to 0.2 ms as real.
+- **Not checked.** Whether this also explains the flecks seen in 46 of 1200 captures on 2026-12-21. `MirrorLights` and the
+  fog keep their own light loops and were not changed.
+
 ## Ingenuity
 
+- **Lamp horizon (2026-12-22).** Reuse: one height above the face's plane decides the highlight, the diffuse light and
+  whether the lamp is worth shading at all, for every surface and lamp. Shortcut: the visible share is linear in height, not
+  the exact cap of a sphere; it shows only within one lamp radius of the horizon, 2 to 10 cm. How did they: the usual cure
+  is a horizon test per normal-map texel; the flat face's plane is enough here, because the lamp was behind the whole face.
 - **Rain film (2026-12-21).** Reuse: one share drives roughness, f0 and normal, for walls, cars, asphalt and glaze alike, and the
   damp ring uses it too. Shortcut: one coat lobe stands for glaze and film together, so a half-glazed wet tile shows one
   averaged highlight instead of a sharp and a broad one; it breaks on chipped wet tiles seen close to a lamp. How did they:

@@ -10,6 +10,7 @@
 //   bench_count    benches near entrances (default 3)
 //   garage_count   lock-up garages in the row along the far -Z courtyard edge (default 8)
 //   prop_seed      per-object variation (default tree_seed + 1000)
+#include "geometry/street_snow.h"
 #include "geometry/scenery_parts.h"
 #include "shared/light_desc.h"
 #include <algorithm>
@@ -235,9 +236,18 @@ void BuildPlayground(Ctx& cx, V3 c)
     cx.Reset();
     b.material = MAT_DIRT;
     b.seed = cx.H(300);
+    const size_t patch0 = b.mesh().vertices.size();
     b.Box({c.x - 5.0f, -0.02f, c.z - 4.0f}, {c.x + 5.0f, 0.03f, c.z + 4.0f}, F_NY);
     b.Box({c.x - 3.5f, -0.02f, c.z + 4.0f}, {c.x + 1.2f, 0.022f, c.z + 4.6f}, F_NY | F_NZ);
     b.Box({c.x + 5.0f, -0.02f, c.z - 2.5f}, {c.x + 5.5f, 0.022f, c.z + 0.8f}, F_NY | F_NX);
+    // The patch's 3 cm sides are ground steps: under deeper snow they are buried, not a black line round the playground.
+    for (size_t i = patch0; i < b.mesh().vertices.size(); ++i)
+    {
+        Vertex& v = b.mesh().vertices[i];
+        if (v.normal.y > 0.5f) continue;
+        v.panelSize = {kGroundStepFace, 0.0f};
+        v.panelPos = {0.0f, std::max(0.0f, v.pos.y - cx.site.groundY)};
+    }
     cx.occupied.push_back({c.x - 5.6f, c.z - 4.2f, c.x + 5.6f, c.z + 4.8f});
 
     b.material = MAT_RUST_METAL;
@@ -602,7 +612,9 @@ void BuildFence(Ctx& cx, const std::vector<V3>& posts, uint64_t key)
 }
 
 // ---------------------------------------------------------------------------------------------
-// Low lumpy mound (polar heightfield), rim just below the ground.
+// Low earth mound: a smooth polar heightfield that runs out tangent to the ground. Every vertex stays under 45 degrees
+// and within kMoundMax of the ground, so the ground snow's bake takes all of it (street_snow.cpp IsGroundVertex) and the
+// yard's one sheet of snow runs over it.
 // ---------------------------------------------------------------------------------------------
 void BuildMound(Ctx& cx, V3 c, float rx, float rz, float h, uint64_t key)
 {
@@ -610,24 +622,57 @@ void BuildMound(Ctx& cx, V3 c, float rx, float rz, float h, uint64_t key)
     cx.Reset();
     b.material = MAT_DIRT;
     b.seed = cx.H(700, key);
-    const int S = 12, R = 4;
-    float rot = cx.H(701, key) * 2.0f * kPi;
-    auto Pt = [&](int ring, int sec) -> V3 {
-        int s = sec % S;
-        float a = rot + 2.0f * kPi * static_cast<float>(s) / static_cast<float>(S);
-        float rr = static_cast<float>(ring) / static_cast<float>(R);
-        float jitter = 0.8f + 0.4f * cx.H(702, key, static_cast<uint64_t>(s));
-        float hj = 0.75f + 0.5f * cx.H(703, key, static_cast<uint64_t>(ring * 31 + s));
-        float y = ring == R ? -0.03f : h * (1.0f - rr * rr) * (ring == 0 ? 1.0f : hj);
-        return c + V3{std::cos(a) * rx * rr * jitter, y, std::sin(a) * rz * rr * jitter};
+    constexpr int S = 60, R = 14;
+    float phase[6];
+    for (int i = 0; i < 6; ++i) phase[i] = 2.0f * kPi * cx.H(701, key, static_cast<uint64_t>(i));
+    auto Ground = [&](float x, float z) { return cx.site.groundAt ? cx.site.groundAt(x, z) : c.y; };
+    // Height over the ground at plan offset (dx, dz): a dome with a lobed outline and a shallow metre-scale unevenness.
+    auto Rise = [&](float dx, float dz) {
+        // The top lies off centre, so one side is long and low; two slide tracks run down that side.
+        const float off = 0.28f * std::max(0.0f, 1.0f - (dx * dx) / (rx * rx) - (dz * dz) / (rz * rz));
+        const float ex = dx / rx - off * std::cos(phase[4]), ez = dz / rz - off * std::sin(phase[4]), ang = std::atan2(ez, ex);
+        const float lobe = 0.86f + 0.08f * std::cos(2.0f * ang + phase[0]) + 0.05f * std::cos(3.0f * ang + phase[1]);
+        const float q = std::max(0.0f, 1.0f - (ex * ex + ez * ez) / (lobe * lobe));
+        const float uneven = 1.0f + 0.10f * std::sin(2.9f * dx + 1.3f * dz + phase[2]) + 0.07f * std::sin(-2.1f * dx + 4.3f * dz + phase[3]);
+        const float dome = q * q * uneven, over = std::max(0.0f, dome - 0.62f);
+        const float worn = dome - over * over / (over + 0.25f);   // the top trodden flat
+        float slide = 0.0f;
+        for (float turn : {-0.35f, 0.45f})
+        {
+            const float ca = std::cos(phase[4] + kPi + turn), sa = std::sin(phase[4] + kPi + turn);
+            const float run = ex * ca + ez * sa, side = (ex * sa - ez * ca) * 0.5f * (rx + rz) / 0.17f;
+            const float in = Clamp((run - 0.1f) / 0.2f, 0.0f, 1.0f) * Clamp((0.95f - run) / 0.3f, 0.0f, 1.0f);
+            slide = std::max(slide, in * std::exp(-side * side));
+        }
+        return h * worn * (1.0f - 0.35f * slide);
     };
+    auto At = [&](float dx, float dz) { return V3{c.x + dx, Ground(c.x + dx, c.z + dz) - 0.01f + Rise(dx, dz), c.z + dz}; };
+    std::vector<V3> pos;
+    std::vector<uint32_t> ids;
+    auto Vert = [&](float dx, float dz) {
+        constexpr float e = 0.02f;
+        V3 n = Normalize(Cross(At(dx, dz + e) - At(dx, dz - e), At(dx + e, dz) - At(dx - e, dz)));
+        if (n.y < 0) n = n * -1.0f;
+        const V3 T = Normalize(V3{1, 0, 0} - n * n.x), p = At(dx, dz);
+        pos.push_back(p);
+        ids.push_back(b.EmitUV(p, n, T, Cross(n, T), p.x, p.z));
+    };
+    Vert(0, 0);
+    for (int r = 1; r <= R; ++r)
+        for (int s = 0; s < S; ++s)
+        {
+            const float a = 2.0f * kPi * static_cast<float>(s) / static_cast<float>(S), rr = static_cast<float>(r) / static_cast<float>(R);
+            Vert(std::cos(a) * rx * rr, std::sin(a) * rz * rr);
+        }
+    auto Id = [&](int r, int s) { return static_cast<size_t>(r == 0 ? 0 : 1 + (r - 1) * S + s % S); };
+    auto Tri = [&](size_t i, size_t j, size_t k) { b.Tri(ids[i], ids[j], ids[k], pos[i], pos[j], pos[k], kUp); };
     for (int s = 0; s < S; ++s)
     {
-        FlatTri(b, Pt(0, 0), Pt(1, s), Pt(1, s + 1), kUp);
+        Tri(0, Id(1, s), Id(1, s + 1));
         for (int r = 1; r < R; ++r)
         {
-            FlatTri(b, Pt(r, s), Pt(r + 1, s), Pt(r + 1, s + 1), kUp);
-            FlatTri(b, Pt(r, s), Pt(r + 1, s + 1), Pt(r, s + 1), kUp);
+            Tri(Id(r, s), Id(r + 1, s), Id(r + 1, s + 1));
+            Tri(Id(r, s), Id(r + 1, s + 1), Id(r, s + 1));
         }
     }
     cx.Reset();

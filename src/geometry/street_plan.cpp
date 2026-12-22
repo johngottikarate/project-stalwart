@@ -965,10 +965,20 @@ void FinishStreetPlan(const Config& cfg, const std::vector<BlockInfo>& blocks, c
         const float3 nw = cfg.Vec3(S, "pile_ta_nw", {1.7f, 1.25f, 1.6f});   // inset x, height, inset z
         pile("pile_turning_nw", {ta.area.x0 + nw.x, 0, ta.area.z1 - nw.z}, 1.5f, nw.y);
         pile("pile_turning_sw", {ta.area.x0 + 1.6f, 0, ta.area.z0 + 1.5f}, 1.4f, 1.05f);
-        // Mouth corners (lawn side of the fillets, clear of the sidewalk).
-        pile("pile_mouth_s", {fS.c.x + 0.85f, 0, fS.c.z + 3.6f}, 0.8f, 0.85f);
-        pile("pile_mouth_n", {fN.c.x + 0.85f, 0, fN.c.z - 2.4f}, 0.75f, 0.7f);
-        pile("pile_strip_s", {0.5f * (P.sidewalks[4].rect.x1 + street.area.x0 - 0.15f), 0, fS.c.z - 2.4f}, 0.8f, 1.0f);
+        // Mouth corners (lawn side of the fillets, clear of the sidewalk): what the blade pushed off the drive as it turned,
+        // a wide low ridge along the drive, not a heap (a dome of 1.6 m read as a boulder).
+        auto ridge = [&](const std::string& n, V3 end, float len, float width, float h) {
+            StreetPlan::Pile p;
+            p.name = n;
+            p.a = end - V3{len, 0, 0};
+            p.b = end;
+            p.width = width;
+            p.height = h;
+            p.low = true;
+            P.snow.push_back(p);
+        };
+        ridge("pile_mouth_s", {fS.c.x + 0.85f, 0, fS.c.z + 3.6f}, 4.2f, 2.0f, 0.42f);
+        ridge("pile_mouth_n", {fN.c.x + 0.85f, 0, fN.c.z - 2.4f}, 4.0f, 1.9f, 0.36f);
     }
 
     // ---- puddles in settled asphalt and asphalt repairs (block-local x, out)

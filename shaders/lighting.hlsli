@@ -491,6 +491,17 @@ float3 MirrorLights(Surface s, float3 wpos, float3 V, bool indoorLights, int exc
     return c;
 }
 
+// Share of a spherical lamp above the horizon of the surface itself (its geometric normal, not the normal map): 0 when
+// the whole sphere is behind the face. Without it a bump that leans toward a lamp behind its face caught the lamp's
+// highlight, which put white specks on faces turned away (2026-12-22). height is the lamp centre's distance in front of
+// the face; radius the emitter's own, not LIGHT_SOURCE_RADIUS: that one only widens highlights, and would let the stair
+// lamp 3 cm behind a window bar's side light it.
+static const float LAMP_MIN_RADIUS = 0.02;   // m; a bare tube or bulb without a radius of its own
+float LampAboveHorizon(float height, float radius)
+{
+    return saturate(0.5 + 0.5 * height / max(radius, LAMP_MIN_RADIUS));
+}
+
 // The normal of the face of a thin cloth that looks at the light.
 float3 LitFace(float3 Ngeo, float3 toLight) { return dot(Ngeo, toLight) < 0.0 ? -Ngeo : Ngeo; }
 
@@ -518,8 +529,10 @@ float3 ShadeLit(Surface s, float3 wpos, float3 Ngeo, float3 V, float sunShadow, 
             if (s.indoor && L.indoor < 0.5) continue;  // street and stair lights stay outside
             float3 toL = L.pos - wpos;
             float d2 = dot(toL, toL);
-            float fall = LightFalloff(L, d2);          // light_desc.h: range window, sphere or legacy clamp
-            if (fall <= 0.0) continue;
+            float height = dot(Ngeo, toL);
+            float fall = LightFalloff(L, d2)          // light_desc.h: range window, sphere or legacy clamp
+                       * LampAboveHorizon(thin ? abs(height) : height, L.radius);   // cloth is lit from either side
+            if (fall <= 0.0) continue;                // out of range or behind the face
             float3 Ldir = toL * rsqrt(max(d2, 1e-8));
             float shade = LightShadeAt(L, -Ldir.x, -Ldir.y, -Ldir.z, wpos.y);
             float level = LightLevel(L);

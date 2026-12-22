@@ -275,10 +275,13 @@ float SnowBank(PixelIn pin, inout Surface s)
     float up = saturate(pin.Ng.y);
     float face = 1.0 - smoothstep(0.35, 0.65, up);                   // the plough-cut face and shovel ends
     float foot = 1.0 - smoothstep(0.03, 0.18, hAbove);               // in its own slush
-    if (SnowGroundMapOn())                                           // ... unless the ground round it lies deep
-    {
+    float drifted = 0.0;
+    if (SnowGroundMapOn())                                           // ... unless the ground round it lies deep:
+    {                                                                // then the later snow has run up against its foot
         SnowGroundTexel t = SnowGroundAt(pin.wpos.xz);
-        foot *= 1.0 - smoothstep(0.03, 0.08, t.rel * SNOW_FALL_DEPTH_M * g.snowAmount * (1.0 - t.wear));
+        float deep = smoothstep(0.03, 0.08, t.rel * SNOW_FALL_DEPTH_M * g.snowAmount * (1.0 - t.wear));
+        foot *= 1.0 - deep;
+        drifted = deep * (1.0 - smoothstep(0.05, 0.17, hAbove + 0.06 * (a.h - 0.5)));
     }
     float n = SnowNoise(pin.wpos.x * 1.3, pin.wpos.z * 1.3 + pin.wpos.y, 0x51u);
     // Worked snow (snow_03) on the face and toward the road, undisturbed snow (snow_02) on the back and the top.
@@ -307,7 +310,11 @@ float SnowBank(PixelIn pin, inout Surface s)
     float strength = lerp(1.0, 0.6, face);
     s.N = SnowTangentNormal(pin, m.n, strength);
     s.rough = saturate(m.rough * lerp(1.0, 0.75, face));
-    float wet = max(foot * 0.8, saturate(g.wetness) * 0.4);
+    s.albedo = lerp(s.albedo, saturate(a.alb * SNOW_ALB_LEDGE * float3(0.97, 0.99, 1.02)), drifted);   // the ground's own snow
+    s.N = normalize(lerp(s.N, normalize(s.N - pin.Ng + float3(0.0, 1.0, 0.0)), drifted));
+    s.occl = lerp(s.occl, 1.0, drifted);   // as deep snow on the ground: the foot's baked shade drew the mound's outline
+    grit *= 1.0 - drifted;
+    float wet = max(foot * 0.8, saturate(g.wetness) * 0.4 * (1.0 - drifted));
     s.rough = lerp(s.rough, 0.35, wet);
     s.albedo *= lerp(1.0, 0.8, foot * 0.6);
     SnowGlints(pin, s, s.N, (1.0 - grit) * (1.0 - wet));
@@ -353,11 +360,71 @@ float SnowHeightDropTile(float h, uint set, ScanFrame f, float2 uvMetres)
     return saturate(h - map.SampleLevel(sWrap, tuv, mip) + map.SampleLevel(sWrap, tuv, 16.0));
 }
 
-float SnowGround(PixelIn pin, inout Surface s, float slope)
+// Boot prints on a trodden line: xy = the slope they press into the snow, z = how deep this point is pressed (0..1). The
+// line's direction is the ridge of the map's wear (the axis along which it bends least), read once per pixel. One print
+// of 28 x 10 cm lies in every 0.24 m cell, turned out a little to the left or the right; they overlap and blur.
+float3 SnowPrints(float2 xz)
+{
+    Texture2D<float4> map = ResourceDescriptorHeap[SLOT_SNOW_GROUND];
+    uint w, h, levels;
+    map.GetDimensions(0, w, h, levels);
+    float2 texel = 1.0 / float2(w, h);
+    float2 uv = (xz - float2(g.snowMapX0, g.snowMapZ0)) * g.snowMapCellsPerM * texel;
+    float3 e = float3(1.6 * texel, 0.0);
+    #define WEAR(o) map.SampleLevel(sClamp, uv + (o), 1.0).g
+    float c = WEAR(0.0);
+    float4 n4 = float4(WEAR(e.xz), WEAR(-e.xz), WEAR(e.zy), WEAR(-e.zy));
+    float xx = n4.x + n4.y - 2.0 * c, zz = n4.z + n4.w - 2.0 * c;
+    float xz2 = 0.25 * (WEAR(e.xy) + WEAR(-e.xy) - WEAR(float2(e.x, -e.y)) - WEAR(float2(-e.x, e.y)));
+    // Across the line log(wear) bends most, and for a line of bell-shaped wear it bends alike from its middle to its edge:
+    // -w^2 * d2(log w) = dw dw - w d2w. The second derivative alone turned the prints at the edges outward.
+    float2 dw = 0.5 * float2(n4.x - n4.y, n4.z - n4.w);
+    float turn = 0.5 * atan2(2.0 * (dw.x * dw.y - c * xz2), (dw.x * dw.x - c * xx) - (dw.y * dw.y - c * zz)) + 1.5707963;
+    #undef WEAR
+    const float CELL = 0.24;
+    float2 q = xz / CELL, base = floor(q);
+    float2 slope = 0.0;
+    float press = 0.0;
+    for (int k = 0; k < 9; ++k)
+    {
+        float2 id = base + float2(k % 3 - 1, k / 3 - 1);
+        uint n = SnowHash2(uint(int(id.x)), uint(int(id.y)), 0xB007u);
+        float2 at = (id + 0.15 + 0.7 * float2(n & 255u, (n >> 8u) & 255u) / 255.0) * CELL;
+        float a = turn + ((n >> 16u) & 1u ? 0.17 : -0.17) + 0.2 * (float((n >> 17u) & 255u) / 255.0 - 0.5);
+        float2 along = float2(cos(a), sin(a)), d = xz - at;
+        float2 p = float2(dot(d, along), dot(d, float2(-along.y, along.x))) / float2(0.14, 0.05);
+        float r2 = dot(p, p);
+        float deep = saturate(1.0 - r2 * r2) * lerp(0.4, 1.0, float((n >> 25u) & 127u) / 127.0);
+        if (deep > press)
+        {
+            press = deep;
+            float2 dp = 4.0 * r2 * p / float2(0.14, 0.05) * 0.012;   // a 12 mm deep print: the depth's slope, metre per metre
+            slope = dp.x * along + dp.y * float2(-along.y, along.x);
+        }
+    }
+    return float3(clamp(slope, -1.2, 1.2), press);
+}
+
+#define KERB_TOP -8.0           // panelSize.x of a kerb stone's top: kKerbTop in the same header
+#define GROUND_STEP_FACE -7.0   // panelSize.x of a ground step's face: kGroundStepFace in src/geometry/street_snow.h
+// lift: how high the pixel stands above the ground the snow lies on (a buried step's face), 0 on the ground itself.
+float SnowGround(PixelIn pin, inout Surface s, float slope, float lift)
 {
     SnowGroundTexel t = SnowGroundAt(pin.wpos.xz);
     float fall = SNOW_FALL_DEPTH_M * g.snowAmount;
-    float depth = t.rel * fall * slope;
+    // Feet pack snow, they do not carry it off: 70-150 kg/m3 new, 370-560 compacted (shading.md, snow finish). The map's depth
+    // counts wear as removal, which is right for the plough and the shovel; on earth the snow is still there, about 0.4 of
+    // its depth, and hides the soil (a desire line read as a stroke of charcoal).
+    float packed = pin.material == MAT_DIRT ? t.wear : 0.0;
+    float left = lerp(1.0, 0.4, packed) / (1.0 - 0.9 * packed);
+    // The blade and the shovel pass beside a kerb. The 0.25 m map cannot hold a 0.15 m stone, so its top puts back what the
+    // map took off for the paving round it; each stone keeps a little more or less.
+    if (pin.panelSize.x == KERB_TOP && pin.material == MAT_CONCRETE)
+    {
+        left = lerp(0.45, 0.9, pin.seed) / (1.0 - 0.9 * t.wear);
+        t.wear *= 0.4;
+    }
+    float depth = max(t.rel * left * fall * slope - lift, 0.0);
     // Thin snow lies first in the scan's hollows (low height), then hides it from ~5 cm (roof_shared.h).
     float hG = SnowSurfaceHeight(pin);
     // Over a heating main the ground is wet before it is bare: dark, with a sheen, whatever snow is left (r3: the
@@ -397,7 +464,9 @@ float SnowGround(PixelIn pin, inout Surface s, float slope)
     float snow = saturate(want + (a.h - hG * (1.0 - deep)) * want * (1.0 - want));
     if (snow <= 0.0) return 0.0;
     // Worked (trodden, shovelled, driven) snow is snow_03, packed and greyer; untouched snow is snow_02.
-    float worked = HeightBlend(a.h, b.h, t.wear, 3.0);
+    // Trodden: the line's edge is broken by the trampled scan's own relief, not by the map's 0.25 m texels.
+    float trod = saturate(t.wear + packed * (1.0 - packed) * 3.0 * (b.h - a.h));
+    float worked = HeightBlend(a.h, b.h, trod, 3.0);
     b.alb = lerp(1.0, b.alb, 0.5);   // snow_03 at half contrast: packed snow, not soil (as SnowBank)
     a.alb = lerp(1.0, a.alb, 0.75);  // snow_02's twigs and specks, as on a bank top
     float3 alb = lerp(a.alb, b.alb, worked);
@@ -417,6 +486,14 @@ float SnowGround(PixelIn pin, inout Surface s, float slope)
     // The drift's own slope, then the scan's grain on it.
     float3 Nd = normalize(pin.Ng - float3(t.gradRel.x, 0.0, t.gradRel.y) * fall);
     float3 Ns = SnowTangentNormal(pin, nScan, lerp(1.0, 0.7, worked));
+    float grainSize = max(length(ddx(pin.wpos.xz)), length(ddy(pin.wpos.xz)));
+    float prints = smoothstep(0.15, 0.45, packed) * (1.0 - smoothstep(0.02, 0.05, grainSize));   // gone before they alias
+    [branch] if (prints > 0.0)
+    {
+        float3 boot = SnowPrints(pin.wpos.xz);
+        Ns = normalize(Ns - float3(boot.x, 0.0, boot.y) * prints);
+        s.albedo *= 1.0 + prints * (0.12 - 0.24 * boot.z) * snow;   // pressed soles are icier and dirtier than the rims
+    }
     s.N = normalize(lerp(s.N, normalize(Ns + Nd - pin.Ng), snow));
     s.occl = lerp(s.occl, lerp(saturate(s.occl * 1.15), 1.0, deep), snow);
     SnowGlints(pin, s, s.N, snow * (1.0 - slush) * lerp(1.0, 1.4, scour) * (1.0 - 0.6 * worked));
@@ -443,8 +520,22 @@ float ApplySnow(PixelIn pin, inout Surface s)
         SnowGroundSkirt(pin, s);
     if (g.snowAmount <= 0.0) return 0.0;
     float slope = smoothstep(0.55, 0.92, pin.Ng.y);
+    // A low step between two kinds of ground (scenery.cpp Skirts, the playground patch): the snow lies against it from the lower side and
+    // runs over it once deeper than the step, so there it is shaded as the snow's own level surface.
+    float lift = 0.0;
+    bool ground = (pin.flags & VF_GROUND) != 0u;
+    if (pin.panelSize.x == GROUND_STEP_FACE && (pin.material == MAT_DIRT || pin.material == MAT_ASPHALT))
+    {
+        ground = true;
+        slope = 1.0;
+        lift = pin.panelPos.y;
+        pin.Ng = float3(0.0, 1.0, 0.0);
+        pin.T = float3(1.0, 0.0, 0.0);
+        pin.B = float3(0.0, 0.0, -1.0);
+    }
     if (slope <= 0.0) return 0.0;
-    if ((pin.flags & VF_GROUND) != 0u && SnowGroundMapOn()) return SnowGround(pin, s, slope);
+    if (ground && SnowGroundMapOn()) return SnowGround(pin, s, slope, lift);   // one call: it is inlined
+    if (lift > 0.0) return 0.0;   // no map: the step stays bare, as every vertical face
     float2 xz = pin.wpos.xz;
     float want;
     float thinGrey = 0.0;   // roofs-floors hook: a scoured crust under ~4 cm is grey, the bitumen showing through

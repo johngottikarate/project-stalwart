@@ -674,7 +674,7 @@ private:
     // grid vertices, so the crack is closed exactly (no T-junctions, no overlap) whatever stands over it. Curb
     // stones dress the edge; where one is tipped, cracked or missing you see the bedding behind it, not a slot
     // under the verge. The face is soil (MAT_DIRT, sand/soil bedding behind a curb) or, under a higher asphalt
-    // edge, the asphalt course; vertical, so the shader puts no snow on it. Where the two sides swap which is
+    // edge, the asphalt course. Vertical: snow does not settle on it, but snow deeper than the step buries it. Where the two sides swap which is
     // higher along one edge, the edge splits at the crossing into two triangles facing opposite ways.
     template <class Vert>
     void Skirts(const std::vector<float>& lx, const std::vector<float>& lz, const std::vector<int8_t>& cellCls, Vert& vert,
@@ -689,7 +689,7 @@ private:
             return V3{q.x, q.y, q.z};
         };
         // One skirt vertex at p with the face's frame; `key` shares it between neighbouring edges of a run.
-        auto emit = [&](V3 p, V3 n, int cls, uint64_t key) {
+        auto emit = [&](V3 p, V3 n, int cls, uint64_t key, float above) {
             if (key != ~0ull)
             {
                 auto it = cache.find(key);
@@ -699,6 +699,9 @@ private:
             b_.material = cls == G_ASPHALT ? MAT_ASPHALT : MAT_DIRT;
             b_.seed = Hash01(seed_, static_cast<uint64_t>(std::floor(p.x / 6.0f) + 1000), static_cast<uint64_t>(std::floor(p.z / 6.0f) + 1000));
             const uint32_t id = b_.EmitUV(p, n, T, up, Dot(p, T), p.y);
+            // For the snow: a ground step's face, and how high this point is above the lower side (ApplySnow buries it).
+            b_.mesh().vertices[id].panelSize = {kGroundStepFace, 0.0f};
+            b_.mesh().vertices[id].panelPos = {0.0f, above};
             if (key != ~0ull) cache.emplace(key, id);
             return id;
         };
@@ -727,10 +730,10 @@ private:
                             bool share0, bool share1) {
                 const V3 n = aHigh ? dir : dir * -1.0f;
                 const int hc = aHigh ? ca : cb, lc = aHigh ? cb : ca;
-                const uint32_t h0 = emit(hi0, n, hc, share0 ? key(ia, ja, hc, !aHigh) : ~0ull);
-                const uint32_t l0 = emit(lo0, n, hc, share0 ? key(ia, ja, lc, !aHigh) : ~0ull);
-                const uint32_t h1 = emit(hi1, n, hc, share1 ? key(ib, jb, hc, !aHigh) : ~0ull);
-                const uint32_t l1 = emit(lo1, n, hc, share1 ? key(ib, jb, lc, !aHigh) : ~0ull);
+                const uint32_t h0 = emit(hi0, n, hc, share0 ? key(ia, ja, hc, !aHigh) : ~0ull, hi0.y - lo0.y);
+                const uint32_t l0 = emit(lo0, n, hc, share0 ? key(ia, ja, lc, !aHigh) : ~0ull, 0.0f);
+                const uint32_t h1 = emit(hi1, n, hc, share1 ? key(ib, jb, hc, !aHigh) : ~0ull, hi1.y - lo1.y);
+                const uint32_t l1 = emit(lo1, n, hc, share1 ? key(ib, jb, lc, !aHigh) : ~0ull, 0.0f);
                 tri(h0, l0, l1, n);
                 tri(h0, l1, h1, n);
                 skirtArea += 0.5f * (std::fabs(hi0.y - lo0.y) + std::fabs(hi1.y - lo1.y)) * Length(hi1 - hi0);
@@ -806,6 +809,7 @@ private:
     // `gaps` are local x intervals left for footpaths (a dropped, low curb fills them).
     void CurbRun(const BlockInfo& bl, Rng& rng, V3 la, V3 lb, V3 asphaltSide, const std::vector<std::pair<float, float>>& gaps)
     {
+        const size_t v0 = b_.mesh().vertices.size();
         const V3 along = Normalize(lb - la);
         const float len = Length(lb - la);
         const V3 wAlong = bl.xf.Dir(along), wPerp = bl.xf.Dir(asphaltSide);
@@ -887,6 +891,8 @@ private:
             Stone(c, wAlong, wPerp, {0.5f * (d.second - d.first) - 0.006f, 0.5f * (top - bottom), 0.075f}, 0, 0, 0);
             ++curbStones;
         }
+        for (size_t i = v0; i < b_.mesh().vertices.size(); ++i)
+            if (b_.mesh().vertices[i].normal.y > 0.7f) b_.mesh().vertices[i].panelSize = {kKerbTop, 0.0f};
     }
 
     float HalfPath() const { return 0.5f * p_.pathWidth; }
