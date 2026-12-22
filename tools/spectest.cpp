@@ -157,6 +157,16 @@ void CheckShader(const std::string& shader)
     const auto direct = Function(shader, "float3ShadeLit(");
     Check(Contains(point, kPointCall), "point reflection path passes LightSeenTransmit");
     Check(Contains(direct, kPointCall), "direct surface path passes LightSeenTransmit");
+    Check(Contains(direct, "floatfall=LightFalloff(L,d2)*LampAboveHorizon(thin?abs(height):height,L.radius);if(fall<=0.0)continue;"),
+          "a lamp behind the face is skipped; cloth is lit from either side");
+    Check(Contains(Function(shader, "floatLampAboveHorizon("), "returnsaturate(0.5+0.5*height/max(radius,LAMP_MIN_RADIUS));"),
+          "lighting.hlsli LampAboveHorizon is the function tested here");
+    const auto Above = [](float height, float radius) { return std::clamp(0.5f + 0.5f * height / std::max(radius, 0.02f), 0.0f, 1.0f); };
+    Near(Above(2.0f, 0.1f), 1.0f, "a lamp in front of a face lights it fully");
+    Near(Above(0.0f, 0.1f), 0.5f, "a lamp cut by the horizon lights it by half");
+    Near(Above(-0.1f, 0.1f), 0.0f, "a lamp just behind the face does not light it");
+    Near(Above(-0.03f, 0.0f), 0.0f, "the stair lamp 3 cm behind a window bar's side does not light it");
+    Near(Above(-3.0f, 0.1f), 0.0f, "a lamp far behind the face does not light it, whatever the normal map says");
     Check(Contains(point, fullIrradiance) && Contains(direct, fullIrradiance),
           "both paths pass irradiance before emitter transmission");
     Check(Contains(Function(shader, "float3MirrorLights("), "PointLightRadiance(s,L,wpos,V)"), "mirrors use the point reflection path");

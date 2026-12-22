@@ -99,3 +99,4 @@ Newest last. One line per finished task: date (CT) · account · role or track �
 - 2026-12-22 6:55 AM CT · claude-2 · tools · the GPU lock clears a marker whose program is confirmed gone; selftest covers a live writer, a drawing scene and a changed marker · `HANDOFF.md`
 - 2026-12-22 6:40 AM CT · claude-1 · geometry, shading · stairwell windows as two plain brown sashes, 16 triangles fewer · `docs/agent-reports/shading.md`
 - 2026-12-22 7:15 AM CT · claude-2 · tools · a pull request with only notes skips the hosted build; 15 selftest cases, anything unclear gets the full check · `docs/WORKFLOW.md`
+- 2026-12-22 7:30 AM CT · claude-2 · specular · white specks: a lamp behind a face no longer lights its bumps; seven new spectest checks · `docs/agent-reports/specular.md`
