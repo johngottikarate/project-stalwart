@@ -891,6 +891,14 @@ private:
         bnd.push_back(Ttop);
         UVRect door{cu - entrance::kHalfWidth, entrance::kSill, cu + entrance::kHalfWidth, entrance::kHead};
         const float leafD = entrance::kLeafD;
+        // One storey's panel of the tower: the same cast series as the facade (MAT_PANEL, its own crop, no crack twice),
+        // with half an open joint at every neighbour, 1.5 cm edges and the sealant between them, as PanelSlab and Seams.
+        auto towerPanel = [&](size_t i, const UVRect& hole) {
+            const float j = sw_ * 0.5f, v0 = bnd[i] + (i > 0 ? j : 0.0f), v1 = bnd[i + 1] - (i + 2 < bnd.size() ? j : 0.0f);
+            b_.Rect(At(w, tu0, v0, -P), At(w, tu1, v1, -P), w.N, {{At(w, hole.u0, hole.v0, -P), At(w, hole.u1, hole.v1, -P)}});
+            if (i > 0) b_.Rect(At(w, tu0, v0, -P), At(w, tu1, v0, kSealDepth - P), -kUp);
+            if (i + 2 < bnd.size()) b_.Rect(At(w, tu0, v1, -P), At(w, tu1, v1, kSealDepth - P), kUp);
+        };
 
         for (size_t i = 0; i + 1 < bnd.size(); ++i)
         {
@@ -900,8 +908,8 @@ private:
             {
                 PanelMap pm;
                 BeginPanel(pm, w, u0, sv0, W_, sv1 - sv0, &door, key, -P);
+                towerPanel(i, door);
                 b_.material = MAT_CONCRETE;
-                b_.Rect(At(w, tu0, sv0, -P), At(w, tu1, sv1, -P), w.N, {{At(w, door.u0, door.v0, -P), At(w, door.u1, door.v1, -P)}});
                 Reveal(w, door, -P, leafD);
                 EntranceDoor(w, door, leafD, key);
                 ResetState();
@@ -943,8 +951,8 @@ private:
             UVRect win{cu - 0.6f, wv0, cu + 0.6f, wv0 + 1.2f};
             PanelMap pm;
             BeginPanel(pm, w, u0, sv0, W_, sv1 - sv0, &win, key, -P);
+            towerPanel(i, win);
             b_.material = MAT_CONCRETE;
-            b_.Rect(At(w, tu0, sv0, -P), At(w, tu1, sv1, -P), w.N, {{At(w, win.u0, win.v0, -P), At(w, win.u1, win.v1, -P)}});
             Reveal(w, win, -P, -P + 0.2f);
             Sill(w, win, -P);
             // Stairwell joinery, of the flats' profiles: a box, a mullion and two plain sashes with no fortochka, the odd
@@ -987,6 +995,17 @@ private:
         RecordSolid(At(w, tu0, 0, -P), At(w, tu1, Ttop + 0.05f, 0));
         RecordSolid(At(w, cu - 1.25f, 0, -P - 1.7f), At(w, cu + 1.25f, 0.45f, -P));
         RecordSolid(At(w, cu - canHalf, 2.5f, -P - canOut), At(w, cu + canHalf, canTop, -P));
+        // The sealant at the back of the tower's joints.
+        b_.material = MAT_SEALANT;
+        b_.seed = H(tkey, 11);
+        for (size_t i = 1; i + 1 < bnd.size(); ++i)
+        {
+            const float v0 = bnd[i] - sw_ * 0.75f, v1 = bnd[i] + sw_ * 0.75f;
+            b_.Rect(At(w, tu0, v0, kSealDepth - P), At(w, tu1, v1, kSealDepth - P), w.N);
+            // The joint is open at the tower's corners: its ends face inwards, or a steep look runs out through them.
+            b_.Rect(At(w, tu0, v0, -P), At(w, tu0, v1, kSealDepth - P), w.R);
+            b_.Rect(At(w, tu1, v0, -P), At(w, tu1, v1, kSealDepth - P), -w.R);
+        }
         // Tower sides and flashing cap.
         b_.material = MAT_CONCRETE;
         b_.seed = H(tkey, 8);
