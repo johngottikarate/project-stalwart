@@ -739,6 +739,10 @@ void ApplyWetness(PixelIn pin, inout Surface s, float snow, float cavity)
     if (g.wetness <= 0.0) return;
     float up = smoothstep(0.3, 0.9, pin.Ng.y);
     float wet = g.wetness * lerp(0.25, 1.0, up) * (1.0 - snow);
+    // A door under a canopy gets no rain film: no rain reaches it (rain shelter, shader_shared.h, Vertex.panelPos.y).
+    // A lamp then shows only in the enamel's own broad lobe.
+    if (pin.material == MAT_PAINTED_METAL && pin.panelSize.x == 0.0 && pin.panelSize.y == 0.0)
+        wet *= 1.0 - saturate(pin.panelPos.y);
     float por = Porosity(pin.material);
     s.albedo *= lerp(1.0, 0.62, wet * por);
     s.rough = lerp(s.rough, s.rough * lerp(0.92, 0.8, up), wet * por);

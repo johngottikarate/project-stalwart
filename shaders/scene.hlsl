@@ -176,6 +176,14 @@ float4 PSMain(VSOut i) : SV_Target
         ShadePvcScan(pin, texAlb, tn, arm);     // the scan's low-frequency colour only (weathering.hlsli)
     else if (i.material == MAT_TREAD && textured)
         ShadeTreadScan(pin, uint(m.texSet), m.tileMeters, texAlb, tn, arm, treadH);
+    else if (i.material == MAT_DIRT && i.panelSize.y < -0.5 && textured)
+    {   // FINISH_POTTING_SOIL: the dirt scan over its own mean, so windowRect.rgb is the soil's mean albedo
+        float2 suv = float2(i.uv.x, -i.uv.y) / 0.8 + i.seed * 7.0;
+        texAlb = TexSetAlbedo(TEXSET_DIRT, suv) /
+                 max(TexSetMap(TEXSET_DIRT, TEXMAP_ALBEDO).SampleLevel(sWrap, suv, 16.0).rgb, 0.01);
+        tn = TexSetNormalMap(TEXSET_DIRT, suv);
+        arm = TexSetArm(TEXSET_DIRT, suv);
+    }
     else if (textured)
     {
         uint set = uint(m.texSet);
