@@ -125,6 +125,14 @@ using uint4 = DirectX::XMUINT4;
 #define FINISH_COATED_STEEL -1.0f // MAT_PAINTED_METAL: factory-coated sheet steel (dishes, air conditioners, intercoms);
                                   // panelPos = (rust exposure 0..1, age 0..1), rust from the rusty_painted_metal scan
 #define FINISH_PLASTIC      -2.0f // MAT_PAINTED_METAL: moulded or extruded plastic (cable sheaths, hoses, LNB caps)
+// A balcony door on MAT_FRAME (block_gen.cpp DoorJoinery; ShadeFrame): heights above its opening's bottom edge (m).
+#define BALCONY_DOOR_MIN_H     1.8f   // an opening this tall is a door, not a window
+#define BALCONY_DOOR_THRESHOLD 0.05f  // top of the threshold board
+#define BALCONY_DOOR_FOOT      0.16f  // top of the bottom rail, foot of the cladding boards
+#define BALCONY_DOOR_RAIL      0.627f // foot of the middle rail, top of the boards
+#define BALCONY_DOOR_BOARDS    6      // upright cladding boards
+#define BALCONY_DOOR_BOARDS_IN 0.113f // the boards' outer edges, in from the opening's sides
+#define BALCONY_DOOR_HANDLE_IN 0.079f // handle's centre line, in from the opening's right edge
 #define FINISH_POTTING_SOIL -1.0f // MAT_DIRT: dry potting soil on the dirt scan (set 19); windowRect.rgb = mean albedo
 #define VF_ALBEDO_OVERRIDE 512u // windowRect.rgb = linear albedo replacing the material tint; windowRect.a = roughness (0 = material's)
 #define VF_INDOOR       1024u // surface inside a modelled interior: no sky ambient, no sun, no snow or wetness
