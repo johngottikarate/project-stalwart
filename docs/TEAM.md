@@ -91,3 +91,4 @@ Newest last. One line per finished task: date (CT) · account · role or track �
 - 2026-12-21 8:58 PM CT · claude-1 · specular · rain film mixed by its share of the coat, so damp surfaces no longer sparkle; landed by claude-2 · `docs/agent-reports/specular.md`
 - 2026-12-21 9:10 PM CT · claude-2 · engine · depth-only draws read each position once from a compact list; six views byte-identical · `docs/agent-reports/engine.md`
 - 2026-12-21 9:18 PM CT · claude-2 · scenery · trees: scanned bark without a seam, round trunks with furrow relief and root flare, smooth shoots, snow from the wind; `treetest` with eleven planted mistakes · `docs/agent-reports/scenery.md`
+- 2026-12-21 9:30 PM CT · claude-2 · specular, geometry · washing, lines, pegs and rugs as real cloth; sun shadow shards on curved cloth traced and fixed; +29,952 triangles after a cut that does not show · `docs/agent-reports/specular.md`

@@ -353,13 +353,6 @@ Both within noise, and the noise is larger than the budget, so this shows no sig
 **Left as it is.** `Surface.coat` is still max(coat, film), not their union. The 2.5 %-wide rim of a puddle still mixes by coverage.
 The canopy's underside still carries a rain film it should not have: only the doors write the rain shelter.
 
-## Ingenuity
-
-- **Rain film (2026-12-21).** Reuse: one share drives roughness, f0 and normal, for walls, cars, asphalt and glaze alike, and the
-  damp ring uses it too. Shortcut: one coat lobe stands for glaze and film together, so a half-glazed wet tile shows one
-  averaged highlight instead of a sharp and a broad one; it breaks on chipped wet tiles seen close to a lamp. How did they:
-  the disc was measured before it was touched; a lobe that falls to a fifth in half a degree could not come from the enamel.
-- **Reuse:** two shared expressions keep what you see directly and what you see in a reflection from drifting apart.
 ## Cloth: washing, lines, rugs, refuse (2026-12-21, claude-2, branch `specular/cloth`)
 
 `ShadeCloth` was the coordinator's placeholder: one pink-beige per object. Now `src/shared/cloth_shared.h` says what a
@@ -474,6 +467,10 @@ sheet is ironed flat between its folds, with no creases from wringing; the rug's
 
 ## Ingenuity
 
+- **Rain film (2026-12-21).** Reuse: one share drives roughness, f0 and normal, for walls, cars, asphalt and glaze alike, and the
+  damp ring uses it too. Shortcut: one coat lobe stands for glaze and film together, so a half-glazed wet tile shows one
+  averaged highlight instead of a sharp and a broad one; it breaks on chipped wet tiles seen close to a lamp. How did they:
+  the disc was measured before it was touched; a lobe that falls to a fifth in half a degree could not come from the enamel.
 - **Reuse:** `src/shared/cloth_shared.h` (2026-12-21) is one palette and weave function of a seed and metres:
   `ClothDyeOf` and `ClothWeave` dye the washing today and can dye the interior track's curtains, flags or upholstery,
   `ClothSeed(kind, u)` lets any generator say what its cloth is, and `ClothPegU`/`ClothFold` give the mesh its
