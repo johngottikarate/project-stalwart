@@ -893,13 +893,34 @@ private:
         bnd.push_back(Ttop);
         UVRect door{cu - entrance::kHalfWidth, entrance::kSill, cu + entrance::kHalfWidth, entrance::kHead};
         const float leafD = entrance::kLeafD;
-        // One storey's panel of the tower: the same cast series as the facade (MAT_PANEL, its own crop, no crack twice),
-        // with half an open joint at every neighbour, 1.5 cm edges and the sealant between them, as PanelSlab and Seams.
+        // One storey of the tower: a cast box of the facade's series (MAT_PANEL, its own crop, no crack twice) with half an
+        // open joint at every neighbour. The joint runs round the corners, 1.5 cm deep, to the sealant below.
         auto towerPanel = [&](size_t i, const UVRect& hole) {
             const float j = sw_ * 0.5f, v0 = bnd[i] + (i > 0 ? j : 0.0f), v1 = bnd[i + 1] - (i + 2 < bnd.size() ? j : 0.0f);
             b_.Rect(At(w, tu0, v0, -P), At(w, tu1, v1, -P), w.N, {{At(w, hole.u0, hole.v0, -P), At(w, hole.u1, hole.v1, -P)}});
-            if (i > 0) b_.Rect(At(w, tu0, v0, -P), At(w, tu1, v0, kSealDepth - P), -kUp);
-            if (i + 2 < bnd.size()) b_.Rect(At(w, tu0, v1, -P), At(w, tu1, v1, kSealDepth - P), kUp);
+            auto lips = [&](float ua, float ub, float da, float db) {
+                if (i > 0) b_.Rect(At(w, ua, v0, da), At(w, ub, v0, db), -kUp);
+                if (i + 2 < bnd.size()) b_.Rect(At(w, ua, v1, da), At(w, ub, v1, db), kUp);
+            };
+            lips(tu0, tu1, -P, kSealDepth - P);
+            // The two sides are the same casting: the front's seed (its tone), and a panel map of their own for the scan.
+            const PanelMap* front = b_.panel;
+            for (int side = 0; side < 2; ++side)
+            {
+                const float u = side ? tu1 : tu0, in = side ? tu1 - kSealDepth : tu0 + kSealDepth;
+                PanelMap sm;
+                sm.origin = At(w, u, bnd[i], side ? -P : 0.0f);
+                sm.right = side ? -w.N : w.N;   // left to right as seen from outside
+                sm.up = kUp;
+                sm.normal = side ? w.R : -w.R;
+                sm.w = P;
+                sm.h = bnd[i + 1] - bnd[i];
+                sm.wx0 = sm.wy0 = sm.wx1 = sm.wy1 = 0;
+                b_.panel = &sm;
+                b_.Rect(At(w, u, v0, -P), At(w, u, v1, 0), sm.normal);
+                lips(std::min(u, in), std::max(u, in), kSealDepth - P, 0.0f);
+            }
+            b_.panel = front;
         };
 
         for (size_t i = 0; i + 1 < bnd.size(); ++i)
@@ -1011,22 +1032,13 @@ private:
         RecordSolid(At(w, tu0, 0, -P), At(w, tu1, Ttop + 0.05f, 0));
         RecordSolid(At(w, cu - 1.25f, 0, -P - 1.7f), At(w, cu + 1.25f, 0.45f, -P));
         RecordSolid(At(w, cu - canHalf, 2.5f, -P - canOut), At(w, cu + canHalf, canTop, -P));
-        // The sealant at the back of the tower's joints.
+        // The sealant at the back of the tower's joints, on the front and both sides.
         b_.material = MAT_SEALANT;
         b_.seed = H(tkey, 11);
         for (size_t i = 1; i + 1 < bnd.size(); ++i)
-        {
-            const float v0 = bnd[i] - sw_ * 0.75f, v1 = bnd[i] + sw_ * 0.75f;
-            b_.Rect(At(w, tu0, v0, kSealDepth - P), At(w, tu1, v1, kSealDepth - P), w.N);
-            // The joint is open at the tower's corners: its ends face inwards, or a steep look runs out through them.
-            b_.Rect(At(w, tu0, v0, -P), At(w, tu0, v1, kSealDepth - P), w.R);
-            b_.Rect(At(w, tu1, v0, -P), At(w, tu1, v1, kSealDepth - P), -w.R);
-        }
-        // Tower sides and flashing cap.
-        b_.material = MAT_CONCRETE;
-        b_.seed = H(tkey, 8);
-        b_.Rect(At(w, tu0, 0, -P), At(w, tu0, Ttop, 0), -w.R);
-        b_.Rect(At(w, tu1, 0, -P), At(w, tu1, Ttop, 0), w.R);
+            b_.Box(At(w, tu0 + kSealDepth, bnd[i] - sw_ * 0.75f, kSealDepth - P), At(w, tu1 - kSealDepth, bnd[i] + sw_ * 0.75f, 0),
+                   FaceBitOf(-w.N) | F_PY | F_NY);
+        // The flashing cap.
         b_.material = MAT_RUST_METAL;
         b_.Box(At(w, tu0 - 0.03f, Ttop, -P - 0.04f), At(w, tu1 + 0.03f, Ttop + 0.05f, -0.05f), FaceBitOf(-w.N));
         ResetState();

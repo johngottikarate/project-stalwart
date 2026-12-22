@@ -297,6 +297,7 @@ float4 PSMain(VSOut i) : SV_Target
         s.indoor = (i.flags & VF_INDOOR) != 0u;
         s.bake = BakeDiffuse(i.bake, i.wpos, Ng);
         s.specAA = specAA;
+        s.slot = InPanelJoint(pin);
         MaterialSpecular(pin, s, V);   // f0, glaze, sheen, metal edge (weathering.hlsli)
         if (i.material == MAT_CLOTH)
         {

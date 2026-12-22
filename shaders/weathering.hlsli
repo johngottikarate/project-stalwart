@@ -224,6 +224,16 @@ float FacadeRoof(PixelIn pin)
 }
 
 
+// The lips of the open joint between two facade panels: a slot 2.5 cm wide and 1.5 cm deep. Nothing shadows a lamp there, so
+// the stairwell's tube, half a metre behind the wall, lit the lower lip of the tower's joints green (claude-3, 2026-12-22).
+// A lip lies behind the panel's face (extra.y, 0 on the face) and within half a joint of the panel's edge.
+bool InPanelJoint(PixelIn pin)
+{
+    if (pin.material != MAT_PANEL || (pin.flags & VF_FACADE) == 0u) return false;
+    float2 edge = min(pin.panelPos, pin.panelSize - pin.panelPos);
+    return pin.extra.y > 2e-4 && pin.extra.y < 0.0155 && min(edge.x, edge.y) < 0.0135;
+}
+
 bool BuildingCastConcrete(PixelIn pin)
 {
     if (pin.material != MAT_CONCRETE || (pin.flags & VF_INDOOR) != 0u) return false;

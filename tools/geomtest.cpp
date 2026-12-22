@@ -434,7 +434,7 @@ EntranceStats CheckEntrances(const SceneGeometry& g, const std::vector<geo::Entr
 }
 
 // The stair tower's face above every entrance: one panel per storey, each with its own seed (its own crop of the scan,
-// or every storey shows the same cracks), 2 to 3 cm apart, with sealant behind the joint and its two ends closed.
+// or every storey shows the same cracks), 2 to 3 cm apart, with sealant behind the joint on the front and both sides.
 size_t CheckTowerJoints(const SceneGeometry& g, const std::vector<geo::EntranceFrame>& frames, Report& r)
 {
     size_t joints = 0;
@@ -454,7 +454,7 @@ size_t CheckTowerJoints(const SceneGeometry& g, const std::vector<geo::EntranceF
             const Vertex& v = m.vertices[i0];
             if (v.material != MAT_PANEL && v.material != MAT_SEALANT) continue;
             const P3 at = ToP(v.pos) - o;
-            if (std::fabs(Dot(at, R)) > f.jamb + 0.01f || std::fabs(Dot(at, In)) > 0.03f) continue;
+            if (std::fabs(Dot(at, R)) > f.jamb + 0.01f || Dot(at, In) < -0.03f || Dot(at, In) > geo::entrance::kTowerOut + 0.01f) continue;
             P3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
             for (uint32_t i : {i0, i1, i2})
             {
@@ -503,15 +503,15 @@ size_t CheckTowerJoints(const SceneGeometry& g, const std::vector<geo::EntranceF
             for (const Piece& s : seals)
             {
                 if (s.lo.y > y0 || s.hi.y < y1) continue;
-                if (s.n.z < -0.99f && s.lo.z > 0.01f) width += 0.5f * (s.hi.x - s.lo.x);
-                if (s.n.x > 0.99f && std::fabs(s.lo.x + f.jamb) < 0.002f) left = true;
-                if (s.n.x < -0.99f && std::fabs(s.lo.x - f.jamb) < 0.002f) right = true;
+                if (s.n.z < -0.99f && s.lo.z > 0.01f && s.lo.z < 0.02f) width += 0.5f * (s.hi.x - s.lo.x);
+                if (s.n.x < -0.99f && std::fabs(s.lo.x + f.jamb - 0.015f) < 0.002f) left = true;
+                if (s.n.x > 0.99f && std::fabs(s.lo.x - f.jamb + 0.015f) < 0.002f) right = true;
             }
             ++joints;
-            const bool back = std::fabs(width - 2.0f * f.jamb) < 0.01f;
+            const bool back = std::fabs(width - 2.0f * (f.jamb - 0.015f)) < 0.01f;
             if (gap < 0.02f || gap > 0.03f || !back || !left || !right)
-                r.Fail("tower_joint", "%s: joint %zu, %.2f m above the sill, is %.1f cm wide, sealant %s, ends %s", name.c_str(), i,
-                       y0, gap * 100.0f, back ? "yes" : "MISSING", left && right ? "closed" : "OPEN");
+                r.Fail("tower_joint", "%s: joint %zu, %.2f m above the sill, is %.1f cm wide, sealant %s, sides %s", name.c_str(), i,
+                       y0, gap * 100.0f, back ? "yes" : "MISSING", left && right ? "sealed" : "OPEN");
         }
     }
     return joints;
@@ -1577,7 +1577,7 @@ SceneGeometry DoorScene(int fault, geo::EntranceFrame& f)
 }
 
 // Three storeys of a stair tower's face by hand: fault 0 clean, 1 two storeys share a seed, 2 no joint between them,
-// 3 no sealant behind the joint, 4 a joint open at one end.
+// 3 no sealant behind the joint, 4 no sealant on one side.
 SceneGeometry TowerScene(int fault, geo::EntranceFrame& f)
 {
     DoorScene(0, f);   // for its frame
@@ -1594,9 +1594,9 @@ SceneGeometry TowerScene(int fault, geo::EntranceFrame& f)
     for (int k = 1; k < 3; ++k)
     {
         const float y0 = 3.0f * k - 0.019f, y1 = 3.0f * k + 0.019f, zb = 0.015f - T;
-        if (fault != 3) s.Rect({-J, y0, zb}, {J, y1, zb}, nF, MAT_SEALANT, 0, nullptr);
-        s.Rect({-J, y0, -T}, {-J, y1, zb}, {1, 0, 0}, MAT_SEALANT, 0, nullptr, 0.5f);
-        if (fault != 4) s.Rect({J, y0, -T}, {J, y1, zb}, {-1, 0, 0}, MAT_SEALANT, 0, nullptr, 0.5f);
+        if (fault != 3) s.Rect({-J + 0.015f, y0, zb}, {J - 0.015f, y1, zb}, nF, MAT_SEALANT, 0, nullptr);
+        s.Rect({-J + 0.015f, y0, zb}, {-J + 0.015f, y1, 0}, {-1, 0, 0}, MAT_SEALANT, 0, nullptr, 0.5f);
+        if (fault != 4) s.Rect({J - 0.015f, y0, zb}, {J - 0.015f, y1, 0}, {1, 0, 0}, MAT_SEALANT, 0, nullptr, 0.5f);
     }
     return s.g;
 }
@@ -1756,7 +1756,7 @@ int SelfTest(bool preview, const fs::path& outDir)
     {
         const char* expect[5] = {nullptr, "tower_repeat", "tower_joint", "tower_joint", "tower_joint"};
         const char* what[5] = {"clean tower face passes", "two storeys share a seed", "no joint between storeys",
-                               "no sealant behind the joint", "a joint open at one end"};
+                               "no sealant behind the joint", "no sealant on one side"};
         for (int fault = 0; fault < 5; ++fault)
         {
             geo::EntranceFrame f;
