@@ -413,19 +413,41 @@ draw in by what the folds take up. The lean is wind drag over the piece's own we
 `SCENE_WIND_TO_X/Z`. The slack range, the wind speeds (0.6 m/s in a loggia, 1.2 outside, 1.6 in the yard) and the
 0.16 to 0.48 kg/m2 are estimates.
 
-Kinds: sheets, towels and pillowcases (some thrown over the line), shirts by the hem, trousers by the waist, socks.
+Kinds: sheets, towels and pillowcases (some thrown over the line), shirts by the hem, trousers by the waist, socks. A shirt
+hangs upside down: its sleeves leave the body at the armpit, slope out to the shoulder and fall from there, and the collar is
+lowest. Trousers are one curve from seat to cuff, each leg with its own bend, turn and tilted cuff. Socks have a round heel
+and toe, and are never wider than their bend is round, or the inside of the bend would fold over itself.
 Wooden pegs; loggia racks and pole lines are 4 to 5 mm cord instead of 12 to 16 mm rusty rod.
 
-**What the r1 artefacts were**
+**What the artefacts were**
 
 - *Yard sheet, dark rectangles and black specks:* not the bake. `Sheet()` in `scenery_life.cpp` gave every grid cell its
   own four vertices and flat normal, and pushed each cell out along that normal. Neighbours therefore differed in shade
   with a hard border and stood apart by a slit. It now shares vertices and has smooth normals; the carpet-frame rug
   used the same function.
-- *Darker polygon on the tall grey piece:* a real sun shadow, cut to the mesh. The sun reaches all of that piece's facets
-  nearly alike (n.L 0.47 to 0.66), so it is not the light angle; vertex data cannot step, so it is not the bake. The step
-  lies on triangle edges, where `MakeShadowCoord` takes the plane slope per triangle. This rests on reading the code and
-  the pixels, not on switching the filter off.
+- *Hard-edged dark triangles (r1, r2):* the sun shadow's filter. Two views were rendered four times with only the scene
+  pixel shader changed (`review/cloth/proof`): as is; no sun shadow on cloth (shards gone); no vertex bake on cloth
+  (shards stay); smooth receiver plane (shards gone, real shadow kept). `MakeShadowCoord` takes the receiver's slope from
+  each flat triangle, so with a wide filter the depth it compares steps at every edge of curved cloth. `ShadowPlaneOf`
+  (`lighting.hlsli`) works the same slope out of the interpolated normal. Only `MAT_CLOTH` uses it; other curved meshes
+  could. It is safe where the normal follows the surface, and clamps at grazing light.
+
+### Rounds and checks
+
+| Round | Verdict (coordinator) | What changed for the next |
+|---|---|---|
+| r1 | shape fails: stiff boards | mesh rebuilt in `hung_cloth.*`, cord for rods, pegs |
+| r2 | not yet: dark triangles, straight-cut outlines | `ShadowPlaneOf`, curved sleeves, legs and socks |
+| r3 | **look pass** (2026-12-21) | collar corners rounded afterwards, seen in a CPU preview only |
+
+Renders are in `review/cloth/r1` to `r3` and `sidebyside` of the shared checkout, not committed. The one laundry reference
+photo set is on Commons; the photo on disk (`tomsk_panel_khrushchyovka.jpg`) shows no washing, so no side-by-side with a
+photo exists.
+
+NUMBERS
+
+**What still gives it away:** cloth does not move in the wind; a shirt has no buttons, placket or cuffs, and is one layer; every
+sheet is ironed flat between its folds, with no creases from wringing; the rug's guls are cleaner than a real worn rug's.
 
 ## Ingenuity
 
@@ -458,7 +480,8 @@ Wooden pegs; loggia racks and pole lines are 4 to 5 mm cord instead of 12 to 16 
   emitter, which is correct but untested on the GPU.
 - **How did they:** For cloth: `spectest` hangs the shipped scene's own 327 garments on the CPU, reads each with the
   shader's code and shows each rule a planted mistake it must refuse. No cloth simulation runs: folds, sag and
-  narrowing all follow from one number, the slack, and a test measures that no row stretches. A sheet glows with what lies behind it because its
+  narrowing all follow from one number, the slack, and a test measures that no row stretches. The dark triangles were
+  traced by rendering four shaders that differ in one switch, not by argument. A sheet glows with what lies behind it because its
   far face is lit by the same `ShadeLit`. For lamps, the approach was to measure before building. The 50× figure came from reading the light
   contract, not from tuning. The fix is one multiplication by a value that already existed. In the specular view
   from one bulb, clipped arm and stem pixels went from 506 to 0, and from the second angle from 623 to 84. Every
