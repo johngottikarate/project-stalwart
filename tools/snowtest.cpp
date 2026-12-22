@@ -20,6 +20,7 @@
 //      same scan on a copy with a noise call or the branch moved after the noise must fail.
 #include "shared/texset_shared.h"
 #include "shared/roof_shared.h"
+#include "geometry/street_snow.h"
 namespace sw {
 #include "../shaders/snow.hlsli"
 }
@@ -338,21 +339,25 @@ int main()
             if (g.empty() || a.empty()) return false;
             for (const char* bad : {"SnowNoise(", "SnowSimplex(", "pin.ao"})
                 if (g.find(bad) != std::string::npos) return false;
-            const size_t branch = a.find("VF_GROUND"), noise = a.find("SnowNoise(");
+            const size_t branch = a.find("return SnowGround("), noise = a.find("SnowNoise(");
             return branch != std::string::npos && (noise == std::string::npos || branch < noise);
         };
         if (src.empty())
             Check(false, "shaders/snow.hlsli readable", "not found");
         else
         {
-            Check(clean(src), "SnowGround has no noise or AO term, and VF_GROUND reaches it before ApplySnow's noise");
+            Check(clean(src), "SnowGround has no noise or AO term, and ApplySnow returns it before its own noise");
+            Check(src.find("#define GROUND_STEP_FACE -7.0 ") != std::string::npos && sw::geo::kGroundStepFace == -7.0f,
+                  "the ground step mark is the same number in the shader and the scene", "GROUND_STEP_FACE != kGroundStepFace");
             std::string m1 = src;
             const size_t at = m1.find("float SnowGround(PixelIn");
             m1.insert(m1.find("{", at) + 1, "\n    float n = SnowNoise(pin.wpos.x, pin.wpos.z, 1u);");
             Check(!clean(m1), "the grep catches a noise call in SnowGround (mutation)");
             std::string m2 = src;
             const size_t ap = m2.find("float ApplySnow(PixelIn");
-            const size_t br = m2.find("    if ((pin.flags & VF_GROUND)", ap);
+            const size_t br = m2.find("    if (ground && SnowGroundMapOn()) return SnowGround(", ap);
+            Check(ap != std::string::npos && br != std::string::npos, "the ground branch is where the mutation looks for it");
+            if (ap == std::string::npos || br == std::string::npos) return 1;
             const size_t eol = m2.find('\n', br);
             const std::string line = m2.substr(br, eol - br + 1);
             m2.erase(br, line.size());

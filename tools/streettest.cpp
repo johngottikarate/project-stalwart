@@ -1314,6 +1314,28 @@ int main(int argc, char** argv)
                 ++ground;
                 if (v.normal.y < 0.7f || (v.flags & (VF_NO_SNOW | VF_INDOOR | VF_VEHICLE)) != 0u) ++wrong;
             }
+        // Earth is under the ground's snow whole or not at all: a triangle with only some corners marked is half white, half
+        // the old patches (the yard's mounds until 2026-12-21).
+        const auto split = [&](float lowerBy) {
+            size_t n = 0;
+            const auto& I = sc.mesh.indices;
+            for (size_t t = 0; t + 2 < I.size(); t += 3)
+            {
+                int marked = 0, up = 0;
+                for (size_t k = 0; k < 3; ++k)
+                {
+                    const Vertex& v = sc.mesh.vertices[I[t + k]];
+                    if (v.material != MAT_DIRT || v.normal.y <= 0.7f || (v.flags & (VF_NO_SNOW | VF_INDOOR | VF_VEHICLE)) != 0u) break;
+                    ++up;
+                    marked += (v.flags & VF_GROUND) != 0u && (lowerBy == 0.0f || v.pos.y < lowerBy) ? 1 : 0;
+                }
+                if (up == 3 && marked != 0 && marked != 3) ++n;
+            }
+            return n;
+        };
+        const size_t halves = split(0.0f);
+        Check(halves == 0, "no patch of earth is only partly under the ground's snow", Fmt("%zu triangles", halves));
+        Check(split(0.3f) > 0, "the partly covered check catches a 0.3 m height limit (mutation)");
         Check(ground > 10000 && wrong == 0, "VF_GROUND marks upward ground that takes snow, and only that", Fmt("%zu ground, %zu wrong", ground, wrong));
     }
 

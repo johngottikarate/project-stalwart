@@ -114,7 +114,8 @@ bool IsGroundVertex(const Vertex& v, float groundY)
 {
     if ((v.flags & (VF_NO_SNOW | VF_INDOOR | VF_VEHICLE | VF_FACADE)) != 0u) return false;
     if (v.material != MAT_ASPHALT && v.material != MAT_DIRT && v.material != MAT_PAVING && v.material != MAT_CONCRETE) return false;
-    return v.normal.y > 0.7f && std::fabs(v.pos.y - groundY) < 0.3f;
+    // Earth reaches higher than the rest: the yard's low mounds (scenery_props.cpp BuildMound, up to 0.45 m plus unevenness).
+    return v.normal.y > 0.7f && std::fabs(v.pos.y - groundY) < (v.material == MAT_DIRT ? 0.56f : 0.3f);
 }
 
 SnowGroundStats BakeGroundSnow(const ScenerySite& site, const std::vector<BlockInfo>& blocks, const std::vector<CarBuild>& cars,
@@ -157,6 +158,7 @@ SnowGroundStats BakeGroundSnow(const ScenerySite& site, const std::vector<BlockI
 
     // ---- raster from above: what stands on the ground (height), what covers it (fall interception), what it is made of
     std::vector<float> top(N, 0.0f), low(N, 1e9f), coverRaw(N, 0.0f), coverH(N, 0.0f);   // low: lowest geometry above the ground
+    std::vector<uint8_t> hump(N, 0);      // earth more than 8 cm over the ground (a mound): nobody walks over it
     std::vector<uint8_t> surface(N, 0);   // 0 unknown, 1 soft (earth, lawn), 2 shovelled (paving, cast slabs, curbs), 3 driven (asphalt)
     const auto tr0 = Clock::now();
     const float conservative = 0.18f;     // m: half a texel's diagonal, so a fence or a wall seen edge-on still lands
@@ -215,6 +217,7 @@ SnowGroundStats BakeGroundSnow(const ScenerySite& site, const std::vector<BlockI
                     if (!inside) continue;
                     const uint8_t s = a.material == MAT_ASPHALT ? 3 : a.material == MAT_DIRT ? 1 : 2;
                     surface[G.Idx(i, j)] = std::max(surface[G.Idx(i, j)], s);
+                    if (s == 1 && a.pos.y + u * (b.pos.y - a.pos.y) + w * (c.pos.y - a.pos.y) - gnd[G.Idx(i, j)] > 0.08f) hump[G.Idx(i, j)] = 1;
                     continue;
                 }
                 if (!inside)
@@ -468,7 +471,7 @@ SnowGroundStats BakeGroundSnow(const ScenerySite& site, const std::vector<BlockI
                                 for (float o = -kHalf - 0.25f; ok && o <= kHalf + 0.26f; o += 0.175f)
                                 {
                                     const int i = G.I(c[q - 1].x + (sx * s - sz * o) / sl), j = G.J(c[q - 1].z + (sz * s + sx * o) / sl);
-                                    ok = G.In(i, j) && (top[G.Idx(i, j)] < 0.25f || low[G.Idx(i, j)] > 1.9f);
+                                    ok = G.In(i, j) && hump[G.Idx(i, j)] == 0 && (top[G.Idx(i, j)] < 0.25f || low[G.Idx(i, j)] > 1.9f);
                                 }
                         }
                         if (!ok) continue;

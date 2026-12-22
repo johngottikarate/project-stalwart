@@ -353,11 +353,13 @@ float SnowHeightDropTile(float h, uint set, ScanFrame f, float2 uvMetres)
     return saturate(h - map.SampleLevel(sWrap, tuv, mip) + map.SampleLevel(sWrap, tuv, 16.0));
 }
 
-float SnowGround(PixelIn pin, inout Surface s, float slope)
+#define GROUND_STEP_FACE -7.0   // panelSize.x of a ground step's face: kGroundStepFace in src/geometry/street_snow.h
+// lift: how high the pixel stands above the ground the snow lies on (a buried step's face), 0 on the ground itself.
+float SnowGround(PixelIn pin, inout Surface s, float slope, float lift)
 {
     SnowGroundTexel t = SnowGroundAt(pin.wpos.xz);
     float fall = SNOW_FALL_DEPTH_M * g.snowAmount;
-    float depth = t.rel * fall * slope;
+    float depth = max(t.rel * fall * slope - lift, 0.0);
     // Thin snow lies first in the scan's hollows (low height), then hides it from ~5 cm (roof_shared.h).
     float hG = SnowSurfaceHeight(pin);
     // Over a heating main the ground is wet before it is bare: dark, with a sheen, whatever snow is left (r3: the
@@ -443,8 +445,22 @@ float ApplySnow(PixelIn pin, inout Surface s)
         SnowGroundSkirt(pin, s);
     if (g.snowAmount <= 0.0) return 0.0;
     float slope = smoothstep(0.55, 0.92, pin.Ng.y);
+    // A low step between two kinds of ground (scenery.cpp Skirts, the playground patch): the snow lies against it from the lower side and
+    // runs over it once deeper than the step, so there it is shaded as the snow's own level surface.
+    float lift = 0.0;
+    bool ground = (pin.flags & VF_GROUND) != 0u;
+    if (pin.panelSize.x == GROUND_STEP_FACE && (pin.material == MAT_DIRT || pin.material == MAT_ASPHALT))
+    {
+        ground = true;
+        slope = 1.0;
+        lift = pin.panelPos.y;
+        pin.Ng = float3(0.0, 1.0, 0.0);
+        pin.T = float3(1.0, 0.0, 0.0);
+        pin.B = float3(0.0, 0.0, -1.0);
+    }
     if (slope <= 0.0) return 0.0;
-    if ((pin.flags & VF_GROUND) != 0u && SnowGroundMapOn()) return SnowGround(pin, s, slope);
+    if (ground && SnowGroundMapOn()) return SnowGround(pin, s, slope, lift);   // one call: it is inlined
+    if (lift > 0.0) return 0.0;   // no map: the step stays bare, as every vertical face
     float2 xz = pin.wpos.xz;
     float want;
     float thinGrey = 0.0;   // roofs-floors hook: a scoured crust under ~4 cm is grey, the bitumen showing through
