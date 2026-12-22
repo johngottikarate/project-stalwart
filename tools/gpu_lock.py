@@ -51,7 +51,11 @@ from pathlib import Path
 TOKEN_ENV = "STALWART_GPU_TOKEN"
 DEFAULT_ESTIMATE_MIN = 5.0
 CPU_JOBS = 2   # builds and test suites use every core: four at once (2026-12-21) made each four times slower
-GAMES = {"cs2.exe", "csgo.exe", "valorant-win64-shipping.exe", "fortniteclient-win64-shipping.exe"}
+LOWEST_PRIORITY = getattr(subprocess, "IDLE_PRIORITY_CLASS", 0)   # children inherit it: a build takes only what the owner's programs leave
+GAMES = {"cs2.exe", "csgo.exe"}
+# Every packaged Unreal Engine game is named <Project>-Win64-Shipping.exe (or -WinGDK-), so one ending finds them all.
+# A list of names missed the owner's game on 2026-12-21: renders ran beside it for hours and every timing was noise.
+GAME_ENDINGS = ("-win64-shipping.exe", "-wingdk-shipping.exe")
 
 
 def shared_root(start: Path | str = ".") -> Path:
@@ -196,10 +200,15 @@ def writer_alive(text: str | None) -> bool:
 
 
 def games_running() -> list[str]:
-    if os.name != "nt":
+    if os.name != "nt" or os.environ.get("STALWART_GPU_SELFTEST"):   # the self-test's own children, on a temporary marker
         return []
     out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout.lower()
-    return sorted(g for g in GAMES if f'"{g}"' in out)
+    return games_in(out)
+
+
+def games_in(tasks_csv: str) -> list[str]:
+    names = {line.split('"')[1] for line in tasks_csv.lower().splitlines() if line.count('"') >= 2}
+    return sorted(n for n in names if n in GAMES or n.endswith(GAME_ENDINGS))
 
 
 def describe(marker: Path) -> str:
@@ -215,6 +224,9 @@ def describe(marker: Path) -> str:
 def board(marker: Path) -> str:
     """Who holds the GPU and who is queued, with expected start times."""
     lines = [f"GPU {describe(marker)}"]
+    playing = games_running()
+    if playing:
+        lines.append(f"  the owner is playing ({', '.join(playing)}): GPU work waits until the game closes")
     text = read_marker(marker)
     ahead = remaining_min(text) if text else 0.0
     if text:
@@ -279,6 +291,8 @@ def acquire(marker: Path, who: str, max_wait_min: float | None = None, poll_s: f
             ahead = (remaining_min(text) if text else 0.0) + sum(
                 float(field(t, "est") or DEFAULT_ESTIMATE_MIN) for p, t, ok in tickets(marker) if ok and p.name < ticket.name)
             limit = max(max_wait_min, ahead + 15.0) if max_wait_min >= 1.0 else max_wait_min
+            if blockers and max_wait_min >= 1.0:
+                since = time.time()   # the owner may play for hours: that is no stall, and patience starts after it
             if time.time() - since > limit * 60.0:
                 print(f"{now_ct()} STALLED: waited over {limit:.0f} min for the GPU ({who}); games: {blockers}. "
                       f"Exit 3; rerun the same command to resume.\n{board(marker)}", flush=True)
@@ -362,15 +376,21 @@ def cmd_cpu(root: Path, who: str, command: list[str], cwd: Path | None = None, m
             holder = read_marker(marker) or next((t for _, t, ok in tickets(marker) if ok), None)   # between two jobs: the next in line
             quiet = wants_quiet(holder) and not held_by_us(marker) and writer_alive(holder)
             # Marks sort by their start, so the oldest CPU_JOBS go first and the others keep their turn.
-            turn = sum(1 for p, _ in cpu_marks(marker) if mark_time(p) < mark_time(mark)) < CPU_JOBS
+            playing = games_running()
+            jobs = 1 if playing else CPU_JOBS
+            turn = sum(1 for p, _ in cpu_marks(marker) if mark_time(p) < mark_time(mark)) < jobs
             if not quiet and turn:
                 # No stdin: "cmd /c" typed in Git Bash becomes "cmd C:/", a prompt that waited nine minutes for a key
                 # (2026-12-21) and would have held every timing up. Without a keyboard it ends at once.
-                return subprocess.run(command, cwd=cwd or root, stdin=subprocess.DEVNULL).returncode
+                env = dict(os.environ)
+                if playing:   # half the cores for the game, whatever the priorities do
+                    env.setdefault("CMAKE_BUILD_PARALLEL_LEVEL", str(max(1, (os.cpu_count() or 2) // 2)))
+                return subprocess.run(command, cwd=cwd or root, stdin=subprocess.DEVNULL, env=env,
+                                      creationflags=LOWEST_PRIORITY).returncode
             if quiet:
                 drop(mark, empty=True)
             if not told:
-                print(f"{now_ct()} CPU work waits for " + (f"a timing: {holder}" if quiet else f"its turn ({CPU_JOBS} at a time)"), flush=True)
+                print(f"{now_ct()} CPU work waits for " + (f"a timing: {holder}" if quiet else f"its turn ({jobs} at a time)"), flush=True)
                 told = True
             if time.time() > end:
                 print(f"{now_ct()} STALLED: no turn for CPU work in {max_wait_s / 60:.0f} min. Exit 3; nothing was run.", flush=True)
@@ -403,6 +423,7 @@ def selftest() -> int:
     me = [sys.executable, "-I", os.path.abspath(__file__)]
     no_games = lambda: []  # noqa: E731
     os.environ.pop(TOKEN_ENV, None)
+    os.environ["STALWART_GPU_SELFTEST"] = "1"   # the owner may be playing while this runs
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         marker = marker_path(root)
@@ -454,6 +475,8 @@ def selftest() -> int:
         check(read_marker(marker) is not None, "the foreign marker was not deleted")
         marker.unlink()
 
+        listed = games_in('"Marvel-Win64-Shipping.exe","5"\n"cs2.exe","6"\n"stalwart.exe","7"\n"win64-shipping-notes.exe","8"\n')
+        check(listed == ["cs2.exe", "marvel-win64-shipping.exe"], "games are found by name and by their engine's ending")
         # 6. a game counts as busy
         try:
             acquire(marker, "selftest", max_wait_min=0.002, poll_s=0.01, busy=lambda: ["cs2.exe"])
@@ -571,6 +594,9 @@ def selftest() -> int:
         check(cmd_cpu(root, "selftest", say, max_wait_s=0, poll_s=0.01) == 0, "dead jobs take nobody's turn")
         check(cmd_cpu(root, "selftest", [sys.executable, "-c", "import sys; sys.exit(9 if sys.stdin.read() == '' else 1)"],
                       max_wait_s=0, poll_s=0.01) == 9, "a command that asks for a key gets the end of input, not a wait")
+        if os.name == "nt":
+            ask = "import ctypes, sys; k = ctypes.windll.kernel32; sys.exit(7 if k.GetPriorityClass(ctypes.c_void_p(-1)) == 0x40 else 1)"
+            check(cmd_cpu(root, "selftest", [sys.executable, "-c", ask], max_wait_s=0, poll_s=0.01) == 7, "CPU work runs at the lowest priority")
         busy.write_text(f"claude-3 build {mine}", encoding="utf-8")
         with open(busy, encoding="utf-8"):   # another agent's board reads the mark at the moment it should go
             drop(busy, tries=2, poll_s=0.01, empty=True)
