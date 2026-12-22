@@ -16,6 +16,7 @@
 #include "geometry/slab_shade.h"
 #include "shared/light_desc.h"
 #include "geometry/street.h"
+#include "geometry/street_snow.h"
 #include "shared/cloth_shared.h"
 #include <algorithm>
 #include <atomic>
@@ -285,7 +286,10 @@ private:
             ctr = ctr - kUp * rng_.Range(0.015f, 0.04f);
             ++settled_;
         }
+        const size_t v0 = V0();
         Box(ctr, ax, ay, az, {0.5f * len - 0.004f, 0.5f * H, 0.5f * w});
+        for (size_t i = v0; i < V0(); ++i)
+            if (scene_.mesh.vertices[i].normal.y > 0.7f) scene_.mesh.vertices[i].panelSize = {kKerbTop, 0.0f};
     }
 
     // A garden curb stops where a cast path crosses it (the path slab meets the sidewalk instead).
@@ -747,6 +751,7 @@ private:
         float cut = 1;                   // +1: the plough-cut face looks along +v
         float sun = 0;                   // cos of the angle between +v and the sun's azimuth
         bool round = false;              // corner pile: round, lobed footprint
+        bool low = false;                // a low ridge: round in section as a pile, long as a bank
         bool shovel0 = false, shovel1 = false;   // the end at s = 0 / s = len was cut by a shovel
         uint64_t key = 0;
         float rc = 1, rs = 0;            // the relief noise's domain rotation (no lattice direction along the bank)
@@ -799,7 +804,8 @@ private:
     Mound MakeMound(const StreetPlan::Pile& pl) const
     {
         Mound m;
-        m.round = pl.corner;
+        m.round = pl.corner || pl.low;   // neither has a lip
+        m.low = pl.low;
         const float R = 0.5f * pl.width;
         if (pl.corner)
         {
@@ -917,6 +923,16 @@ private:
     float MoundH(const Mound& m, float s, float t) const
     {
         const float tn = Clamp(t / m.hw, -1.0f, 1.0f);
+        if (m.low)
+        {   // spilled off the blade's end: a bell across, both ends running out in a point, the crest wandering and lumpy
+            const float e = Clamp(std::min(s, m.len - s) / (0.4f * m.len), 0.0f, 1.0f), run = e * (2.0f - e);
+            const float wide = (0.35f + 0.65f * run) * (0.82f + 0.18f * Noise1(m.key ^ 0x41u, s / 0.6f));
+            const float off = 0.16f * (1.0f - run) * (2.0f * Hash01(m.key, 62) - 1.0f) + 0.1f * (Noise1(m.key ^ 0x42u, s / 0.9f) - 0.5f);
+            const float q = (tn - off) / wide;
+            const float bell = std::pow(std::max(0.0f, 1.0f - q * q), 1.6f);
+            const float lumps = 0.7f + 0.6f * Noise2(m.key ^ 0x43u, s / 0.55f, t / 0.45f, m.rc, m.rs);
+            return m.H * bell * run * lumps;
+        }
         if (m.round)
         {   // a corner pile: a dome with a lobed outline (harmonics 2, 3, 5 with phases from the key)
             const float dx = s - m.hw, r = std::hypot(dx, t) / m.hw, ang = std::atan2(t, dx);
@@ -924,7 +940,7 @@ private:
             for (int k : {2, 3, 5})
                 lobe += (0.1f / static_cast<float>(k - 1)) * std::cos(static_cast<float>(k) * ang + 6.2831853f * Hash01(m.key, 60, static_cast<uint64_t>(k)));
             const float rr = r / (0.85f * lobe);   // the largest lobe (1 + 0.1 + 0.05 + 0.025) stays on the footprint
-            const float dome = std::pow(std::max(0.0f, 1.0f - rr * rr), 0.7f);
+            const float dome = std::pow(std::max(0.0f, 1.0f - rr * rr), 1.3f);   // slumped: a low foot, no upright rim
             const float relief = 0.03f * (Noise2(m.key ^ 0x9au, s / 0.7f, t / 0.7f, m.rc, m.rs) - 0.5f) +
                                  0.05f * (Noise2(m.key ^ 0x9bu, s / 1.4f, t / 1.4f, m.rs, m.rc) - 0.5f);
             return std::max(0.0f, m.H * dome * (1.0f + relief * 2.0f * Smooth(0.0f, 0.3f, dome)));
@@ -1112,6 +1128,8 @@ private:
                 const float w = nt > 1 ? static_cast<float>(j) / static_cast<float>(nt - 1) : 0.0f;
                 G.nrm[k] = nrm, G.tan[k] = T, G.s[k] = s, G.arc[k] = arc;
                 G.spray[k] = std::exp(-(d0 + (d1 - d0) * w) / 0.6f);   // road spray
+                // A spilled ridge is scrapings of the drive: grit melts out of it and gathers at its foot.
+                if (m.low) G.spray[k] = std::max(G.spray[k], 1.0f - Smooth(0.35f, 0.85f, MoundH(m, s, t) / m.H));
             }
         }
         return G;

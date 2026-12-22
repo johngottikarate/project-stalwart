@@ -513,7 +513,7 @@ int main(int argc, char** argv)
             float len = geo::Length(d);
             if (len > 1e-4f) lastDir = d * (1.0f / len);
             else len = 0.02f;
-            const float floorY = std::max(a.y, c.y) + kEnvelopeFloor + kEnvelopeCrossFall * 0.5f * path.width;
+            const float floorY = std::max(a.y, c.y) + (path.kind == "desire_line" ? 0.25f : kEnvelopeFloor) + kEnvelopeCrossFall * 0.5f * path.width;
             const float topY = std::min(a.y, c.y) + path.clearHeight - 0.005f;
             if (topY <= floorY) continue;
             OBB o;
@@ -1267,7 +1267,7 @@ int main(int argc, char** argv)
         std::string eMain;
         Check(mainsRule(map, &eMain) == 0, "every heating main melts its line bare", eMain.empty() ? "no heating main" : eMain);
         Check(mainsRule(mutate(2, 0), nullptr) != 0, "the heating-main check catches a map without melt (mutation)");
-        // The drivers' line to the garages: worn along its whole length, with untrodden snow 1.5 m to each side.
+        // Every desire line is worn along its whole length; the drivers' line to the garages has untrodden snow 1.5 m to each side.
         auto lineRule = [&](const Map& m, std::string* e) {
             int lines = 0, bad = 0;
             for (const auto& lp : sc.layoutPaths)
@@ -1281,11 +1281,18 @@ int main(int argc, char** argv)
                     const float on = geo::SampleSnowGround(m, c.x, c.z).wear;
                     const float off = std::min(geo::SampleSnowGround(m, c.x - 1.5f * dz / l, c.z + 1.5f * dx / l).wear,
                                                geo::SampleSnowGround(m, c.x + 1.5f * dz / l, c.z - 1.5f * dx / l).wear);
-                    if ((on < 0.5f || off > 0.2f) && !bad++ && e) *e = Fmt("%s at (%.1f, %.1f): wear %.2f on, %.2f beside", lp.name.c_str(), c.x, c.z, on, off);
+                    const bool alone = lp.name == "desire_line_garages";   // the others start at a porch and may cross paving or meet
+                    if ((on < 0.4f || (alone && (on < 0.5f || off > 0.2f))) && !bad++ && e) *e = Fmt("%s at (%.1f, %.1f): wear %.2f on, %.2f beside", lp.name.c_str(), c.x, c.z, on, off);
                 }
             }
             return lines == 0 ? -1 : bad;
         };
+        // Every desire line that the bake reports is registered, so layoutcheck proves it clear of posts and trees; an
+        // entrance whose way was not found has none (2026-12-21: all of them were lost and nothing noticed).
+        const auto footLines = [&] {
+            return std::count_if(sc.layoutPaths.begin(), sc.layoutPaths.end(), [](const auto& p) { return p.name.rfind("desire_line_entrance_", 0) == 0; });
+        };
+        Check(footLines() >= 3, "at least three entrances have a trodden line of their own", Fmt("%d", static_cast<int>(footLines())));
         std::string eLine;
         Check(lineRule(map, &eLine) == 0, "the desire line to the garages is trodden, the lawn beside it is not", eLine.empty() ? "no line" : eLine);
         Check(lineRule(mutate(1, 0), nullptr) > 0 && lineRule(mutate(1, 217), nullptr) > 0, "the desire-line check catches a lawn worn nowhere or everywhere (mutation)");
@@ -1314,6 +1321,28 @@ int main(int argc, char** argv)
                 ++ground;
                 if (v.normal.y < 0.7f || (v.flags & (VF_NO_SNOW | VF_INDOOR | VF_VEHICLE)) != 0u) ++wrong;
             }
+        // Earth is under the ground's snow whole or not at all: a triangle with only some corners marked is half white, half
+        // the old patches (the yard's mounds until 2026-12-21).
+        const auto split = [&](float lowerBy) {
+            size_t n = 0;
+            const auto& I = sc.mesh.indices;
+            for (size_t t = 0; t + 2 < I.size(); t += 3)
+            {
+                int marked = 0, up = 0;
+                for (size_t k = 0; k < 3; ++k)
+                {
+                    const Vertex& v = sc.mesh.vertices[I[t + k]];
+                    if (v.material != MAT_DIRT || v.normal.y <= 0.7f || (v.flags & (VF_NO_SNOW | VF_INDOOR | VF_VEHICLE)) != 0u) break;
+                    ++up;
+                    marked += (v.flags & VF_GROUND) != 0u && (lowerBy == 0.0f || v.pos.y < lowerBy) ? 1 : 0;
+                }
+                if (up == 3 && marked != 0 && marked != 3) ++n;
+            }
+            return n;
+        };
+        const size_t halves = split(0.0f);
+        Check(halves == 0, "no patch of earth is only partly under the ground's snow", Fmt("%zu triangles", halves));
+        Check(split(0.3f) > 0, "the partly covered check catches a 0.3 m height limit (mutation)");
         Check(ground > 10000 && wrong == 0, "VF_GROUND marks upward ground that takes snow, and only that", Fmt("%zu ground, %zu wrong", ground, wrong));
     }
 
