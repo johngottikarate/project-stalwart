@@ -26,7 +26,6 @@ static const float3 STREET_SNOW_CLEAN = float3(0.60, 0.62, 0.65);
 static const float3 STREET_SNOW_GRIT  = float3(0.26, 0.24, 0.21);
 static const float3 STREET_RUST       = float3(0.19, 0.085, 0.04);
 static const float3 STREET_GRIME      = float3(0.07, 0.062, 0.055);
-static const float3 STREET_SOOT       = float3(0.07, 0.065, 0.06);   // chimney soot on the snow of parked cars (kind 4)
 
 // Car paint. Soviet cars of the 1970s wore single-stage melamine-alkyd enamel (MЛ series, C10 in
 // docs/agent-reports/street.md §11): one glossy pigmented layer, no clear coat, so a single sharp GGX lobe is the
@@ -245,18 +244,7 @@ void ShadeSnowKind(PixelIn pin, inout float3 albedo, inout float rough, inout fl
         rough = 0.07;
         return;
     }
-    if (kind == 4)
-    {   // snow on a parked car: clean, wind-packed, a little soot from the chimneys; fine crystal relief
-        float3 p = pin.wpos;
-        float n = Fbm(p.xz * 5.0 + pin.seed * 11.0, 3);
-        albedo = STREET_SNOW_CLEAN * 1.12 * lerp(0.93, 1.03, n);
-        albedo = lerp(albedo, STREET_SOOT, 0.06 * smoothstep(0.5, 0.8, Fbm(p.xz * 1.3 + 4.0, 2)));
-        rough = 0.82;
-        float e = 0.01;
-        float2 d = float2(Fbm((p.xz + float2(e, 0)) * 5.0 + pin.seed * 11.0, 3), Fbm((p.xz + float2(0, e)) * 5.0 + pin.seed * 11.0, 3)) - n;
-        N = BumpNormal(N, pin.T, pin.B, d / e, 0.008);
-        return;
-    }
+    if (kind == 4) return;   // snow on a parked car: shaders/snow.hlsli SnowOnCar
     if (kind == 1)
     {   // trodden, compacted snow with grit
         float n = Fbm(xz * 3.0 + 9.0, 3);

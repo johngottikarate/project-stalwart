@@ -764,8 +764,7 @@ private:
         float len = 0, hw = 0, H = 0;    // length, half width, height (m)
         float cut = 1;                   // +1: the plough-cut face looks along +v
         float sun = 0;                   // cos of the angle between +v and the sun's azimuth
-        bool round = false;              // corner pile: round, lobed footprint
-        bool low = false;                // a low ridge: round in section as a pile, long as a bank
+        bool low = false;                // a low ridge: no lip, no cut face, ends running out
         bool shovel0 = false, shovel1 = false;   // the end at s = 0 / s = len was cut by a shovel
         uint64_t key = 0;
         float rc = 1, rs = 0;            // the relief noise's domain rotation (no lattice direction along the bank)
@@ -818,22 +817,12 @@ private:
     Mound MakeMound(const StreetPlan::Pile& pl) const
     {
         Mound m;
-        m.round = pl.corner || pl.low;   // neither has a lip
         m.low = pl.low;
         const float R = 0.5f * pl.width;
-        if (pl.corner)
-        {
-            m.u = {1, 0, 0};
-            m.a = pl.a - m.u * R;
-            m.len = 2.0f * R;
-        }
-        else
-        {
-            const V3 d = pl.b - pl.a;
-            m.len = Length(d);
-            m.u = m.len > 1e-4f ? d * (1.0f / m.len) : V3{1, 0, 0};
-            m.a = pl.a;
-        }
+        const V3 run = pl.b - pl.a;
+        m.len = Length(run);
+        m.u = m.len > 1e-4f ? run * (1.0f / m.len) : V3{1, 0, 0};
+        m.a = pl.a;
         m.v = {-m.u.z, 0, m.u.x};
         m.hw = R;
         m.H = pl.height;
@@ -848,10 +837,10 @@ private:
         // The side facing the low sun ([sun] azimuth, as frame_setup.cpp builds sunDir) melts back.
         const float az = cfg_.Num("sun", "azimuth_degrees", 0.0f) * kPi / 180.0f;
         m.sun = std::sin(az) * m.v.x + std::cos(az) * m.v.z;
-        m.key = HashU(static_cast<uint64_t>(mid.x * 10 + 5000), static_cast<uint64_t>(mid.z * 10 + 5000), pl.corner ? 3u : 0u);
+        m.key = HashU(static_cast<uint64_t>(mid.x * 10 + 5000), static_cast<uint64_t>(mid.z * 10 + 5000), 0u);
         m.rc = std::cos(6.2831853f * Hash01(m.key, 99));
         m.rs = std::sin(6.2831853f * Hash01(m.key, 99));
-        if (m.round) return m;
+        if (m.low) return m;
         int n = 0;
         for (float s = -0.3f * Hash01(m.key, 30); s < m.len + 0.8f; ++n)   // loads
         {
@@ -886,10 +875,10 @@ private:
     }
 
     // How far a bank's cut line sits inside the footprint at s (0-12 cm, wandering over ~0.9 m as the blade rode the
-    // curb). Inward only, so the face's foot never leaves the footprint. Corner piles have no cut.
+    // curb). Inward only, so the face's foot never leaves the footprint. A low ridge has no cut.
     static float Wander(const Mound& m, float s)
     {
-        if (m.round) return 0.0f;
+        if (m.low) return 0.0f;
         return 0.08f * Noise1(m.key ^ 0x2fu, s / 0.9f) + 0.04f * Noise1(m.key ^ 0x30u, s / 0.4f);
     }
     // The cross-section's two parts at (s, x): x 0 at the back foot, 1 at the road-side foot (from the cut line).
@@ -923,11 +912,11 @@ private:
         return tab[i] + (tab[std::min(i + 1, tab.size() - 1)] - tab[i]) * (f - static_cast<float>(i));
     }
     static float LipX(const Mound& m, float s) { return Table(m.lipX, s); }
-    // Across position t (m) of grid coordinate c (0 back foot, kLipC the lip, 1 the face's foot) at s. A corner pile
+    // Across position t (m) of grid coordinate c (0 back foot, kLipC the lip, 1 the face's foot) at s. A low ridge
     // has no lip: c runs straight across it.
     static float TOf(const Mound& m, float s, float c)
     {
-        if (m.round) return m.hw * (2.0f * c - 1.0f);
+        if (m.low) return m.hw * (2.0f * c - 1.0f);
         const float xl = LipX(m, s);
         const float x = c <= kLipC ? c / kLipC * xl : xl + (c - kLipC) / (1.0f - kLipC) * (1.0f - xl);
         return m.hw * m.cut * (2.0f * x * (1.0f - Wander(m, s) / (2.0f * m.hw)) - 1.0f);
@@ -946,18 +935,6 @@ private:
             const float bell = std::pow(std::max(0.0f, 1.0f - q * q), 1.6f);
             const float lumps = 0.7f + 0.6f * Noise2(m.key ^ 0x43u, s / 0.55f, t / 0.45f, m.rc, m.rs);
             return m.H * bell * run * lumps;
-        }
-        if (m.round)
-        {   // a corner pile: a dome with a lobed outline (harmonics 2, 3, 5 with phases from the key)
-            const float dx = s - m.hw, r = std::hypot(dx, t) / m.hw, ang = std::atan2(t, dx);
-            float lobe = 1.0f;
-            for (int k : {2, 3, 5})
-                lobe += (0.1f / static_cast<float>(k - 1)) * std::cos(static_cast<float>(k) * ang + 6.2831853f * Hash01(m.key, 60, static_cast<uint64_t>(k)));
-            const float rr = r / (0.85f * lobe);   // the largest lobe (1 + 0.1 + 0.05 + 0.025) stays on the footprint
-            const float dome = std::pow(std::max(0.0f, 1.0f - rr * rr), 1.3f);   // slumped: a low foot, no upright rim
-            const float relief = 0.03f * (Noise2(m.key ^ 0x9au, s / 0.7f, t / 0.7f, m.rc, m.rs) - 0.5f) +
-                                 0.05f * (Noise2(m.key ^ 0x9bu, s / 1.4f, t / 1.4f, m.rs, m.rc) - 0.5f);
-            return std::max(0.0f, m.H * dome * (1.0f + relief * 2.0f * Smooth(0.0f, 0.3f, dome)));
         }
         const float slump = Bumps(m.slumps, s), brk = Bumps(m.breaks, s);
         // 0 at the back foot, 1 at the road-side foot: the section is squeezed toward the back by the wandering cut
@@ -1072,7 +1049,7 @@ private:
             const float s = st[static_cast<size_t>(i)];
             return MoundH(m, s, TOf(m, s, Clamp(c, 0.0f, 1.0f)));
         }, 2.0f * m.hw, kSnowCellMin, kSnowCellMax, kSnowChord);
-        if (!m.round)
+        if (!m.low)
         {   // the lip on a grid line
             auto it = std::lower_bound(ts.begin(), ts.end(), kLipC);
             if (it != ts.end() && *it - kLipC < 0.004f) *it = kLipC;

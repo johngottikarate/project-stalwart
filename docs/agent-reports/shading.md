@@ -1198,3 +1198,21 @@ bias`, and it is gone for the ground: every `VF_GROUND` pixel now reads its dept
 - **Reuse:** the raster that bakes the ground's snow also finds the way for `WalkRoute`, and the same lines feed the wear map, the boot prints and layoutcheck.
 - **Shortcut:** the prints are random cells turned along the line, not steps. It breaks from close up, where no left-right stride can be followed, and at sharp bends, where the prints fan out.
 - **How did they:** games often stamp footprints as decals or into a deformation texture as characters walk. Nobody walks here, so the direction comes out of the wear map that exists already.
+
+## Snow finish, group B: cars, roofs, flat tops (claude-3, 2026-12-22, branch `shading/snow-finish-b`; spans shading, scenery and street files, lands in a coordinator PR)
+
+- **Flat tops** (garage and kiosk roofs, benches, plinth steps, the carousel's deck) used a noise threshold, which read as camouflage. In `ApplySnow` every flat top in the open now carries the fall by depth, as the block's roof does (`flatTop`): 0.75 to 1.15 of the fall at the metre scale, none under cover (baked sky view). It lies nearly level over a sag: each garage roof sags on its own, and the slope that flips at every party wall drew stripes. One rule, no list of props. The carousel's snow is a real slab with a rounded rim.
+- **Cars:** `SnowFromField` gives a car that stood through the fall 6 to 10 cm instead of 3 to 9, uneven at the hand's scale; slivers beside the pillars are gone and the rim no longer follows the 6 cm grid in steps. Same triangle counts (the largest car 29,902, limit 30,000). `SnowOnCar` shades it from the snow scan instead of nine octaves of noise.
+- **Turning-area heaps** are low ridges like those at the drive mouth. The dome code (`Pile::corner`) is gone. The hard vertical line on one heap went with it; its cause was not found (a render with the sun moved came after the change and shows no line either).
+- **Boot prints** have a sole's outline: blunt ends, a waist, a narrower heel. No extra reads.
+- **Checks:** run_tests 28/28; layoutcheck keeps the refuse truck's turn clear of the new ridges. No test looks at the shape of the car snow or the flat-top rule: both were judged from pictures only.
+- **Pictures:** `review/shading/snow-finish/`, d0_ (before), d2_ (after).
+- **Cost against coordinator/land-snow-a** (RTX 5070, 1600x900, steadyab): over 6 rounds street_overview +0.07 ms (noise 0.39), street_entry -0.13 (0.29), street_parking -0.11 (0.15), yard_from_above -0.13 (0.21), yard_walk -0.14 (0.14). Only yard_walk is outside the noise. BuildScene 9.19 to 8.61 s in one run, so no cost seen; 328 triangles more; scene.ps.cso 253,304 bytes (252,248 before, limit 275,000).
+- **Limits:** snow on roofs, benches and plinth steps has no thickness at the edge. Bins, tyres and swans are left to street/bins-swans. No reference photo was found by search; the look is unreferenced.
+- **Task log line:** 2026-12-22, claude-3, snow finish group B: car snow as an uneven slab, one depth rule for every flat top, low ridges in the turning area.
+
+### Ingenuity (snow finish, group B)
+
+- **Reuse:** the block roof's depth rule (`SnowCoverFromDepth`) now covers every flat top, and the car's own height field gives its snow.
+- **Shortcut:** `flatTop` is shading only. It breaks at an edge seen from the side, where a garage roof shows white paint and no thickness.
+- **How did they:** many games paint snow on by the normal's direction and a noise mask, which is what stood here before; depth gives one amount that agrees from ground to roof.
