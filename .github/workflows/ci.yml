@@ -2,6 +2,8 @@
 #   policy      (Linux, seconds): track ownership, report updated, test registry, commit credit, file sizes
 #   build-test  (Windows): MSVC /W4 build with zero warnings, shaders through DXC, every registered test tool,
 #               among them assetcheck: startup's file checks replayed from assets/manifest.json (no assets here)
+#               A pull request that changes only notes skips these steps (tools/ci/notes_only.py; the owner, 2026-12-22).
+#               The job itself still runs and reports, and every push to main gets the full check.
 # Hosted CI captures one software-rendered frame on WARP. Hardware captures and timings run on the owner's PC.
 name: ci
 
@@ -35,6 +37,8 @@ jobs:
         run: python3 -I tools/gpu_lock.py --selftest
       - name: Test the coordinator inbox
         run: python3 -I tools/handoff/inbox.py --selftest
+      - name: Test the notes-only rule
+        run: python3 -I tools/ci/notes_only.py --selftest
       - name: Test the hand-over report
         run: python3 -I tools/handoff/resume.py --selftest
       - name: Check the pull request rules
@@ -48,7 +52,15 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2   # the merge and its first parent, main
+      - name: Look for anything besides notes
+        id: scope
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: python -I tools/ci/notes_only.py >> "$GITHUB_OUTPUT"
       - name: Build (RelWithDebInfo, /W4, zero warnings)
+        if: steps.scope.outputs.notes_only != 'true'
         shell: pwsh
         run: |
           cmd /c "tools\build.cmd build-ci" 2>&1 | Tee-Object -FilePath build-ci.log
@@ -56,8 +68,10 @@ jobs:
           $warnings = Select-String -Path build-ci.log -Pattern 'warning [A-Z]+\d+'
           if ($warnings) { $warnings | ForEach-Object { $_.Line }; Write-Error "build has warnings"; exit 1 }
       - name: Run every registered test tool
+        if: steps.scope.outputs.notes_only != 'true'
         run: python -I tools/run_tests.py build-ci
       - name: Start Stalwart on WARP with stand-in assets
+        if: steps.scope.outputs.notes_only != 'true'
         timeout-minutes: 8
         shell: pwsh
         run: |

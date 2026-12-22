@@ -58,6 +58,8 @@ New ideas go into the next milestone, not into this one, unless the owner asks f
 
 ## Milestone 2, the scene overhaul (started 2026-12-18)
 
+**2026-12-22 (claude-2):** the owner relaxed the frame budget: street_overview may cost up to 6.0 ms at 1600x900 (about 4.6 now); under 4.0 ms no longer blocks the milestone. A PR that changes only notes skips the hosted build (`tools/ci/notes_only.py`).
+
 **Milestone 1 is done.** Owner, 2026-12-18 about 7:00 PM CT: "okay i want to say this is milestone 1 complete. I think we worked hard and did great on the lighting, puddles, and many other things. I think i want the beginning of milestone 2 to be a complete scene overhaul." The views were signed off together with it, from the final pack rendered on main 629505c (`review/owner-signoff-2026-12-18-final/`).
 
 **Part 1: everything to the asphalt's standard** (owner, 2026-12-18: the building walls, the cars and the snow "are all very subpar textures. The texture of the concrete on the ground is very realistic. We need everything to be to that quality."; plan approved with "Yes, start"). The asphalt is a Poly Haven photo scan (colour, normal, roughness) at about 1.5 mm per pixel; the walls use one scan repeated once per panel under procedural stains, and the cars and snow use no scan at all. Done when:
