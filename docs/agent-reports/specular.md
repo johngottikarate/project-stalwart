@@ -320,8 +320,42 @@ This is the specular half of the PPR contract (`docs/design/puddles-ppr.md`, "Co
 
 **Task log:** 2026-12-18 12:13 CT · claude-3 · specular · PPR HDR alpha tags (emitter −1, receiver 2 + weight), still water on the active disc, `CoatSkyReflection` shared by `AmbientLight`, the weight and `StillWaterSky` · spectest 98/98, run_tests 19/19, only `scene.ps.cso` changed (removed lines: `phi` and metadata only), 2 mutations caught
 
+## The rain film keeps its own roughness (2026-12-21, claude-1, branch `specular/film-blend`)
+
+**Cause.** `ApplyWetness` mixed the film's roughness, f0 and normal into the coat by the film's *coverage*. A bare surface starts at
+the unused default roughness 0.05, so the thinner the film, the closer it came to a mirror: 6.75 % on a vertical face at
+wetness 0.6 gave 0.061 where `WET_FILM_ROUGH_DAMP` says 0.22. On the entrance door the lamp showed as a ruled disc.
+
+**Fix.** `FilmShare(coat, film)`: the share of the resulting coat that is film, `film (1 - coat) / (coat + film (1 - coat))`. Coverage
+says how much coat there is, the share says what it is made of. A bare surface gives 1, a full glaze 0. The puddle's damp ring
+smooths the film's share only, so it no longer rewrites a snow glint's coat.
+
+**Tests.** spectest: bare surface at 1 to 100 % coverage, full glaze, half glaze, monotonic share, and the shader text. The
+functions are tested as a C++ copy pinned to the shader text. With main's shader 3 checks fail, as they must. run_tests 28/28, 0 warnings.
+
+**Look** (`review/specular/film/sheet_*.png`: before, after, difference x4; 1600x900, main 5d09673; not committed).
+Share of channels changed by more than 8 of 255, frame mean before and after:
+
+| View | > 8 | Mean | What changed |
+|---|---|---|---|
+| street_porch | 0.81 % | 100.78 -> 100.85 | ruled lamp disc on the canopy's underside is a soft glow; sparkle on the wet wall is gone |
+| street_entry | 0.52 % | 96.86 -> 97.06 | lamp streak on the drive slightly wider; the asphalt still reads as wet |
+| street_parking | 0.49 % | 80.50 -> 80.70 | wider glow on the facade and on the cars' edges |
+| street_overview | 0.20 % | 70.27 -> 70.28 | lamp spots on the ground: dimmer core, wider rim |
+| door_1, entrance_approach, street_sidewalk, qa_gothic_streetlamp, intercom_close | <= 0.03 % | within 0.11 | no visible change |
+
+**GPU** 1600x900, budget main + 0.05 ms (steadyab, 3 rounds): street_entry -0.053 ms (noise 0.188), street_overview -0.034 (0.351).
+Both within noise, and the noise is larger than the budget, so this shows no sign of a cost but does not prove 0.05 ms.
+
+**Left as it is.** `Surface.coat` is still max(coat, film), not their union. The 2.5 %-wide rim of a puddle still mixes by coverage.
+The canopy's underside still carries a rain film it should not have: only the doors write the rain shelter.
+
 ## Ingenuity
 
+- **Rain film (2026-12-21).** Reuse: one share drives roughness, f0 and normal, for walls, cars, asphalt and glaze alike, and the
+  damp ring uses it too. Shortcut: one coat lobe stands for glaze and film together, so a half-glazed wet tile shows one
+  averaged highlight instead of a sharp and a broad one; it breaks on chipped wet tiles seen close to a lamp. How did they:
+  the disc was measured before it was touched; a lobe that falls to a fifth in half a degree could not come from the enamel.
 - **Reuse:** two shared expressions keep what you see directly and what you see in a reflection from drifting apart.
   `LightSeenTransmit` (`light_desc.h`) is "the radiance you see" of a lamp. The visible emitter uses it
   (`LightEmitterRadiance`, `scene.hlsl`, through `BulbEnvelopeProfile`, whose disc average is exactly that value), and

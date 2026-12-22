@@ -734,6 +734,16 @@ float Porosity(uint mat)
 static const float WET_FILM_ROUGH_DAMP = 0.22;  // film that only wets the grain (walls, thin damp patches)
 static const float WET_FILM_ROUGH_FULL = 0.09;  // continuous film on flat ground at full wetness
 static const float WATER_ROUGH         = 0.02;  // standing water, ripples come from the normal
+// Share of the resulting coat that is film, when a film of coverage `film` lies on a surface already coated to `coat`
+// (glaze, snow glint): it is seen on what the older coat leaves bare. The coat's roughness, f0 and normal mix by this
+// share, never by the film's coverage: coverage says how much coat there is (Surface.coat), not what it is made of. On
+// a bare surface the share is 1, so a thin film is as rough as a full one.
+float FilmShare(float coat, float film)
+{
+    float added = film * (1.0 - coat);
+    return added / max(coat + added, 1e-4);
+}
+
 void ApplyWetness(PixelIn pin, inout Surface s, float snow, float cavity)
 {
     if (g.wetness <= 0.0) return;
@@ -751,9 +761,10 @@ void ApplyWetness(PixelIn pin, inout Surface s, float snow, float cavity)
     float film = wet * lerp(0.45, 1.0, up) * lerp(1.0, 0.8, por);
     float filmRough = lerp(WET_FILM_ROUGH_DAMP, WET_FILM_ROUGH_FULL, saturate(wet * up));
     float3 filmN = normalize(lerp(s.N, pin.Ng, 0.5 * up));   // water levels the bumps it covers
-    s.coatRough = lerp(s.coatRough, filmRough, film * (1.0 - s.coat));
-    s.coatF0 = lerp(s.coatF0, 0.02, film * (1.0 - s.coat));
-    s.coatN = normalize(lerp(s.coat > 0.0 ? s.coatN : filmN, filmN, film));
+    float share = FilmShare(s.coat, film);
+    s.coatRough = lerp(s.coatRough, filmRough, share);
+    s.coatF0 = lerp(s.coatF0, 0.02, share);
+    s.coatN = normalize(lerp(s.coat > 0.0 ? s.coatN : filmN, filmN, share));
     s.coat = max(s.coat, film);
 
     if (pin.material == MAT_ASPHALT || pin.material == MAT_DIRT)
@@ -765,7 +776,7 @@ void ApplyWetness(PixelIn pin, inout Surface s, float snow, float cavity)
         float puddle = smoothstep(thr, thr + 0.025, pn) * (1.0 - snow);
         // damp ring around the water: darker, the film closes up
         s.albedo *= lerp(1.0, 0.8, edge * (1.0 - snow));
-        s.coatRough = lerp(s.coatRough, WET_FILM_ROUGH_FULL, edge);
+        s.coatRough = lerp(s.coatRough, WET_FILM_ROUGH_FULL, edge * share);   // the film's part only, not a snow glint's
         // standing water: the asphalt under it is dark and its own reflection is lost in the water (f0 to 0)
         s.albedo = lerp(s.albedo, s.albedo * 0.35, puddle);
         s.f0 = lerp(s.f0, 0.0, puddle);
