@@ -39,10 +39,11 @@ float JoineryHashF(float s)
 }
 // Flats' own wooden windows: nearly all white enamel (review/walls3/windows_refs.md, the 1-464 photo), a few brown,
 // a few stripped to grey wood. Deterministic per window key.
-float JoinerySeed(uint64_t key)
+// want: 0 white, 1 brown, 2 stripped, -1 by the flats' shares.
+float JoinerySeed(uint64_t key, int want = -1)
 {
     const float u = static_cast<float>((key * 0x9e3779b97f4a7c15ull) >> 40) * (1.0f / 16777216.0f);
-    const int want = u < 0.86f ? 0 : (u < 0.95f ? 1 : 2);
+    if (want < 0) want = u < 0.86f ? 0 : (u < 0.95f ? 1 : 2);
     for (uint32_t i = 0; i < 64; ++i)
     {
         const float s = static_cast<float>(JoineryHashU(static_cast<uint32_t>(key) ^ (i * 0x9e3779b9u)) >> 8) * (1.0f / 16777216.0f);
@@ -368,7 +369,6 @@ private:
     void GlazedLeaf(const Wall& w, float a0, float b0, float a1, float b1, float f0, float f1, float g, float stile,
                     bool proud, uint32_t glassFlags, float foot = 0.0f, uint32_t in = 0u)
     {
-        const float bw = 0.010f, bz = 0.015f;   // bead face and depth
         const float low = foot > 0.0f ? foot : stile;
         const uint32_t o = proud ? SIDE_ALL : 0u;
         Bar(w, a0, b0, a0 + stile, b1, f0, f1, SIDE_R | (o & SIDE_L) | (o & (SIDE_B | SIDE_T)) | in);
@@ -376,11 +376,19 @@ private:
         Bar(w, a0 + stile, b0, a1 - stile, b0 + low, f0, f1, SIDE_T | (o & SIDE_B) | (foot > 0.0f ? SIDE_B : 0u) | in);
         Bar(w, a0 + stile, b1 - stile, a1 - stile, b1, f0, f1, SIDE_B | (o & SIDE_T) | in);
         const float i0 = a0 + stile, i1 = a1 - stile, j0 = b0 + low, j1 = b1 - stile;
+        Beads(w, i0, j0, i1, j1, g);
+        Pane(w, i0 + kBeadW, j0 + kBeadW, i1 - kBeadW, j1 - kBeadW, g, glassFlags, false);
+    }
+
+    // The four beads that hold the glass of one opening at depth g.
+    static constexpr float kBeadW = 0.010f;     // bead face
+    void Beads(const Wall& w, float i0, float j0, float i1, float j1, float g)
+    {
+        const float bw = kBeadW, bz = 0.015f;   // bead depth
         Bar(w, i0, j0, i0 + bw, j1, g - bz, g, SIDE_R);
         Bar(w, i1 - bw, j0, i1, j1, g - bz, g, SIDE_L);
         Bar(w, i0 + bw, j0, i1 - bw, j0 + bw, g - bz, g, SIDE_T);
         Bar(w, i0 + bw, j1 - bw, i1 - bw, j1, g - bz, g, SIDE_B);
-        Pane(w, i0 + bw, j0 + bw, i1 - bw, j1 - bw, g, glassFlags, false);
     }
 
     // Painted wooden window with paired sashes (GOST 11214-86, type S, drawing 12): a 94 mm deep box of 55 mm
@@ -875,7 +883,6 @@ private:
         bnd.push_back(Ttop);
         UVRect door{cu - entrance::kHalfWidth, entrance::kSill, cu + entrance::kHalfWidth, entrance::kHead};
         const float leafD = entrance::kLeafD;
-        const float stairSeed = H(tkey, 5);
 
         for (size_t i = 0; i + 1 < bnd.size(); ++i)
         {
@@ -932,24 +939,38 @@ private:
             b_.Rect(At(w, tu0, sv0, -P), At(w, tu1, sv1, -P), w.N, {{At(w, win.u0, win.v0, -P), At(w, win.u1, win.v1, -P)}});
             Reveal(w, win, -P, -P + 0.2f);
             Sill(w, win, -P);
-            // Stairwell joinery: frame with a cross, the odd pane boarded up.
+            // Stairwell joinery, of the flats' profiles: a box, a mullion and two plain sashes with no fortochka, the odd
+            // pane boarded up. The housing office painted a whole stairwell at once and in its own dark brown, not in the
+            // tenants' white (refphotos/tomsk_panel_khrushchyovka.jpg, the column above the entrance).
             b_.facade = false;
             b_.material = MAT_FRAME;
-            b_.seed = stairSeed;
-            const float ft = 0.06f, dF = -P + 0.1f, fd = 0.07f;
-            Bar(w, win.u0, win.v0, win.u0 + ft, win.v1, dF, dF + fd);
-            Bar(w, win.u1 - ft, win.v0, win.u1, win.v1, dF, dF + fd);
-            Bar(w, win.u0 + ft, win.v0, win.u1 - ft, win.v0 + ft, dF, dF + fd);
-            Bar(w, win.u0 + ft, win.v1 - ft, win.u1 - ft, win.v1, dF, dF + fd);
-            Bar(w, cu - 0.03f, win.v0 + ft, cu + 0.03f, win.v1 - ft, dF - 0.004f, dF + fd);
-            float tv = win.v0 + 0.75f;
-            Bar(w, win.u0 + ft, tv, cu - 0.03f, tv + 0.05f, dF - 0.004f, dF + fd);
-            Bar(w, cu + 0.03f, tv, win.u1 - ft, tv + 0.05f, dF - 0.004f, dF + fd);
-            float gd = dF + 0.035f;
-            Pane(w, win.u0 + ft, win.v0 + ft, cu - 0.03f, tv, gd, VF_STAIRWELL, H(key, 60) < 0.12f);
-            Pane(w, cu + 0.03f, win.v0 + ft, win.u1 - ft, tv, gd, VF_STAIRWELL, H(key, 61) < 0.12f);
-            Pane(w, win.u0 + ft, tv + 0.05f, cu - 0.03f, win.v1 - ft, gd, VF_STAIRWELL, H(key, 62) < 0.08f);
-            Pane(w, cu + 0.03f, tv + 0.05f, win.u1 - ft, win.v1 - ft, gd, VF_STAIRWELL, false);
+            const float paint = JoinerySeed(tkey, 1), room = H(tkey, 5);   // the glass's seed is the stairwell's paint
+            b_.seed = paint;
+            const float bf = 0.055f, bd = 0.094f, mw = 0.0275f, sw = 0.048f, dF = -P + 0.1f;
+            const float s0 = dF + 0.014f, s1 = s0 + 0.042f, gz = s0 + 0.022f;
+            Bar(w, win.u0, win.v0, win.u0 + bf, win.v1, dF, dF + bd, SIDE_R);
+            Bar(w, win.u1 - bf, win.v0, win.u1, win.v1, dF, dF + bd, SIDE_L);
+            Bar(w, win.u0 + bf, win.v0, win.u1 - bf, win.v0 + bf, dF, dF + bd, SIDE_T);
+            Bar(w, win.u0 + bf, win.v1 - bf, win.u1 - bf, win.v1, dF, dF + bd, SIDE_B);
+            Bar(w, cu - mw, win.v0 + bf, cu + mw, win.v1 - bf, dF, dF + bd, SIDE_L | SIDE_R);
+            const float lap = 0.002f;                    // the sash runs under the box's edge: no light through the seam
+            const float b0 = win.v0 + bf - lap, b1 = win.v1 - bf + lap;
+            const float j0 = b0 + sw + lap, j1 = b1 - sw - lap;
+            const float bead = isMain_ ? kBeadW : 0.0f;   // beads of 10 mm do not show across the yard
+            for (int side = 0; side < 2; ++side)
+            {
+                const float a0 = (side == 0 ? win.u0 + bf : cu + mw) - lap, a1 = (side == 0 ? cu - mw : win.u1 - bf) + lap;
+                const float i0 = a0 + sw + lap, i1 = a1 - sw - lap;
+                Bar(w, a0, b0, i0, b1, s0, s1, SIDE_R);
+                Bar(w, i1, b0, a1, b1, s0, s1, SIDE_L);
+                Bar(w, i0, b0, i1, j0, s0, s1, SIDE_T);
+                Bar(w, i0, j1, i1, b1, s0, s1, SIDE_B);
+                if (isMain_) Beads(w, i0, j0, i1, j1, gz);
+                b_.seed = room;
+                Pane(w, i0 + bead, j0 + bead, i1 - bead, j1 - bead, gz, VF_STAIRWELL,
+                     H(key, 60 + static_cast<uint64_t>(side)) < 0.12f);
+                b_.seed = paint;
+            }
             recFloor_ = k;
             if (FacadeSlot* slot = NewSlot(FacadeSlot::kStair, w, u0, sv0, W_, sv1 - sv0, win, -P))
                 slot->frameD = 0.1f;
