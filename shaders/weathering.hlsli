@@ -821,6 +821,9 @@ void ApplyWetness(PixelIn pin, inout Surface s, float snow, float cavity)
     // A lamp then shows only in the enamel's own broad lobe.
     if (pin.material == MAT_PAINTED_METAL && pin.panelSize.x == 0.0 && pin.panelSize.y == 0.0)
         wet *= 1.0 - saturate(pin.panelPos.y);
+    // Chalked yard enamel (YARD_ENAMEL, street_mat.hlsli) soaks the rain up; no film stands on it to mirror a lamp.
+    if (pin.material == MAT_PAINTED_METAL && pin.panelSize.y < -2.5)
+        wet *= 0.15;
     float por = Porosity(pin.material);
     s.albedo *= lerp(1.0, 0.62, wet * por);
     s.rough = lerp(s.rough, s.rough * lerp(0.92, 0.8, up), wet * por);

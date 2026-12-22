@@ -86,6 +86,11 @@ float ShaderHashF(float s)
     std::memcpy(&u, &s, 4);
     return static_cast<float>(HashU32(u * 747796405u + 2891336453u) >> 8) * (1.0f / 16777216.0f);
 }
+// Yard enamel: paint brushed on by the housing office, years ago (ShadeYardEnamel, shaders/street_mat.hlsli; mirrors
+// YARD_ENAMEL there). MAT_PAINTED_METAL with VF_ALBEDO_OVERRIDE (windowRect = paint, roughness) and
+//   panelSize.y = YARD_ENAMEL - sheet height (m); panelSize.x = sheet width (m), 0 a small part, -1 rubber under the paint;
+//   panelPos = place on the sheet from its lower left corner, on rubber along and round the strip (m); extra.y = wear 0..1 (folds, ribs, tread).
+constexpr float YARD_ENAMEL = -3.0f;
 enum Paint { PAINT_WHITE, PAINT_BROWN, PAINT_GREY };
 float PaintSeed(Rng& rng, Paint p)
 {
@@ -487,6 +492,91 @@ private:
             }
     }
 
+    size_t Vertices() { return b_.mesh().vertices.size(); }
+
+    // Paints everything emitted since `first` with yard enamel; wear(k) is the k-th vertex's wear.
+    template <class Wear>
+    void Enamel(size_t first, float3 paint, float rough, float width, float height, Wear wear)
+    {
+        auto& vs = b_.mesh().vertices;
+        for (size_t i = first; i < vs.size(); ++i)
+        {
+            Vertex& v = vs[i];
+            v.material = MAT_PAINTED_METAL;
+            v.flags |= VF_ALBEDO_OVERRIDE;
+            v.windowRect = {paint.x, paint.y, paint.z, rough};
+            v.panelPos = {0, 0};
+            v.panelSize = {width, YARD_ENAMEL - height};
+            v.extra.y = wear(i - first);
+        }
+    }
+    // The same for one sheet, spanned by the edges u and v from its lower left corner o (in F).
+    template <class Wear>
+    void EnamelSheet(size_t first, const Frame& F, V3 o, V3 u, V3 v, float3 paint, float rough, Wear wear)
+    {
+        const float w = Length(u), h = Length(v);
+        Enamel(first, paint, rough, w, h, wear);
+        auto& vs = b_.mesh().vertices;
+        const V3 at = F.P(o), du = F.D(u) * (1.0f / w), dv = F.D(v) * (1.0f / h);
+        for (size_t i = first; i < vs.size(); ++i)
+        {
+            const V3 d = V3{vs[i].pos.x, vs[i].pos.y, vs[i].pos.z} - at;
+            vs[i].panelPos = {std::clamp(Dot(d, du), 0.0f, w), std::clamp(Dot(d, dv), 0.0f, h)};
+        }
+    }
+
+    // Places rubber emitted by SmoothStrip (rows of `row` vertices) by true lengths: the sections are drawn unevenly,
+    // so the strip's own uv would stretch the flakes. Distance along is taken at the row's middle vertex.
+    void AlongStrip(size_t first, size_t row)
+    {
+        auto& vs = b_.mesh().vertices;
+        auto gap = [&](size_t a, size_t b) {
+            const auto &p = vs[a].pos, &q = vs[b].pos;
+            return Length(V3{p.x - q.x, p.y - q.y, p.z - q.z});
+        };
+        float along = 0;
+        for (size_t r = first; r + row <= vs.size(); r += row)
+        {
+            if (r > first) along += gap(r + row / 4, r - row + row / 4);
+            float round = 0;
+            for (size_t j = 0; j < row; ++j)
+            {
+                if (j) round += gap(r + j, r + j - 1);
+                vs[r + j].panelPos = {along, round};
+            }
+        }
+    }
+
+    // Snow on a closed lid, w wide and d deep from z0: rounded edges that wander, and the strip round the handle
+    // knocked clear by whoever lifted the lid last.
+    void LidSnow(const Frame& F, float w, float z0, float d, float y, uint64_t key)
+    {
+        const size_t first = Vertices();
+        b_.material = MAT_SNOW;
+        constexpr int nx = 24, nz = 12;
+        const float deep = 0.055f + 0.025f * Hash01(key, 41), p0 = 6.28f * Hash01(key, 42), grab = 0.10f * (Hash01(key, 43) - 0.5f);
+        auto point = [&](int i, int j) {
+            const float s = 0.5f - 0.5f * std::cos(kPi * static_cast<float>(i) / nx), t = 0.5f - 0.5f * std::cos(kPi * static_cast<float>(j) / nz);
+            const float x0 = (s - 0.5f) * w;
+            const float side = 0.012f + 0.010f * std::sin(9.0f * t + p0), back = 0.012f + 0.010f * std::sin(7.0f * s + 2.0f * p0);
+            const float hand = (x0 - grab) / 0.20f;
+            const float front = 0.022f + 0.014f * std::sin(11.0f * s + p0) + 0.15f * std::exp(-hand * hand * hand * hand);
+            const float x = x0 * (1.0f - 2.0f * side / w), z = z0 + back + t * (d - back - front);
+            const float edge = std::min({s * w, (1.0f - s) * w, t * d, (1.0f - t) * d}) / 0.055f;
+            const float round = edge < 1.0f ? std::sqrt(std::max(0.0f, 1.0f - (1.0f - edge) * (1.0f - edge))) : 1.0f;
+            const float lie = 0.86f + 0.14f * std::sin(4.0f * x + p0) * std::sin(5.0f * z + 1.7f * p0);
+            return V3{x, y + deep * round * lie, z};
+        };
+        SmoothStrip(F, nx, nz, false, false, w, d, point);
+        auto& vs = b_.mesh().vertices;
+        for (size_t i = first; i < vs.size(); ++i)
+        {
+            vs[i].panelPos = {0, 1};
+            vs[i].panelSize = {w, d};
+            vs[i].extra.y = 0;
+        }
+    }
+
     // Torus around local Y at c: ring radius R, tube radius r. deform(p, phi, theta) may move points.
     template <class Fn>
     void Torus(const Frame& F, V3 c, float R, float r, int segs, int sides, Fn deform)
@@ -701,11 +791,18 @@ private:
 
     // ---------------------------------------------------------- bins
     // Old steel container, tapered (wider at the top), open, on four stub legs; local front = +Z.
-    void Container(const std::string& name, const Frame& F, int lidState, uint64_t key)
+    void Container(const std::string& name, const Frame& F, int lidState, uint64_t key, bool odd)
     {
         Begin(name, F.t, 0, {0.68f, lidState == 1 ? 1.06f : 0.62f, 0.53f}, 2u);
-        b_.material = MAT_RUST_METAL;
+        b_.material = MAT_PAINTED_METAL;
         b_.seed = Hash01(key, 1);
+        // One lot of grey-blue or grey-green per yard, faded unevenly; one bin came from elsewhere, in ochre.
+        const float fade = 0.88f + 0.24f * Hash01(key, 31);
+        const bool green = Hash01(seed_, 52) < 0.5f;
+        const float3 lot = green ? float3{0.40f, 0.475f, 0.415f} : float3{0.385f, 0.455f, 0.495f};
+        const float3 paint = odd ? float3{0.52f * fade, 0.42f * fade, 0.255f * fade} : float3{lot.x * fade, lot.y * fade, lot.z * fade};
+        const float rough = 0.78f;
+        auto flat = [](float wear) { return [wear](size_t) { return wear; }; };
         const float hb = 0.13f, H = 1.05f, bx = 0.55f, bz = 0.37f, tx = 0.63f, tz = 0.45f, th = 0.03f;
         V3 B[4] = {{-bx, hb, -bz}, {bx, hb, -bz}, {bx, hb, bz}, {-bx, hb, bz}};
         V3 T[4] = {{-tx, hb + H, -tz}, {tx, hb + H, -tz}, {tx, hb + H, tz}, {-tx, hb + H, tz}};
@@ -730,11 +827,23 @@ private:
                 const float edge = std::min({1.0f, 6.0f * u, 6.0f * (1.0f - u), ribHeight});
                 return p + out * (0.020f * rib * ribHeight - 0.025f * edge * std::exp(-dentX * dentX - dentY * dentY));
             };
+            size_t first = Vertices();
             SmoothStrip(F, 24, 10, false, false, Length(T[k1] - T[k]), H, panel);
+            // Wear where the sheet stands proud of its plane (ribs) or is knocked in (the dent).
+            const V3 up = (T[k] + T[k1] - B[k] - B[k1]) * 0.5f, low = Lerp(B[k], B[k1], 0.5f);
+            const V3 along = Normalize(B[k1] - B[k]) * Length(T[k1] - T[k]);
+            EnamelSheet(first, F, low - along * 0.5f, along, up, paint, rough, [&](size_t n) {
+                const int i = static_cast<int>(n) / 11, j = static_cast<int>(n) % 11;
+                const float u = static_cast<float>(i) / 24.0f, v = static_cast<float>(j) / 10.0f;
+                return std::min(1.0f, std::fabs(Dot(panel(i, j) - Lerp(Lerp(B[k], B[k1], u), Lerp(T[k], T[k1], u), v), out)) / 0.022f);
+            });
+            first = Vertices();
             Quad(F, In(B[k], th) + V3{0, th, 0}, In(B[k1], th) + V3{0, th, 0},
                  In(T[k1], th), In(T[k], th), -out);
             Quad(F, T[k], T[k1], In(T[k1], th), In(T[k], th), {0, 1, 0});
+            Enamel(first, paint, rough, 0, 0, flat(0.8f));   // inside and mouth: scraped by every load
         }
+        size_t part = Vertices();
         Quad(F, B[0], B[1], B[2], B[3], {0, -1, 0});
         Quad(F, In(B[0], th) + V3{0, th, 0}, In(B[1], th) + V3{0, th, 0},
              In(B[2], th) + V3{0, th, 0}, In(B[3], th) + V3{0, th, 0}, {0, 1, 0});
@@ -754,6 +863,8 @@ private:
         for (float x : {-0.39f, 0.39f})
             Rod(F, {x - 0.055f, hb + H + 0.014f, -tz}, {x + 0.055f, hb + H + 0.014f, -tz}, 0.019f, 10);
 
+        Enamel(part, paint, rough, 0, 0, flat(0.55f));
+
         if (lidState != 2)
         {
             // The lid rotates about the same rear hinge in both states.
@@ -763,8 +874,14 @@ private:
                                  {half, 0.015f, front}, {-half, 0.015f, front}};
             const V3 inner[4] = {{-half + 0.004f, -0.009f, -0.016f}, {half - 0.004f, -0.009f, -0.016f},
                                  {half - 0.004f, -0.009f, front - 0.004f}, {-half + 0.004f, -0.009f, front - 0.004f}};
+            const V3 across{2.0f * half, 0, 0}, deep{0, 0, front + 0.020f};
+            size_t sheet = Vertices();
             Quad(lid, outer[0], outer[1], outer[2], outer[3], {0, 1, 0});
+            EnamelSheet(sheet, lid, outer[0], across, deep, paint, rough, flat(0.15f));
+            sheet = Vertices();
             Quad(lid, inner[0], inner[1], inner[2], inner[3], {0, -1, 0});
+            EnamelSheet(sheet, lid, outer[0], across, deep, paint, rough, flat(0.25f));
+            part = Vertices();
             constexpr V3 facing[4] = {{0, 0, -1}, {1, 0, 0}, {0, 0, 1}, {-1, 0, 0}};
             for (int side = 0; side < 4; ++side)
             {
@@ -774,6 +891,8 @@ private:
             Rod(lid, {-0.105f, 0.037f, 2.0f * tz - 0.055f}, {0.105f, 0.037f, 2.0f * tz - 0.055f}, 0.012f, 8);
             for (float x : {-0.105f, 0.105f})
                 Rod(lid, {x, 0.019f, 2.0f * tz - 0.055f}, {x, 0.037f, 2.0f * tz - 0.055f}, 0.012f, 8);
+            Enamel(part, paint, rough, 0, 0, flat(0.6f));
+            if (lidState == 0) LidSnow(lid, 2.0f * half, -0.020f, front + 0.020f, 0.016f, key);
         }
 
         if (lidState != 0)
@@ -885,7 +1004,7 @@ private:
                 int lid = Hash01(key, 8) < 0.45f ? 0 : (Hash01(key, 8) < 0.8f ? 1 : 2);
                 char nm[32];
                 std::snprintf(nm, sizeof(nm), "bin_container_%d", i);
-                Container(nm, C, lid, key);
+                Container(nm, C, lid, key, i == 1);
             }
             // Spilled bags in front.
             for (int i = 0; i < 6; ++i)
@@ -1242,11 +1361,19 @@ private:
     {
         const Frame F = At(p, yaw);
         Begin(name, p, yaw, {0.51f, 0.4f, 0.39f}, 2u);
-        // The existing scanned enamel finish supplies the flakes and bare
-        // patches. The tyre and neck share the same white paint seed.
+        // White paint brushed over rubber: it goes first where the tread stands proud (extra.y).
         b_.material = MAT_FRAME;
         b_.seed = PaintSeed(rng_, PAINT_WHITE);
+        const float3 white{0.66f, 0.65f, 0.61f}, beak{0.50f, 0.13f, 0.035f};
+        size_t first = Vertices();
         TyreRing(F, true);
+        Enamel(first, white, 0.82f, -1, 0, [](size_t n) {
+            const int i = static_cast<int>(n) / 13, j = static_cast<int>(n) % 13 % 12;
+            if (j >= 1 && j <= 3) return (i + j) % 4 == 0 ? 0.0f : 0.95f;   // groove, tread block
+            return j == 4 || j == 0 ? 0.55f : 0.2f;                         // shoulders, walls
+        });
+        AlongStrip(first, 13);
+        first = Vertices();
 
         // The neck is a flat strip of tread, sprung into an S. Its crown
         // has a rounded rectangular section, with the cut edges in view.
@@ -1279,7 +1406,17 @@ private:
         SmoothStrip(F, segments, sides, false, true, 0.94f, 0.14f, point);
         std::vector<V3> tip;
         for (int j = 0; j < sides; ++j) tip.push_back(point(segments, j));
+        const size_t cut = Vertices() - first;
         Fan(F, tip, Normalize(centre(segments) - centre(segments - 1)));
+        Enamel(first, white, 0.82f, -1, 0, [cut](size_t n) {
+            const int i = static_cast<int>(n) / 11, j = static_cast<int>(n) % 11 % 10;
+            if (n >= cut) return 0.5f;
+            return j == 2 || j == 3 || j == 7 || j == 8 ? 0.8f : (i % 4 == 1 ? 0.0f : 0.45f);   // cut edges, grooves, face
+        });
+        AlongStrip(first, 11);
+        auto& vs = b_.mesh().vertices;
+        for (size_t n = 0; first + n < vs.size(); ++n)
+            if (n >= cut || n / 11 >= 32) vs[first + n].windowRect = {beak.x, beak.y, beak.z, 0.75f};
         End();
     }
 

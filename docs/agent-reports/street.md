@@ -749,3 +749,41 @@ Round 1 rebuilds the existing bin pad models in `scenery_life.cpp`. The bins use
 Round 1 stock versus candidate at 1600 × 900, 4× MSAA: 1,589,468 versus 1,615,076 triangles (+25,608 under the revised +26,000 budget), 4.618 versus 4.641 ms street_overview (+0.023 ms, noise 0.278 ms), and median BuildScene 9.677 versus 9.763 s (+0.086 s). Raw timings and the stock and round 1 captures are in review/street/bins-swans-r1. Round 1 showed a readable tyre strip and good bag silhouettes, with dark bin fronts and unnaturally rectangular paint chips. The coordinator kept the geometry and handed the finish to another session. The final geometry uses three 20 mm front ribs and a uniform swan material, and replaces overlapping lid boxes with a single folded shell. These timings describe the rendered first round; the geometry handoff did not start a new look round.
 
 The exact stock fixture passed geomtest at 1.706 m² coplanar area against the unchanged 1.75 m² limit. Round 1 added 0.132 m² of same-material bin overlap. The folded shell joins the lid faces at boundaries and removes the coplanar overlap from the earlier plate and folded-edge boxes. All 39 courtyard fixture positions and yaws match stock exactly. The final geometry passes the registered test suite and street ownership check. The paired GPU and BuildScene measurements above are from round 1. Nine optional albedo texture checks were skipped in the final test worktree because scan files were absent there.
+
+## Paint on the bins and tyre swans, claude-1, 2026-12-22, branch `street/bins-paint` (on codex's shapes, 6e0f9ea)
+
+### References
+- GOST 12917-78 https://meganorm.ru/mega_doc/norm/gost_gosudarstvennyj-standart/27/gost_12917-78_gosudarstvennyy_standart_soyuza_ssr.html
+  (in force 1980 to 1985): household-waste containers of 2 mm sheet, 1.5 mm lids, hot-dip galvanised, painting allowed instead. So a fresh
+  flake shows dull zinc, and rust sits where the wear is deep. It names no colour.
+- https://skillbox.ru/media/design/shinolebedi/: tyre swans are cut from tyres and painted white. Shapes and the worn white finish: the
+  section above. No photo was held to put beside the render.
+- **Estimated:** all colours, how much paint is gone, and that it goes from the tread's blocks before its grooves.
+
+### What changed
+- One finish, yard enamel (`ShadeYardEnamel`, street_mat.hlsli): MAT_PAINTED_METAL with panelSize.y <= -3. Chalked paint with rain runs,
+  flakes where the piece stands proud (a wear value per vertex: ribs, the dent, tread blocks, cut edges), at a sheet's rim and at its foot, and
+  under them zinc and rust, or grey rubber. Dirt at the ground line. The constant is mirrored in scenery_life.cpp and street_mat.hlsli.
+- Bins: one lot of grey-blue or grey-green per yard, faded unevenly, one ochre bin. Snow lies on a closed lid, knocked off round the handle.
+- Swans: white with an orange beak. Flakes are laid out by true lengths along and round the strip, so they do not stretch.
+- weathering.hlsli: rain leaves almost no film on this chalked paint, which removes the hard lamp glare on the lid.
+- scenerytest: paint pale and rough, wear and sheet place in range, rubber only on swans, the tread worn before the grooves, two paints in
+  the yard. streettest skips snow with panelSize > 0, as on `shading/sill-snow`.
+
+### Budgets (none was set | measured), against 6e0f9ea
+- GPU 1600x900 (steadyab, 5 rounds): street_bins +0.091 ms (0.930 -> 1.021, noise 0.077: a real cost, in that view only); street_overview
+  -0.001 (noise 0.284), street_entry -0.008 (0.099).
+- Triangles: +576, the snow on the one closed lid. run_tests 28/28, 0 warnings. The new scenerytest checks have no mutation checks.
+
+### Look (2 of 2 rounds, `review/street/bins-paint-r1` and `r2`, before: `review/street/bins-swans-r2`)
+Giveaways left: the sides turned away from the light stay dark (`bin_close`); up close the flakes' outlines are rounded noise shapes; the
+snow on the lid has a hard end where it meets the handle's gap; the enclosure's concrete is still near black.
+
+### Ingenuity
+- **Reuse:** one finish serves steel bins and rubber swans; its rust is the parked cars' scan, and its wear follows the shapes codex built.
+- **Shortcut:** flakes are noise in the shader, not lifted paint. Seen from under half a metre their edges are flat and rounded.
+- **How did they:** the housing office brushed on whatever paint it had and never stripped it, so it fails where things are knocked and wet;
+  the code puts wear in exactly those places.
+
+### Restart point (paint)
+Waits for the look verdict; no further round.

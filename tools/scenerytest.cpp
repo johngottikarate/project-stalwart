@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <set>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -972,7 +973,8 @@ int main(int argc, char** argv)
         geo::MeshBuilder lifeBuilder(life.mesh);
         std::vector<geo::CourtyardObject> objects;
         geo::BuildCourtyardLife(cfg, site, lifeBuilder, life, &objects);
-        size_t bins = 0, bags = 0, swans = 0, planters = 0;
+        size_t bins = 0, bags = 0, swans = 0, planters = 0, lidSnow = 0;
+        std::set<int> binPaint;   // red to blue ratio: the hue, whatever the fading
         for (const auto& object : objects)
         {
             const bool bin = object.name.starts_with("bin_container_");
@@ -985,17 +987,35 @@ int main(int argc, char** argv)
             swans += swan;
             planters += planter;
             float top = -1.0f;
-            size_t finish = 0;
+            size_t finish = 0, badPaint = 0, proud = 0, groove = 0, other = 0;
             for (size_t i = object.firstVertex; i < object.firstVertex + object.vertexCount; ++i)
             {
                 const Vertex& v = life.mesh.vertices[i];
                 top = std::max(top, v.pos.y - object.position.y);
-                if (bin && v.material == MAT_RUST_METAL)
+                const bool enamel = v.material == MAT_PAINTED_METAL && v.panelSize.y <= -3.0f;
+                if (bin && enamel)
                     ++finish;
-                if ((swan && v.material == MAT_FRAME) ||
+                if (enamel)
+                {   // yard enamel: rubber under a swan, steel under a bin; pale paint, wear and sheet place in range
+                    const float lum = 0.2126f * v.windowRect.x + 0.7152f * v.windowRect.y + 0.0722f * v.windowRect.z;
+                    const bool onSheet = v.panelSize.x <= 0.0f || (v.panelPos.x >= 0 && v.panelPos.x <= v.panelSize.x &&
+                                                                 v.panelPos.y >= 0 && v.panelPos.y <= -3.0f - v.panelSize.y + 1e-4f);
+                    if ((v.panelSize.x < 0) != swan || !(v.flags & VF_ALBEDO_OVERRIDE) || lum < 0.18f || lum > 0.75f ||
+                        v.windowRect.w < 0.6f || v.extra.y < 0 || v.extra.y > 1 || !onSheet)
+                        ++badPaint;
+                    if (bin) binPaint.insert(static_cast<int>(std::lround(20.0f * v.windowRect.x / v.windowRect.z)));
+                    if (swan) (v.extra.y > 0.9f ? proud : v.extra.y < 0.01f ? groove : other)++;
+                }
+                if (bin && v.material == MAT_SNOW)
+                    ++lidSnow;
+                if ((swan && enamel) ||
                     (planter && v.material == MAT_CLOTH))
                     ++finish;
             }
+            if (badPaint > 0)
+                Fail("yard_enamel", static_cast<int>(badPaint), object.name + " has paint, wear or sheet values out of range");
+            if (swan && (proud == 0 || groove == 0))
+                Fail("swan_wear", 1, object.name + " does not wear on the tread before the grooves");
             if (bin && (finish < 200 || top < 1.18f))
                 Fail("bin_shell", 1, object.name + " lacks a formed body, rim or trunnions");
             if (bag && (object.vertexCount < 200 || top < 0.19f))
@@ -1009,6 +1029,9 @@ int main(int argc, char** argv)
         }
         if (site.binPad.valid && bins && (bins != static_cast<size_t>(std::clamp(cfg.Int("life", "bins", 4), 3, 4)) || bags != 6))
             Fail("bin_pad_objects", 1, "placed bin pad has a partial set of bins or bags");
+        if (bins > 1 && binPaint.size() != 2)
+            Fail("bin_paint", 1, "the bins are not one lot of paint and one odd one out");
+        std::printf("  bins: %zu paints, %zu lid snow vertices\n", binPaint.size(), lidSnow);
         std::printf("  tested %zu bins, %zu bags, %zu swans, %zu planters\n", bins, bags, swans, planters);
     }
 
