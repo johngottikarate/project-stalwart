@@ -169,7 +169,7 @@ float BarkSnow(PixelIn pin, inout Surface s, float2 relief)
     s.N = normalize(lerp(s.N, SnowTangentNormal(pin, a.n, 0.8), snow * lerp(0.35, 1.0, cushion)));
     s.occl = lerp(s.occl, saturate(pin.ao), snow * lerp(0.5, 1.0, cushion));
     float thin = 1.0 - deep;
-    SnowGlints(pin, s, s.N, snow * (1.0 - thin));
+    s.glint = snow * (1.0 - thin);
     return snow;
 }
 #endif

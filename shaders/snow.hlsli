@@ -207,10 +207,14 @@ float SnowFootprint(float3 wpos)
     return 2.0 * w / max(py * g.screenSize.y, 1.0);
 }
 
-// Glints on a snowy surface with shading normal N (weight = how much of the pixel is snow).
-void SnowGlints(PixelIn pin, inout Surface s, float3 N, float weight)
+// Glints on the pixel's snow (s.glint = how much of it glints, set by the snow paths). Called ONCE, after them, in scene.hlsl:
+// every call is inlined, and with one in each of six paths this small function was half of what WARP needs to compile the snow;
+// the sixth took hosted CI past its 300 s (2026-12-22, engine.md).
+void SnowGlints(PixelIn pin, inout Surface s)
 {
-    if (weight <= 0.0) return;
+    float3 N = s.N;
+    float weight = s.glint;
+    [branch] if (weight <= 0.0) return;
     float lv = max(0.0, SnowLog2(SnowFootprint(pin.wpos) / SNOW_GLINT_CELL));
     float l0 = floor(lv), fr = lv - l0;
     float best = 0.0;
@@ -323,7 +327,7 @@ float SnowBank(PixelIn pin, inout Surface s)
     float wet = max(foot * 0.8, saturate(g.wetness) * 0.4 * (1.0 - drifted));
     s.rough = lerp(s.rough, 0.35, wet);
     s.albedo *= lerp(1.0, 0.8, foot * 0.6);
-    SnowGlints(pin, s, s.N, (1.0 - grit) * (1.0 - wet));
+    s.glint = max(s.glint, (1.0 - grit) * (1.0 - wet));
     return 1.0;
 }
 
@@ -354,7 +358,7 @@ void SnowGroundSkirt(PixelIn pin, inout Surface s)
     s.N = normalize(lerp(s.N, SnowTangentNormal(pin, sl.n, 0.8), slush));
     s.N = normalize(lerp(s.N, SnowTangentNormal(pin, cr.n, 1.0), crumbs));
     s.metal *= 1.0 - max(slush, crumbs);
-    SnowGlints(pin, s, s.N, crumbs);
+    s.glint = max(s.glint, crumbs);
 }
 
 // SnowScanDropTile for the height: its grain about the scan's own mean height (the 1x1 mip).
@@ -513,7 +517,7 @@ float SnowGround(PixelIn pin, inout Surface s, float slope, float lift)
     }
     s.N = normalize(lerp(s.N, normalize(Ns + Nd - pin.Ng), snow));
     s.occl = lerp(s.occl, lerp(saturate(s.occl * 1.15), 1.0, deep), snow);
-    SnowGlints(pin, s, s.N, snow * (1.0 - slush) * lerp(1.0, 1.4, scour) * (1.0 - 0.6 * worked));
+    s.glint = max(s.glint, snow * (1.0 - slush) * lerp(1.0, 1.4, scour) * (1.0 - 0.6 * worked));
     return snow;
 }
 
@@ -537,7 +541,7 @@ float SnowOnCar(PixelIn pin, inout Surface s)
     s.rough = a.rough;
     s.metal = 0.0;
     s.N = SnowTangentNormal(pin, a.n, 0.6);
-    SnowGlints(pin, s, s.N, 0.4);
+    s.glint = max(s.glint, 0.4);
     return 1.0;
 }
 
@@ -638,7 +642,7 @@ float ApplySnow(PixelIn pin, inout Surface s)
     s.metal = lerp(s.metal, 0.0, snow);
     s.N = normalize(lerp(s.N, SnowTangentNormal(pin, a.n, 1.0), snow));
     s.occl = lerp(s.occl, saturate(s.occl * 1.15), snow);
-    SnowGlints(pin, s, s.N, snow * (1.0 - slush));
+    s.glint = max(s.glint, snow * (1.0 - slush));
     return snow;
 }
 #endif

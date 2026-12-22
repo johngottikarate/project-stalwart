@@ -309,6 +309,7 @@ float4 PSMain(VSOut i) : SV_Target
         if (!s.indoor)
         {
             snow = i.material == MAT_BARK ? BarkSnow(pin, s, barkRelief) : ApplySnow(pin, s);
+            SnowGlints(pin, s);
             ApplyWetness(pin, s, snow, 1.0 - texAO);
             if (i.material == MAT_CLOTH)
                 s.coat *= cloth.film;   // cotton and pile drink the rain film

@@ -77,6 +77,7 @@ struct Surface
     float3 edgeTint;  // metals: reflectance at 82 degrees relative to Schlick's (1 = plain Schlick)
     float3 through;   // thin cloth: diffuse albedo for light that falls on the far face and shines through (0 = opaque)
     float  occlBack;  // ambient occlusion of the far face
+    float  glint;     // how much of the pixel is glinting snow: the snow paths set it, SnowGlints reads it once (scene.hlsl)
     bool   slot;      // inside a joint between panels: no lamp reaches it
 };
 
@@ -86,7 +87,7 @@ Surface DefaultSurface()
     s.albedo = 0.5; s.rough = 0.8; s.metal = 0.0; s.f0 = 0.04;
     s.N = float3(0, 1, 0); s.occl = 1.0; s.diffuseEnvBoost = 1.0; s.indoor = false; s.bake = 0;
     s.specAA = 0.0; s.coat = 0.0; s.coatRough = 0.05; s.coatF0 = 0.02; s.coatN = float3(0, 1, 0);
-    s.sheen = 0.0; s.sheenRough = 0.5; s.edgeTint = 1.0; s.through = 0.0; s.occlBack = 1.0; s.slot = false;
+    s.sheen = 0.0; s.sheenRough = 0.5; s.edgeTint = 1.0; s.through = 0.0; s.occlBack = 1.0; s.glint = 0.0; s.slot = false;
     return s;
 }
 
