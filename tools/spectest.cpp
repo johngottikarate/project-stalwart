@@ -371,6 +371,45 @@ void CheckPpr(const std::string& lighting, const std::string& weathering, const 
     Check(Contains(Function(weathering, "boolPprReceiver("), "returnPprOnDisc(pin.wpos.x,pin.wpos.y,pin.wpos.z,d.x,d.y,d.z,d.w,PPR_WATER_LEVEL_TOL);"),
           "receiver: PprOnDisc against g.ppr.planeDisc");
 }
+
+// ---- the rain film's place in the coat (weathering.hlsli ApplyWetness) --------------------------------------------
+// The film's roughness, f0 and normal are mixed in by its share of the resulting coat. Mixed by coverage instead, a
+// 6.75 % film on a door came out at roughness 0.061 instead of 0.22 and mirrored the lamp as a ruled disc.
+float FilmShare(float coat, float film)
+{
+    const float added = film * (1.0f - coat);
+    return added / std::max(coat + added, 1e-4f);
+}
+
+void CheckFilm(const std::string& weathering)
+{
+    const auto Mix = [](float a, float b, float t) { return a + (b - a) * t; };
+    constexpr float kBareRough = 0.05f, kDamp = 0.22f, kGlazeRough = 0.03f;   // DefaultSurface, WET_FILM_ROUGH_DAMP
+    for (float film : {0.01f, 0.05f, 0.0675f, 0.5f, 1.0f})
+        Near(Mix(kBareRough, kDamp, FilmShare(0.0f, film)), kDamp, "bare surface: a thin film has the film's own roughness");
+    for (float film : {0.05f, 0.5f, 1.0f})
+        Near(Mix(kGlazeRough, kDamp, FilmShare(1.0f, film)), kGlazeRough, "full glaze keeps its own roughness");
+    Near(FilmShare(0.0f, 0.0f), 0.0f, "no film, no share");
+    Near(FilmShare(0.5f, 1.0f), 0.5f, "half glazed under a full film: half the coat is film");
+    float last = -1.0f;
+    bool rising = true;
+    for (int i = 0; i <= 20; ++i)
+    {
+        const float s = FilmShare(0.3f, i / 20.0f);
+        rising &= s > last && s >= 0.0f && s <= 1.0f;
+        last = s;
+    }
+    Check(rising, "the share rises with the film and stays in 0..1");
+
+    Check(Contains(Function(weathering, "floatFilmShare("), "floatadded=film*(1.0-coat);returnadded/max(coat+added,1e-4);"),
+          "weathering.hlsli FilmShare is the function tested here");
+    const auto wet = Function(weathering, "voidApplyWetness(");
+    Check(Contains(wet, "floatshare=FilmShare(s.coat,film);s.coatRough=lerp(s.coatRough,filmRough,share);"
+                        "s.coatF0=lerp(s.coatF0,0.02,share);s.coatN=normalize(lerp(s.coat>0.0?s.coatN:filmN,filmN,share));"
+                        "s.coat=max(s.coat,film);"),
+          "ApplyWetness mixes the film's roughness, f0 and normal by its share, before the coverage grows");
+    Check(Contains(wet, "s.coatRough=lerp(s.coatRough,WET_FILM_ROUGH_FULL,edge*share);"), "a puddle's edge smooths only the film");
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -391,6 +430,7 @@ int main(int argc, char** argv)
     CheckRadiance();
     CheckShader(Compact(shader));
     CheckPpr(Compact(shader), Compact(weathering), Compact(scene));
+    CheckFilm(Compact(weathering));
     std::printf("spectest: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }
