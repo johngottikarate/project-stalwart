@@ -51,6 +51,7 @@ from pathlib import Path
 TOKEN_ENV = "STALWART_GPU_TOKEN"
 DEFAULT_ESTIMATE_MIN = 5.0
 CPU_JOBS = 2   # builds and test suites use every core: four at once (2026-12-21) made each four times slower
+LOWEST_PRIORITY = getattr(subprocess, "IDLE_PRIORITY_CLASS", 0)   # children inherit it: a build takes only what the owner's programs leave
 GAMES = {"cs2.exe", "csgo.exe"}
 # Every packaged Unreal Engine game is named <Project>-Win64-Shipping.exe (or -WinGDK-), so one ending finds them all.
 # A list of names missed the owner's game on 2026-12-21: renders ran beside it for hours and every timing was noise.
@@ -375,15 +376,21 @@ def cmd_cpu(root: Path, who: str, command: list[str], cwd: Path | None = None, m
             holder = read_marker(marker) or next((t for _, t, ok in tickets(marker) if ok), None)   # between two jobs: the next in line
             quiet = wants_quiet(holder) and not held_by_us(marker) and writer_alive(holder)
             # Marks sort by their start, so the oldest CPU_JOBS go first and the others keep their turn.
-            turn = sum(1 for p, _ in cpu_marks(marker) if mark_time(p) < mark_time(mark)) < CPU_JOBS
+            playing = games_running()
+            jobs = 1 if playing else CPU_JOBS
+            turn = sum(1 for p, _ in cpu_marks(marker) if mark_time(p) < mark_time(mark)) < jobs
             if not quiet and turn:
                 # No stdin: "cmd /c" typed in Git Bash becomes "cmd C:/", a prompt that waited nine minutes for a key
                 # (2026-12-21) and would have held every timing up. Without a keyboard it ends at once.
-                return subprocess.run(command, cwd=cwd or root, stdin=subprocess.DEVNULL).returncode
+                env = dict(os.environ)
+                if playing:   # half the cores for the game, whatever the priorities do
+                    env.setdefault("CMAKE_BUILD_PARALLEL_LEVEL", str(max(1, (os.cpu_count() or 2) // 2)))
+                return subprocess.run(command, cwd=cwd or root, stdin=subprocess.DEVNULL, env=env,
+                                      creationflags=LOWEST_PRIORITY).returncode
             if quiet:
                 drop(mark, empty=True)
             if not told:
-                print(f"{now_ct()} CPU work waits for " + (f"a timing: {holder}" if quiet else f"its turn ({CPU_JOBS} at a time)"), flush=True)
+                print(f"{now_ct()} CPU work waits for " + (f"a timing: {holder}" if quiet else f"its turn ({jobs} at a time)"), flush=True)
                 told = True
             if time.time() > end:
                 print(f"{now_ct()} STALLED: no turn for CPU work in {max_wait_s / 60:.0f} min. Exit 3; nothing was run.", flush=True)
@@ -587,6 +594,9 @@ def selftest() -> int:
         check(cmd_cpu(root, "selftest", say, max_wait_s=0, poll_s=0.01) == 0, "dead jobs take nobody's turn")
         check(cmd_cpu(root, "selftest", [sys.executable, "-c", "import sys; sys.exit(9 if sys.stdin.read() == '' else 1)"],
                       max_wait_s=0, poll_s=0.01) == 9, "a command that asks for a key gets the end of input, not a wait")
+        if os.name == "nt":
+            ask = "import ctypes, sys; k = ctypes.windll.kernel32; sys.exit(7 if k.GetPriorityClass(ctypes.c_void_p(-1)) == 0x40 else 1)"
+            check(cmd_cpu(root, "selftest", [sys.executable, "-c", ask], max_wait_s=0, poll_s=0.01) == 7, "CPU work runs at the lowest priority")
         busy.write_text(f"claude-3 build {mine}", encoding="utf-8")
         with open(busy, encoding="utf-8"):   # another agent's board reads the mark at the moment it should go
             drop(busy, tries=2, poll_s=0.01, empty=True)
