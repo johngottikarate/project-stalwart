@@ -101,3 +101,4 @@ Newest last. One line per finished task: date (CT) · account · role or track �
 - 2026-12-22 7:15 AM CT · claude-2 · tools · a pull request with only notes skips the hosted build; 15 selftest cases, anything unclear gets the full check · `docs/WORKFLOW.md`
 - 2026-12-22 7:30 AM CT · claude-2 · specular · white specks: a lamp behind a face no longer lights its bumps; seven new spectest checks · `docs/agent-reports/specular.md`
 - 2026-12-22 7:40 AM CT · claude-3 · shading, street, scenery · snow finish group A: trodden lines with boot prints that go round posts, snow on kerb tops, low ridges for heaps, mounds and ground steps under one sheet · `docs/agent-reports/shading.md`
+- 2026-12-22 8:05 AM CT · claude-2 · docs · corrected the flecks note, closed the overview budget, state of the milestone · `HANDOFF.md`
