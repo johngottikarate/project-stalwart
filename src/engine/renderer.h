@@ -5,6 +5,7 @@
 #include "image_io.h"
 #include "interfaces.h"
 #include "visible_runs.h"
+#include "depth_mesh.h"
 #include <algorithm>
 #include <array>
 #include <functional>
@@ -155,6 +156,7 @@ private:
     uint32_t BloomW(uint32_t l) const { return std::max(1u, width_ >> (2 * (l + 1))); }
     uint32_t BloomH(uint32_t l) const { return std::max(1u, height_ >> (2 * (l + 1))); }
     ComPtr<ID3D12Resource> vertexBuffer_, indexBuffer_, materialBuffer_, lightBuffer_;
+    ComPtr<ID3D12Resource> positionBuffer_; // SLOT_POSITIONS (depth_mesh.h)
     ComPtr<ID3D12Resource> bakeBuffer_;   // SLOT_BAKE (SceneGeometry::bake)
     // Ground snow map (SceneGeometry::snowGround) at SLOT_SNOW_GROUND, and where it lies: RenderFrame writes
     // snowMapX0/Z0/CellsPerM into every frame's constants, so callers never need to know about it.
@@ -168,6 +170,7 @@ private:
     std::vector<DrawRange> visible_; // this frame's stretches
     uint32_t indexCount_ = 0;        // opaque triangles: shadow and scene passes
     uint32_t transparentCount_ = 0;  // after them in the same buffer: transparent pass only
+    uint32_t depthStart_ = 0;        // last in the buffer: the opaque triangles again, indexing SLOT_POSITIONS
     uint32_t reversedStart_ = 0;     // after those: the opaque triangles in reverse order (shaded scene draw)
 
     ComPtr<ID3D12Resource> constants_;  // kFrames x 512 bytes, persistently mapped

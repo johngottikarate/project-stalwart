@@ -34,7 +34,8 @@ VSOut VSMain(uint vertexId : SV_VertexID)
     StructuredBuffer<Vertex> vb = ResourceDescriptorHeap[SLOT_VERTICES];
     Vertex v = vb[vertexId];
     VSOut o;
-    o.pos = mul(float4(v.pos, 1.0), g.viewProj);
+    precise float4 clip = mul(float4(v.pos, 1.0), g.viewProj);   // must equal shadow.hlsl pass 1 bit for bit
+    o.pos = clip;
     o.wpos = v.pos;
     o.N = v.normal;
     o.T = v.tangent;

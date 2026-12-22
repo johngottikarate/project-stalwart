@@ -381,9 +381,10 @@ void Renderer::CreatePipelines()
     d.RasterizerState.SlopeScaledDepthBias = desc_.lampShadowSlopeBias;
     build(d, psoLampShadow_, "lamp shadow");
 
-    // Scene: HDR + depth, cull back, in two draws (RenderFrame). The depth prepass is the scene's own VS with no PS,
-    // depth LESS with writes; the shaded draw tests EQUAL without writes, so the scene shader runs once per pixel.
-    // Both use the same VS bytecode and raster state, so their depths are bit-identical.
+    // Scene: HDR + depth, cull back, in two draws (RenderFrame). The depth prepass has no PS and reads
+    // positions alone (shadow.hlsl pass 1), depth LESS with writes; the shaded draw tests EQUAL without writes, so the
+    // scene shader runs once per pixel. Both compute the same precise expression from the same position bits with the
+    // same raster state, so their depths are bit-identical.
     d = base;
     d.VS = {sceneVs.data(), sceneVs.size()};
     d.PS = {scenePs.data(), scenePs.size()};
@@ -393,6 +394,7 @@ void Renderer::CreatePipelines()
     d.SampleDesc.Count = samples_;   // scene, sky and transparent share the scene targets
     {
         D3D12_GRAPHICS_PIPELINE_STATE_DESC z = d;
+        z.VS = {shadowVs.data(), shadowVs.size()};   // pass 1 of shadow.hlsl: positions alone
         z.PS = {};
         z.NumRenderTargets = 0;
         z.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
@@ -895,11 +897,13 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
     // stays. Drawing in reverse makes that the original first one, so the picture is the same as without a prepass.
     const auto& opaque = scene.mesh.indices;
     std::vector<uint32_t> inds;
-    inds.reserve(2 * opaque.size() + scene.transparentIndices.size());
+    const DepthMesh depth = BuildDepthMesh(verts, opaque);
+    inds.reserve(3 * opaque.size() + scene.transparentIndices.size());
     inds.insert(inds.end(), opaque.begin(), opaque.end());
     inds.insert(inds.end(), scene.transparentIndices.begin(), scene.transparentIndices.end());
     for (size_t t = opaque.size() / 3; t-- > 0;)
         inds.insert(inds.end(), opaque.begin() + 3 * t, opaque.begin() + 3 * t + 3);
+    inds.insert(inds.end(), depth.indices.begin(), depth.indices.end());
     std::vector<BufferJob> buffers = {
         {&vertexBuffer_, verts.empty() ? static_cast<const void*>(&dummyVertex) : verts.data(),
          sizeof(Vertex) * std::max<size_t>(verts.size(), 1), kSrvState, L"Vertices"},
@@ -910,6 +914,8 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
         {&lightBuffer_, scene.lights.empty() ? static_cast<const void*>(&dummyLight) : scene.lights.data(),
          sizeof(PointLight) * std::max<size_t>(scene.lights.size(), 1), kSrvState, L"Lights"},
         {&lampShadowData_, &lamp, sizeof(LampShadowGPU), kSrvState, L"LampShadowData"},
+        {&positionBuffer_, depth.positions.empty() ? static_cast<const void*>(&dummyVertex) : depth.positions.data(),
+         sizeof(float3) * std::max<size_t>(depth.positions.size(), 1), kSrvState, L"Positions"},
         {&bakeBuffer_, scene.bake.empty() ? static_cast<const void*>(&dummyBake) : scene.bake.data(),
          sizeof(float4) * std::max<size_t>(scene.bake.size(), 1), kSrvState, L"Bake"},
     };
@@ -964,13 +970,18 @@ void Renderer::UploadScene(const SceneGeometry& scene, const std::vector<Materia
     sv.Buffer.NumElements = static_cast<UINT>(std::max<size_t>(scene.bake.size(), 1));
     sv.Buffer.StructureByteStride = sizeof(float4);
     device_->CreateShaderResourceView(bakeBuffer_.Get(), &sv, SrvCpu(SLOT_BAKE));
+    sv.Buffer.NumElements = static_cast<UINT>(std::max<size_t>(depth.positions.size(), 1));
+    sv.Buffer.StructureByteStride = sizeof(float3);
+    device_->CreateShaderResourceView(positionBuffer_.Get(), &sv, SrvCpu(SLOT_POSITIONS));
 
     ibv_.BufferLocation = indexBuffer_->GetGPUVirtualAddress();
     ibv_.SizeInBytes = static_cast<UINT>(sizeof(uint32_t) * std::max<size_t>(inds.size(), 1));
     ibv_.Format = DXGI_FORMAT_R32_UINT;
     indexCount_ = static_cast<uint32_t>(opaque.size());   // a triangle list: a multiple of 3
     transparentCount_ = static_cast<uint32_t>(scene.transparentIndices.size());
+    depthStart_ = static_cast<uint32_t>(2 * opaque.size() + scene.transparentIndices.size());
     runs_ = BuildRuns(verts, opaque);
+    Log("depth mesh: %zu positions for %zu vertices", depth.positions.size(), verts.size());
     reversedStart_ = static_cast<uint32_t>(opaque.size() + scene.transparentIndices.size());
     Log("uploaded %zu vertices, %zu indices, %zu materials, %zu lights (%.1f MB staging) in %.0f ms", verts.size(),
         inds.size(), materials.size(), scene.lights.size(), static_cast<double>(total) / 1048576.0, (NowSeconds() - t0) * 1000.0);
@@ -1151,7 +1162,7 @@ void Renderer::RenderLampShadow()
         list_->OMSetRenderTargets(0, nullptr, FALSE, &fd);
         const DrawConstants dc = {7, f, 0, 0};
         list_->SetGraphicsRoot32BitConstants(1, 4, &dc, 0);
-        if (indexCount_) list_->DrawIndexedInstanced(indexCount_, 1, 0, 0, 0);
+        if (indexCount_) list_->DrawIndexedInstanced(indexCount_, 1, depthStart_, 0, 0);
     }
     Transition(lampShadow_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kSrvState);
     FlushBarriers();
@@ -1244,7 +1255,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
         const uint32_t sm = std::max(64u, desc_.shadowMapSize);
         setViewport(sm, sm);
         setPass(0);
-        if (indexCount_) list_->DrawIndexedInstanced(indexCount_, 1, 0, 0, 0);
+        if (indexCount_) list_->DrawIndexedInstanced(indexCount_, 1, depthStart_, 0, 0);
         Transition(shadowMap_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kSrvState);
         sunShadowFor_ = frame.sunViewProj;
     }
@@ -1303,7 +1314,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
                 setPass(1);
             }
         };
-        drawChunks("opaque depth", psoScenePrepass_.Get(), 0, kChunkLimitS);
+        drawChunks("opaque depth", psoScenePrepass_.Get(), depthStart_, kChunkLimitS);
         drawChunks("opaque shaded", psoScene_.Get(), reversedStart_, kFirstUseLimitS);
     }
     else if (indexCount_)
@@ -1315,7 +1326,7 @@ void Renderer::RenderFrame(const FrameConstants& frame, bool capture, bool measu
         VisibleRanges(runs_, MakeRunView(frame.viewProj, frame.cameraPos), visible_);
         if (desc_.drawEverything) visible_.assign(1, {0, indexCount_ / 3});
         list_->SetPipelineState(psoScenePrepass_.Get());
-        for (const DrawRange& r : visible_) list_->DrawIndexedInstanced(3 * r.count, 1, 3 * r.first, 0, 0);
+        for (const DrawRange& r : visible_) list_->DrawIndexedInstanced(3 * r.count, 1, depthStart_ + 3 * r.first, 0, 0);
         list_->SetPipelineState(psoScene_.Get());
         for (size_t i = visible_.size(); i-- > 0;)
             list_->DrawIndexedInstanced(3 * visible_[i].count, 1,
