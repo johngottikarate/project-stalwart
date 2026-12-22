@@ -696,6 +696,28 @@ int main(int argc, char** argv)
     // ---- 7. curbs
     std::printf("[7] curbs\n");
     {
+        // Lawn stays behind the curved curbs: no ground triangle of soil reaches past a fillet's arc onto the road (it did, as
+        // white teeth of snow). The planted fault moves one such triangle's corner 5 cm out.
+        size_t soil = 0, teeth = 0, planted = 0;
+        for (size_t t = 0; t + 2 < full.mesh.indices.size(); t += 3)
+        {
+            const Vertex* v[3];
+            for (size_t k = 0; k < 3; ++k) v[k] = &full.mesh.vertices[full.mesh.indices[t + k]];
+            if (v[0]->material != MAT_DIRT || v[0]->normal.y < 0.9f) continue;
+            const float cx = (v[0]->pos.x + v[1]->pos.x + v[2]->pos.x) / 3.0f, cz = (v[0]->pos.z + v[1]->pos.z + v[2]->pos.z) / 3.0f;
+            for (const auto& f : plan.fillets)
+            {
+                if (cx < f.box.x0 || cx > f.box.x1 || cz < f.box.z0 || cz > f.box.z1) continue;
+                ++soil;
+                float far = 0.0f;
+                for (const Vertex* q : v) far = std::max(far, std::hypot(q->pos.x - f.c.x, q->pos.z - f.c.z));
+                teeth += far > f.r + 0.002f;
+                planted += far + 0.05f > f.r + 0.002f;
+            }
+        }
+        std::printf("    %zu soil triangles inside the curb fillets, %zu past the arc\n", soil, teeth);
+        Check(soil > 100 && teeth == 0, "lawn past a curved curb", Fmt("%zu of %zu", teeth, soil));
+        Check(planted > 0, "planted lawn past a curved curb not caught");
         size_t samples = 0, bad = 0, droppedBad = 0, dropped = 0;
         std::string eBad;
         for (const auto& cb : plan.curbs)

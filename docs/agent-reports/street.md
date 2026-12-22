@@ -798,3 +798,12 @@ Waits for the look verdict; no further round.
   drawing or photo was found; the profile is an estimate.
 - **Ingenuity:** `Turned` takes any profile and any deformation, so bollards, flower vases and well rings can use it.
 - **Known misses:** snow lies on the lip only as the shader puts it there, without thickness; no test of its shape.
+
+## Lawn teeth on the road at the curved curbs (2026-12-22, claude-2, branch `street/curb-spikes`)
+
+- **Fault** (seen from `street_entry`): white triangles of snow on the asphalt along both mouth curbs. The ground grid gave each
+  0.5 m cell wholly to lawn or road, so the lawn's corners stuck out past the arc.
+- **Now** (`Ground::CutCell`, `scenery.cpp`): a cell the arc crosses is cut along it, 7 cm behind the curb's face, so the cut and
+  its short chords lie under the stone. The snow map is painted from the same triangles, so its smudges on the road went too.
+- **Check:** `streettest` [7]: no soil triangle reaches past a fillet's arc. `scenerytest` seams: 0 T-junctions.
+- **Ingenuity:** exact curve with no finer grid: a few cut cells instead of a smaller cell size along the whole street.
