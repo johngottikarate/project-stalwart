@@ -853,6 +853,42 @@ Door and undersides passed the look at round 4. Lands after trees, washing and p
 - **How did they:** joiners made the balcony door as a tall window sash with a boarded foot, from the same machine profiles. Building it
   that way gave the right stile width by itself: the 545 mm pane of the standard fits the window's 48 mm stile within 1 mm.
 
+## Stairwell windows (row 32), claude-1, 2026-12-21, branch `shading/stair-windows` (stacked on `shading/balcony-door`)
+
+### References
+- tomsk_panel_khrushchyovka.jpg (credits above), enlarged: the column over the entrance canopy has dark frames where many flats have white,
+  two plain sashes and a centre mullion, no crossbar and no clear fortochka, snow on the sills. **Doubt:** those windows sit level
+  with the flats', ours half a floor off; the column is taken for the stairwell only because it stands over the entrance.
+- GOST 11214-86 (above): box, sash and bead sections. Whether stairwells had paired sashes was not found; ours stay paired, as before.
+- **Estimated:** the division (from one distant photo) and the brown.
+
+### What changed
+- Box, mullion and two beaded sashes instead of a cross of 60 mm bars; one brown for a whole stairwell. No beads on the far block.
+- The traced inner sash is brown too (`INNER_SASH_STAIRS`). The glass keeps the stairwell's own seed, so its wall paint is unchanged.
+- The odd boarded pane now closes a whole sash (12 % of sashes), not a quarter of the window.
+
+### Budgets (target | measured), before = 930192b
+- Triangles, no more than before: 684,437 -> 684,421 in the blocks.
+- GPU 1600x900, + 0.3 ms (steadyab, 3 rounds): street_overview +0.077 (noise 0.295), street_entry +0.131 (0.173), sw_walk +0.032 (0.150),
+  sw_close +0.038 (0.048). All within noise, but all four positive, so a small cost is not ruled out.
+- BuildScene not timed. run_tests 28/28, build 0 warnings. No test covers this geometry.
+
+### Look (rounds s1 to s3 of 5, `review/shading/sidebyside/windows/claude-s1` .. `s3`, before in `review/windows/s0`)
+Giveaways left:
+1. White specks on the mullion's side, on main too (fewer show now). Probable cause, not tested: `LightBRDF` tests only the normal-mapped
+   normal against the lamp, so a face turned away from the stair light still sparkles. The fix belongs in lighting.hlsli.
+2. No hinges or latch.
+
+### Restart point (stairwell windows)
+Waits for the look verdict; rebase on main once the balcony door is merged. Next: canopy tops.
+
+## Ingenuity (stairwell windows)
+- **Reuse:** the window's profiles, beads, paint and traced inner sash; `Beads` is now shared by windows, doors and stairwells.
+- **Shortcut:** the inner sash is traced in the glass, not built, and the far block has no beads. The first breaks at the frame's edge
+  from very steep angles, the second if one walks up to the far block.
+- **How did they:** joiners cut one set of profiles for the whole house, and the housing office painted the stairs from one tin. Building
+  it that way gave real sashes for 16 triangles fewer than the plain cross.
+
 ## Phase 2b: walked floors (steps, landings, loggias), claude-1, 2026-12-19
 
 Roofs are not started yet. This section covers the walked floors.
