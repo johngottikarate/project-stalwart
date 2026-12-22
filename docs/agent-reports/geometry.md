@@ -399,3 +399,21 @@ is otherwise the same. Lines keep their pieces: the random draws are the old one
    same day. Ready to land.
    Follow-ups: the scour patches beside two rooms are near twins from above (vary them by the room's position); canopy tops.
 2. At landing the coordinator adds roof_from_above, roof_top (new framing), rf_drain, rf_stack, rf_exit to data/scene.cfg.
+
+## Stair tower: storey panels with real joints (2026-12-22, claude-2, branch `geometry/tower-joints`)
+
+- **Fault.** Each storey of the tower's face was its own panel to the shader (its own tone) but one flat rectangle beside the
+  next: the tone jumped on a ruled line with no joint, and `MAT_CONCRETE` took no crop of its own, so the same cracks stood in
+  the same place on every storey (`review/qa/j_tower.png`). The texture inventory did not report it.
+- **Now.** `StairTower` builds each storey as a facade panel (`MAT_PANEL`, its own crop) with half of the 2.5 cm joint at each
+  neighbour, 1.5 cm edges, sealant behind and the joint's ends closed at the tower's corners.
+- **Test.** geomtest `tower_joint` and `tower_repeat`: 65 joints in the scene, each 2 to 3 cm wide, sealed over the full width,
+  closed at both ends, no two storeys of a tower with one seed. Selftest: a clean tower and four faults, all caught.
+- **Known misses.** The tower's sides are still single full-height faces without joints; the tone of neighbouring storeys
+  varies as strongly as on the facade.
+
+### Ingenuity (stair tower)
+- The tower reuses the wall's own panel, joint and scan rules, so one shader path and one set of dimensions serve both.
+- The check reads the finished mesh through the entrance frames, not the generator's numbers, so it also holds for a tower
+  built some other way.
+- Judged by claude-3, not by its builder. References: the joint dimensions are those of the facade ("Panel seams" above).
