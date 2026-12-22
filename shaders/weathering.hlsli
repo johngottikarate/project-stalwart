@@ -631,6 +631,11 @@ bool FrameVertical(PixelIn pin)
     float4 w = pin.windowRect;
     if (w.z - w.x < 0.05) return false;
     float x = pin.panelPos.x;
+    if (w.w - w.y > BALCONY_DOOR_MIN_H)
+    {   // a balcony door: jambs and stiles at the sides, upright cladding boards below; no mullion
+        float y = pin.panelPos.y - w.y;
+        return (min(x - w.x, w.z - x) < 0.105 || (y > BALCONY_DOOR_FOOT && y < BALCONY_DOOR_RAIL)) && abs(pin.Ng.y) < 0.5;
+    }
     float mid = 0.5 * (w.x + w.z);
     return min(min(x - w.x, w.z - x), abs(x - mid) + 0.0275) < 0.11 && abs(pin.Ng.y) < 0.5;
 }
@@ -689,7 +694,30 @@ void ShadeFrame(PixelIn pin, float3 texAlbedo, float2 island, inout float3 albed
     float head = exp(-fromHead / 0.15) * saturate(-pin.Ng.y * 2.0 + 0.6);
     float reveal = saturate((pin.extra.y - 0.13) / 0.07);           // deep in the reveal: sheltered
     float age = lerp(0.55, 1.25, HashF(pin.seed + 0.31));           // years since the last repaint
-    float exposure = saturate(age * (0.04 + 0.96 * max(runoff, up)) * (1.0 - 0.6 * head) * (1.0 - 0.5 * reveal));
+    // A balcony door is also worn by people: shoes on the bottom rail and the boards' feet, hands round the handle.
+    if ((pin.flags & VF_INNER_PANE) != 0u)
+        runoff = up = 0.0;                                          // the side toward the room (MarkRoomSide)
+    float kick = 0.0, hand = 0.0, joint = 0.0;
+    float px = fwidth(pin.panelPos.x);
+    if (inWindow && w.w - w.y > BALCONY_DOOR_MIN_H)
+    {
+        if ((pin.flags & VF_INNER_PANE) == 0u && fromSill > BALCONY_DOOR_FOOT + 0.01 && fromSill < BALCONY_DOOR_RAIL - 0.01)   // inside the beads
+        {   // dirt in the V joints of the boards: the pixel's exact share of joint (8 mm each), its mean once a pixel
+            // spans a board, so the door keeps its albedo with distance
+            float wide = (w.z - w.x - 2.0 * BALCONY_DOOR_BOARDS_IN) / BALCONY_DOOR_BOARDS;
+            float at = (pin.panelPos.x - w.x - BALCONY_DOOR_BOARDS_IN) / wide;
+            float off = abs(frac(at + 0.5) - 0.5) * wide;
+            bool inner = at > 0.5 && at < BALCONY_DOOR_BOARDS - 0.5;
+            float wpx = max(px, 1e-4);
+            float share = max(min(off + 0.5 * wpx, 0.004) - max(off - 0.5 * wpx, -0.004), 0.0) / wpx;
+            joint = inner ? lerp(share, 0.008 / wide, saturate(2.0 * px / wide - 1.0)) : 0.0;
+        }
+        kick = 1.0 - smoothstep(0.12, 0.34, fromSill + 0.10 * (VNoise(float2(pin.panelPos.x * 11.0, pin.seed * 31.0)) - 0.5));
+        float2 grip = float2(pin.panelPos.x - (w.z - BALCONY_DOOR_HANDLE_IN), fromSill - (BALCONY_DOOR_THRESHOLD + 1.0));
+        hand = exp(-dot(grip * float2(14.0, 8.0), grip * float2(14.0, 8.0)));
+    }
+    float exposure = saturate(age * (0.04 + 0.96 * max(max(runoff, up), max(0.45 * kick, 0.35 * hand))) * (1.0 - 0.6 * head)
+                              * (1.0 - 0.5 * reveal));
     float t = lerp(1.12, 0.22, exposure);   // sheltered: above the highest field, so the film is whole
     float edge = max(fwidth(field), 0.02);
     float near = saturate((field - t) / (2.0 * edge) + 0.5);
@@ -708,6 +736,9 @@ void ShadeFrame(PixelIn pin, float3 texAlbedo, float2 island, inout float3 albed
     float3 wood = lerp(texAlbedo / max(lum, 1e-3) * 0.34, float3(0.36, 0.35, 0.33), 0.85) * clamp(lum / 0.10, 0.6, 1.4);
     albedo = lerp(enamel, wood, bareMask);
     albedo *= lerp(0.80, 1.0, saturate(fromSill / 0.09));           // dirt on the bottom rail against the glass
+    albedo *= 1.0 - 0.30 * kick * smoothstep(0.45, 0.80, VNoise(float2(pin.panelPos.x * 9.0, fromSill * 28.0) + pin.seed * 11.0));
+    albedo *= lerp(1.0, 0.45, joint);
+    albedo *= lerp(float3(1.0, 1.0, 1.0), float3(0.70, 0.66, 0.60), 0.6 * hand);   // skin grease and dirt round the handle
     rough = lerp(pick < 0.5 ? 0.45 : 0.55, 0.88, bareMask);
     metal = 0.0;
 }
@@ -777,11 +808,15 @@ float FilmShare(float coat, float film)
     return added / max(coat + added, 1e-4);
 }
 
+// Share of the rain a face can take by the way it points: a wall or anything facing up all of it, a face turned down (a
+// canopy's or a slab's underside) none. A soft ramp on the geometric normal, so a rough or sloped face does not flip.
+float RainReach(float ngY) { return 1.0 - smoothstep(0.1, 0.6, -ngY); }
+
 void ApplyWetness(PixelIn pin, inout Surface s, float snow, float cavity)
 {
     if (g.wetness <= 0.0) return;
     float up = smoothstep(0.3, 0.9, pin.Ng.y);
-    float wet = g.wetness * lerp(0.25, 1.0, up) * (1.0 - snow);
+    float wet = g.wetness * lerp(0.25, 1.0, up) * (1.0 - snow) * RainReach(pin.Ng.y);
     // A door under a canopy gets no rain film: no rain reaches it (rain shelter, shader_shared.h, Vertex.panelPos.y).
     // A lamp then shows only in the enamel's own broad lobe.
     if (pin.material == MAT_PAINTED_METAL && pin.panelSize.x == 0.0 && pin.panelSize.y == 0.0)

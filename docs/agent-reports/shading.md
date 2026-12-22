@@ -798,6 +798,61 @@ Lands after ground snow and laundry: rebase, tests, then balcony door 21, stairw
 - **How did they:** powder coat is a thin skin over zinc, so it fails at cut edges and holes, not in the middle of a face.
   The marks sit there because the factory cut, folded and drilled there.
 
+## Balcony doors and dry undersides (row 21), claude-1, 2026-12-21, branch `shading/balcony-door`
+
+### References
+- GOST 11214-86, wooden windows and balcony doors, https://meganorm.ru/Data1/3/3482/index.htm (text read, drawings not seen): door
+  BS 22-7,5 has panes of 1300 x 545 mm (appendix 4); the lower half of the outer leaf is wooden cladding set into the leaf's
+  rebates and held by beads (cl. 2.14); handles sit 1000 mm above the threshold (appendix 3, note 4, written for outer leaves).
+- Box, leaf and bead sections: drawing 12 of the same standard, as for the windows above.
+- Paint wear: wooden_window_peeling_paint.jpg (credits above). No photo of an old balcony door is held.
+- **Estimated**, because only the drawings give them: threshold 50 mm, bottom rail 110, middle rail 70, six boards, 8 mm V joints.
+
+### What changed
+- Geometry: the door reuses the window's leaf (`GlazedLeaf`, now one function for both) in a box of its own: pane about 1.28 x 0.52 m
+  visible (was 1.07 x 0.63), six boards with V joints behind beads, threshold, pull handle. The threshold closes a 4 cm strip of
+  missing floor in front of the old door.
+- Fault on main, fixed: from the living room one looked through the door's lower half onto the loggia floor. The modelled flat's door
+  now has its inner leaf, and the room's lamp no longer lights the outer beads through it.
+- Paint: `JoinerySeed`, so a flat's door and window were painted together. Wear by shoes at the foot and hands at the handle, dirt in
+  the joints, another stretch of grain on every board, no weather and no snow on the side toward the room.
+- The far block's doors carry one sheet; their joints are drawn by `ShadeFrame` only.
+- `RainReach` (own commit, specular): a face turned down takes no rain. The soft lamp glow under the canopy keeps no trace of a film.
+  Undersides also lose the darkening of wet pores.
+
+### Budgets (target | measured), main 248cfaf
+- GPU 1600x900, main + 0.3 ms (steadyab, 3 rounds): street_entry +0.029 (noise 0.177), street_overview +0.017 (0.276),
+  entrance_approach +0.014 (0.042), qa_gothic_hero_pair +0.011 (0.076), bd_open +0.031 (0.016). Only the last is above its noise.
+- BuildScene, main + 0.5 s: 9.60 -> 9.83 s, +0.23 s (medians of 5 interleaved pairs).
+- Triangles: +42,754.
+- Joint dirt: the filter keeps its mean share, 7.63 %, for pixels of 0.5 to 100 mm (script). The whole door's albedo over distance was
+  not measured; `ShadeFrame` itself held 1.4 % on the windows.
+- run_tests 28/28, build 0 warnings. spectest covers `RainReach`; no test covers the door's geometry. WARP compile time not measured.
+
+### Look (rounds 1 to 4 of 5, `review/shading/sidebyside/windows/claude-b1` .. `b4`, main in `review/windows/b4/main_*.png`)
+Giveaways left:
+1. The loggias are so dark at this hour that the lower half can hardly be judged in light; the boards were judged in the albedo view.
+2. The handle is a square bow with no rosette, and no hinge or latch shows.
+
+### The modelled rooms' windows, seen from the room (after the look passed, asked for by the coordinator)
+The kitchen's and the living room's windows had no frame faces toward the room, so from inside one saw floating lines. The box and
+the inner sash now have them (`SIDE_IN`, `MarkRoomSide`: no weather, no snow), +80 triangles.
+- Before | after | difference: `review/windows/b5/sheet_*.png`. Channels changed by more than 8: win_room 8.13 %, bd_room 4.45,
+  qa_hero_inside 3.36, interior_living 0.74.
+- From outside the frame is unchanged, but the picture is not identical: hero_closeup 0.40 %, hero_left 0.45, qa_gothic_hero_pair 0.02,
+  bd_full 0.00. The change is on the curtains' edges behind the glass, which now take light from the frame's inner side in the bake.
+
+### Restart point (balcony door)
+Door and undersides passed the look at round 4. Lands after trees, washing and panels. Next: stairwell windows 32, canopy tops.
+
+## Ingenuity (balcony doors)
+- **Reuse:** `GlazedLeaf` builds windows, fortochkas and doors, so one bead profile serves all three. `JoinerySeed` and `ShadeFrame`
+  give the door the window's paint without a new material or scan.
+- **Shortcut:** the joints' dirt is computed from six equal boards, not read from the geometry. It breaks if the board count in the
+  mesh and `BALCONY_DOOR_BOARDS` ever differ, which is why both read the same constant. The handle breaks closer than about 0.5 m.
+- **How did they:** joiners made the balcony door as a tall window sash with a boarded foot, from the same machine profiles. Building it
+  that way gave the right stile width by itself: the 545 mm pane of the standard fits the window's 48 mm stile within 1 mm.
+
 ## Phase 2b: walked floors (steps, landings, loggias), claude-1, 2026-12-19
 
 Roofs are not started yet. This section covers the walked floors.
