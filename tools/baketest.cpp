@@ -333,6 +333,81 @@ void TestMaterialAlbedo()
     Check(a == b, "a material with albedo did not bounce exactly its albedo (it differs from a per-vertex override)");
     Check(a == c, "a tint-only material no longer bounces its tint");
 }
+
+Config RayConfig(int rays, int wideRays)
+{
+    const auto path = std::filesystem::temp_directory_path() / "stalwart_baketest_rays.cfg";
+    std::ofstream(path) << "[bake]\nrays = " << rays << "\nwide_rays = " << wideRays << "\n";
+    Config cfg;
+    std::string error;
+    Check(cfg.Load(path.string(), &error), "could not load the temporary ray config");
+    std::filesystem::remove(path);
+    return cfg;
+}
+
+// The room of the smudges: a closed box, a lamp that lights a spot of the ceiling, and a cupboard pushed 2 cm into a wall.
+void TestWalls()
+{
+    SceneGeometry room{};
+    std::vector<uint32_t> receivers;
+    AddFace(room.mesh, receivers, {0, 0, 0}, {0, 0, 1}, {1, 0, 0});
+    AddFace(room.mesh, receivers, {0, 2, 0}, {1, 0, 0}, {0, 0, 1});
+    AddFace(room.mesh, receivers, {0, 1, -1}, {1, 0, 0}, {0, 1, 0});
+    AddFace(room.mesh, receivers, {-1, 1, 0}, {0, 1, 0}, {0, 0, 1});
+    AddFace(room.mesh, receivers, {1, 1, 0}, {0, 0, 1}, {0, 1, 0});
+    const size_t wall = room.mesh.vertices.size();
+    AddFace(room.mesh, receivers, {0, 1, 1}, {0, 1, 0}, {1, 0, 0});   // -z
+    const size_t wallEnd = room.mesh.vertices.size();
+    // cupboard: x -0.55..0.55, y 0..1.1, z 0.7..1.02
+    AddFace(room.mesh, receivers, {0, 0.55f, 0.70f}, {0, 0.55f, 0}, {0.55f, 0, 0});
+    AddFace(room.mesh, receivers, {0, 1.10f, 0.86f}, {0, 0, 0.16f}, {0.55f, 0, 0});
+    AddFace(room.mesh, receivers, {-0.55f, 0.55f, 0.86f}, {0, 0, 0.16f}, {0, 0.55f, 0});
+    AddFace(room.mesh, receivers, {0.55f, 0.55f, 0.86f}, {0, 0.55f, 0}, {0, 0, 0.16f});
+    for (Vertex& v : room.mesh.vertices)
+    {
+        const V3 n = geo::Normalize(V3{v.normal.x, v.normal.y, v.normal.z});
+        v.normal = {n.x, n.y, n.z};
+    }
+    PointLight spot = Lamp(LIGHT_CHANNEL_LIVING);
+    spot.axis = {0, 1, 0};
+    spot.coneCos = 0.85f;
+    spot.coneSoft = 0.05f;
+    spot.outside = 0;
+    room.lights = {spot};
+
+    std::vector<PackedGroups> truth, coarse, wide;
+    if (!BakeSamples(room, truth, RayConfig(96, 4096)) || !BakeSamples(room, coarse, RayConfig(96, 0)) ||
+        !BakeSamples(room, wide, RayConfig(96, 512))) return;
+    const auto light = [](const std::vector<PackedGroups>& s, size_t i) { return DecodeRgb9e5(s[i][kLiving])[0]; };
+
+    // Buried: inside the cupboard's outline. Its rim must carry the light of the exposed wall beside it, not black.
+    double exposed = 0, rim = 1e9;
+    int nExposed = 0, nRim = 0;
+    for (size_t i = wall; i < wallEnd; ++i)
+    {
+        const float x = std::abs(room.mesh.vertices[i].pos.x), y = room.mesh.vertices[i].pos.y;
+        if (x > 0.6f && x < 0.99f && y > 0.3f && y < 1.0f) exposed += light(wide, i), ++nExposed;
+        if (x > 0.45f && x < 0.54f && y > 0.3f && y < 1.0f) rim = std::min(rim, light(wide, i)), ++nRim;
+    }
+    exposed /= std::max(nExposed, 1);
+    std::printf("  wall behind a cupboard: exposed %.4f, darkest buried rim vertex %.4f (%d)\n", exposed, rim, nRim);
+    Check(nRim > 0 && exposed > 0 && rim > 0.4 * exposed, "a vertex buried behind furniture feeds black to the wall beside it");
+
+    // Noise: root mean square error against the 4096-ray bake, over the exposed wide cells of the walls.
+    const auto error = [&](const std::vector<PackedGroups>& s) {
+        double sum = 0, mean = 0;
+        for (size_t i = 0; i < wallEnd; ++i)
+        {
+            const double d = light(s, i) - light(truth, i);
+            sum += d * d;
+            mean += light(truth, i);
+        }
+        return std::sqrt(sum / double(wallEnd)) / (mean / double(wallEnd));
+    };
+    const double before = error(coarse), after = error(wide);
+    std::printf("  wide cells: error %.1f%% at 96 rays, %.1f%% with wide_rays 512\n", 100 * before, 100 * after);
+    Check(after < 0.5 * before, "wide_rays does not halve the noise on wide wall cells");
+}
 } // namespace
 
 int main()
@@ -340,6 +415,7 @@ int main()
     TestFlux();
     TestDiffuse();
     TestMaterialAlbedo();
+    TestWalls();
     std::printf("baketest: %d failures\n", failures);
     return failures ? 1 : 0;
 }
